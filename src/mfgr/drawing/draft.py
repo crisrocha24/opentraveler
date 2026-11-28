@@ -509,7 +509,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         if (wl + wf + wr) * s > (fr[2] - fr[0]) - gw or (hb + hf + ht) * s > (fr[3] - fr[1]) - gh:
             continue
         # never shrink the part to a speck to dodge one clash: views must stay readable
-        if attempts and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.30:
+        if attempts and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.25:
             break
         at = _render(part, sheet_size, views, b, notes, balloon_no, s, names)
         ov = _check_overlaps(at.sheet, fr, tbr)

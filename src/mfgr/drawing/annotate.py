@@ -403,6 +403,7 @@ class Builder:
         self.centerlines.append(("front", (b[0], ya), (b[2], ya)))
         done_r: set = set()
         fv = self.views["front"]
+        n_side = {"left": 0, "right": 0}
         for r, x0, x1 in sorted(sections, key=lambda s: s[0]):
             d = 2 * r
             fids = tuple(x.id for x in turned_feats if abs((P(x.params, "diameter", "dia") or -1.0) - d) < 0.01)
@@ -419,6 +420,16 @@ class Builder:
             left_ok = all(s[0] <= r + 1e-6 for s in sections if s[2] <= x0 + 1e-6)
             right_ok = all(s[0] <= r + 1e-6 for s in sections if s[1] >= x1 - 1e-6)
             val = Val(round(d, 4), feature_ids=fids, prefix=DIA, generic=(r == max(s[0] for s in sections)))
+            # at most two stacked diameters per side: more rows push the view off a
+            # long shaft's sheet; the rest are called out on their outline
+            if left_ok and n_side["left"] >= 2:
+                left_ok = False
+            if right_ok and n_side["right"] >= 2:
+                right_ok = False
+            if left_ok:
+                n_side["left"] += 1
+            elif right_ok:
+                n_side["right"] += 1
             if left_ok:
                 self.add(Ann(self.nid("D"), "linear", "front", [[val]], orient="v", side="left",
                              p1=(x0, ya - r), p2=(x0, ya + r), rank=1))
@@ -441,6 +452,8 @@ class Builder:
 
         def link_fids(a: float, c: float) -> tuple[str, ...]:
             rs = [sec[0] for sec in sections if sec[1] <= a + 1e-3 and sec[2] >= c - 1e-3]
+            if not rs:  # a radial hole breaks the outline: take the section covering most of it
+                rs = [sec[0] for sec in sections if min(sec[2], c) - max(sec[1], a) >= 0.5 * (c - a)]
             if not rs:
                 return ()
             d = 2 * max(rs)
@@ -596,6 +609,9 @@ class Builder:
             g0 = g[0]
             pat = group_pat.get(gi)
             pts = []
+            # a bore keyway or a face groove is located by the turning axis itself
+            on_axis = (self.o.family == "rotational" and g0.kind == FeatureKind.slot
+                       and bool(P(g0.params, "internal") or P(g0.params, "groove")))
             for ft in g:
                 cx, cy = view.project(_vec(ft.location))
                 if g0.kind in HOLE_KINDS:
@@ -617,10 +633,11 @@ class Builder:
                     self.centermarks.append((view.name, cx, cy, r))
                     pts.append((cx, cy, r))
                 else:
-                    self.centermarks.append((view.name, cx, cy, 0.0))
+                    if not on_axis:
+                        self.centermarks.append((view.name, cx, cy, 0.0))
                     pts.append((cx, cy, 0.0))
-                coaxial = (self.o.family == "rotational" and
-                           abs(abs(float(_vec(ft.axis) @ self.o.A)) - 1.0) < 1e-3)
+                coaxial = on_axis or (self.o.family == "rotational" and
+                                      abs(abs(float(_vec(ft.axis) @ self.o.A)) - 1.0) < 1e-3)
                 self.hole_pts.setdefault(view.name, []).append((cx, cy, pts[-1][2], ft.id))
                 located_by_pattern = pat is not None and (pat.kind == "circular" or ft is not g[0])
                 if not coaxial and not located_by_pattern:

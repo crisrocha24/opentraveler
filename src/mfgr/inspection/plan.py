@@ -182,7 +182,15 @@ def _pattern_drafts(p: Pattern, geo: PartGeometry) -> list[_Draft]:
 def _overall(geo: PartGeometry) -> list[_Draft]:
     s = geo.bbox.size
     if geo.is_rotational:
-        i = max(range(3), key=lambda k: s[k])
+        # the turning axis: the one whose cross-section is round (a flange can be
+        # wider than the part is long)
+        turned = [f for f in geo.features if f.kind == FeatureKind.turned_diameter and f.axis is not None]
+        if turned:
+            a = turned[0].axis
+            i = max(range(3), key=lambda k: abs((a.x, a.y, a.z)[k]))
+        else:
+            round_ = [k for k in range(3) if abs(s[(k + 1) % 3] - s[(k + 2) % 3]) < 1e-3]
+            i = round_[0] if len(round_) == 1 else max(range(3), key=lambda k: s[k])
         dia = max(s[k] for k in range(3) if k != i)
         return [_Draft(None, "outside_size", f"Overall length {s[i]:.2f}", s[i]),
                 _Draft(None, "outside_diameter", f"Overall dia {dia:.2f}", dia)]
