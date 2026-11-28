@@ -58,12 +58,12 @@ const last = chk && chk.checked ? `LAST CHECK: ROUND ${chk.round}, ${chk.date}` 
           <text x={m + 3} y={H - m - 3 - (tol.length - 1 - i) * 7} font-size="2.9">{t.feature.slice(0, 34)}  {t.nominal} +{t.plus}/-{t.minus}</text>
         ))}
         <g class="ipnote">
-          <rect class="sheet-bg" x={W / 2 - 98} y={H / 2 - 30} width="196" height="50" fill="#ffffff" stroke="#1a1e23" stroke-width="0.35" stroke-dasharray="2 1.4" />
-          <circle class="ipdot" cx={W / 2 - 86} cy={H / 2 - 18.2} r="1.6" fill="#b7791f" />
-          <text x={W / 2 - 81} y={H / 2 - 16.8} font-size="4" letter-spacing="0.9">DRAWING IN PROGRESS</text>
-          <text x={W / 2 - 88} y={H / 2 - 5} font-size="3.1">Published here after it passes the drawing checker:</text>
-          <text x={W / 2 - 88} y={H / 2 + 0.6} font-size="3.1">0 critical, 0 major, at most 2 minor findings.</text>
-          <text x={W / 2 - 88} y={H / 2 + 10} font-size="2.7" opacity="0.7" letter-spacing="0.5">{last}</text>
+          <rect class="sheet-bg" x={W / 2 - 120} y={H / 2 - 40} width="240" height="68" fill="#ffffff" stroke="#1a1e23" stroke-width="0.4" stroke-dasharray="2.4 1.6" />
+          <circle class="ipdot" cx={W / 2 - 105} cy={H / 2 - 24.2} r="2.2" fill="#b7791f" />
+          <text x={W / 2 - 98} y={H / 2 - 22} font-size="6.2" letter-spacing="1.2">DRAWING IN PROGRESS</text>
+          <text x={W / 2 - 108} y={H / 2 - 8} font-size="4.2">Published here after it passes the drawing checker:</text>
+          <text x={W / 2 - 108} y={H / 2 - 1} font-size="4.2">0 critical, 0 major, at most 2 minor findings.</text>
+          <text x={W / 2 - 108} y={H / 2 + 16} font-size="3.4" opacity="0.7" letter-spacing="0.6">{last}</text>
         </g>
       </g>
     </svg>

@@ -26,9 +26,11 @@ const fpy = num(h.first_pass_yield);
         <div class="stat"><span class="k">Run</span><span class="v mono small">{r.run?.date ?? 'not run yet'}{r.run?.commit && <> @ <a href={`https://github.com/jeranaias/opentraveler/commit/${r.run.commit}`}>{r.run.commit.slice(0, 7)}</a></>}</span></div>
       </div>
       )}
+      {!r.placeholder && (
       <ul class="legend">
         {counts.map(([k, n]) => <li><span class:list={['dot', k]}></span>{STATUS[k as string]} <span class="mono">{n}</span></li>)}
       </ul>
+      )}
     </div>
   </section>
   <section class="section">
