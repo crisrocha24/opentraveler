@@ -1,0 +1,59 @@
+# Exports: FAI forms, traveler, QIF, quote
+
+All exports read an existing draft. They compute nothing new: every number on them comes from the draft and the shop config. Add `?units=in` for inches (limits converted and rounded inward; see [units-imperial.md](units-imperial.md)).
+
+| Export | API | File | Library |
+|---|---|---|---|
+| AS9102 Forms 1-3 | `GET /drafts/{id}/exports/fai` | `<PN>_rev<R>_AS9102.xlsx` (sheets Form 1, Form 2, Form 3, Warnings) | openpyxl (MIT) |
+| Shop-floor traveler | `GET /drafts/{id}/exports/traveler` | `<PN>_rev<R>_traveler.pdf` | reportlab (BSD) |
+| QIF 3 characteristics | `GET /drafts/{id}/exports/qif` | `<PN>_rev<R>.qif` | stdlib |
+| Quote sheet | `GET /drafts/{id}/exports/quote` | `<PN>_rev<R>_quote.csv` | stdlib |
+
+From the command line, on a `draft.json` that the pipeline wrote:
+
+```sh
+python -m mfgr.exports out/drafts/<id>/draft.json --out exports/ --units in --shop shop.json
+```
+
+## Unapproved drafts
+
+Every export works on a draft in review, because quality wants to see the FAI forms before approving, but it is marked:
+- **traveler:** a red NOT APPROVED watermark on every page, and the reason in the header;
+- **FAI forms:** a red stamp row on each sheet, and the first warning;
+- **approved drafts:** the approver, the time and the first 12 characters of the signed content hash.
+
+## AS9102
+
+- **Form 1:** filled from the draft: part number, name, revision, drawing number and revision (default: the part's), and the manufacturing process reference (routing and hash). Left blank for you: serial number, FAI report number, organization, supplier code, PO and signatures.
+- **Form 2:** the material and every outside process in the routing. Specification numbers are picked out of the material and finish text (MIL-, AMS, ASTM, ISO, SAE, QQ-). Where none is found, the row says "enter the process specification". Supplier codes and cert numbers are for you to fill.
+- **Form 3:** one row per characteristic.
+  - The number is the drawing balloon when the characteristic is ballooned, otherwise its id.
+  - The reference location is the view and balloon.
+  - The designator is "Key" for critical characteristics.
+  - The requirement is shown as nominal and tolerance, and supplementary columns give the lower and upper limits, unit, gauge, sampling, op and characteristic id.
+  - Pass measured results in code (`build_forms(..., results={"C004": 30.012})`) and each row is judged accept or REJECT against the limits.
+  - A characteristic that is not on the drawing is listed in Warnings. That is an FAI finding to fix, not to hide.
+
+## Traveler
+
+The traveler has a header, an operation table and a checks table:
+- **Header:** part, revision, material, finish, stock, lot quantity, a Code 128 barcode of `PN|REV`, and blanks for the job number and due date.
+- **Operation table:** op, work center, description (outside ops say "PO required"), setup, run per part, lot hours = (setup + qty × max(run, machine)) / 60, and the balloon numbers checked at the op. Sign-off columns for operator, date, qty good and qty scrap.
+- **Checks by operation:** requirement, gauge, sampling (KEY rows highlighted) and result boxes.
+
+## QIF 3
+
+Characteristic definitions (tolerance), nominals (target) and items (named with the characteristic id, balloon and description; key characteristics carry `KeyCharacteristic`), in mm with angles in degrees.
+
+The scope is limited, and the file says so in its docstring:
+- no product geometry, feature nominals or datum frame (the plan has none yet, panel G003);
+- not validated against the official XSD in CI (G043).
+
+Use it to seed a CMM program's characteristic list, not as the program.
+
+## Quote
+
+- **Per op:** setup cost = setup hours × (labor + machine rate); run cost per part = run hours × labor rate + machine hours × machine rate.
+- **Per part** at quantities 1, 5, 25 and 100: (setup + q × run) / q.
+- Ops whose time is not confirmed say so.
+- Outside processing and material are left blank, with a note: the shop config holds no prices yet (panel G025). An estimator adds them; the sheet never guesses.
