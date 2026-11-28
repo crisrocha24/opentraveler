@@ -9,7 +9,7 @@ as the durable queue (:data:`mfgr.carbon.queue.STEPS`):
 then diffs the read-back against the draft with the queue's own
 :func:`~mfgr.carbon.queue.diff_readback` (plus two structural checks). An empty
 diff is the only success. It works with any :class:`CarbonBackend` whose
-``read_back`` has the HttpBackend shape (HttpBackend, DbBackend).
+``read_back`` has the shared shape (HttpBackend, DbBackend, the API's InMemoryBackend).
 
 Idempotent: ``check_current`` reads what Carbon has live; if that already equals
 the draft, no writing step runs. A changed draft goes into a new Draft method
@@ -109,12 +109,6 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
 
         step = "check_current"
         live = backend.read_back(item_id); calls += 1
-        if "make_method_id" not in live:
-            # Not the HttpBackend read-back shape (e.g. the API's in-memory demo backend):
-            # its own simple sequence knows how to compare it. Every step is idempotent.
-            from mfgr.api.carbon import basic_release
-
-            return basic_release(draft, backend, shop)
         if live.get("make_method_id") and not diff(draft, live, wc_map):
             res.carbon_make_method_id = live.get("make_method_id")
             res.carbon_operation_ids = list(live.get("operation_ids") or [])
