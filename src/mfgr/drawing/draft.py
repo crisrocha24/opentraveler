@@ -20,6 +20,7 @@ from .layout import BALLOON_R, Layout, notes_height
 from .sheet import SYMBOLS, Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
 from .gdt import apply_gdt
+from .surface import apply_surface
 from .section import apply_section, plan_section
 from .views import View, project_view
 
@@ -220,7 +221,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     sheet = Sheet(W, H, sheet_size)
     draw_border(sheet)
     draw_title_block(sheet, part_number=part.part_number, revision=part.revision, description=part.description,
-                     material=part.material or "NOT SPECIFIED", finish=part.finish or "",
+                     material=part.material or "NOT SPECIFIED", finish=getattr(b, "finish_text", None) or part.finish or "",
                      scale=scale_text(s), sheet_no="1 OF 1", date=_dt.date.today().isoformat(), size=sheet_size)
     lay = Layout(sheet, frame, [tb], balloon_no)
     for name in names:
@@ -464,6 +465,10 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     unbound = [c for c in unbound if c not in g_placed]
     part_notes = [n for n in part_notes if n not in used_notes]
     reasons += g_reasons
+    # surface texture as symbols on the surfaces, the general one in the title block
+    s_used, b.finish_text, s_reasons, _ = apply_surface(b, geo, plan.characteristics, part_notes, part.finish or "")
+    part_notes = [n for n in part_notes if n not in s_used]
+    reasons += s_reasons
     reasons += b.reasons
     # a full section through the main axis replaces the front view's lines (after the
     # annotations are built, so they keep the unsectioned geometry's positions)
@@ -537,10 +542,11 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     best_score = None
     best_size = sheet_size
     attempts = []
-    # an A3 sheet that only takes the part at 1:5 or smaller (or not cleanly) goes up a
-    # size: ASME C (the Drawing record's sheet sizes are A3, A4, B and C)
+    # an A3 sheet that takes the part cleanly only below 1:1 goes up a size when the
+    # bigger sheet allows a bigger scale: ASME C (the Drawing record's sizes are A3, A4,
+    # B and C). Full size where the sheet allows it.
     for size in [sheet_size] + (["C"] if sheet_size == "A3" else []):
-        if size != sheet_size and best is not None and best_score == 0 and best.scale >= 0.5:
+        if size != sheet_size and best is not None and best_score == 0 and best.scale >= 1.0:
             break
         W, H = SHEETS[size]
         fr = frame_rect(Sheet(W, H))

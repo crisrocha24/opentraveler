@@ -34,7 +34,7 @@ FONT_BOLD = "Helvetica-Bold"
 
 # Characters drawn as vector glyphs (not in the base-14 PDF fonts).
 SYMBOLS = {"⌴": "counterbore", "↧": "depth", "⌵": "countersink", "│": "frame", "⏥": "flatness",
-           "⟂": "perpendicularity", "↗": "runout", "⌰": "total_runout", "∥": "parallelism", "⌖": "position"}
+           "⟂": "perpendicularity", "↗": "runout", "⌰": "total_runout", "∥": "parallelism", "⌖": "position", "√": "surface"}
 SYMBOL_ADVANCE = 0.95  # in units of font size
 
 
@@ -166,6 +166,9 @@ def symbol_strokes(kind: str, size: float) -> list[list[tuple[float, float]]]:
     if kind == "countersink":
         return [[(m, h), (w / 2, 0.0), (w - m, h)]]
     s = size
+    if kind == "surface":  # basic surface texture symbol, material removal required (Y14.36)
+        return [[(0.05 * s, 0.45 * h), (0.3 * s, 0.0), (0.75 * s, 1.35 * h), (0.95 * s, 1.35 * h)],
+                [(0.16 * s, 0.25 * h), (0.47 * s, 0.25 * h)]]
     if kind == "frame":  # compartment wall of a feature control frame / datum box
         c = 0.475 * s
         return [[(c, -0.45 * s), (c, 1.05 * s)]]

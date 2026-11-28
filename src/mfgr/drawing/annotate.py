@@ -39,6 +39,7 @@ class Val:
     no_tol: bool = False  # thread sizes etc.: the class, not a +/- tolerance, applies
     ref: bool = False
     kind: str = "linear"  # linear | edge | bend: which general-tolerance row covers it
+    waxis: str = ""  # world axis a position/size runs along (binds "position X" to an X value)
 
     def render(self) -> str:
         th = thread_of(self.chars[0]) if self.chars else None
@@ -301,6 +302,7 @@ class Builder:
         self.plan_chars: list = []  # the inspection plan (set by the caller before build)
         self.section_view: str | None = None  # the view that will be drawn as SECTION A-A
         self.done_edges: set[str] = set()  # fillets/chamfers already called out with a feature
+        self.datum_faces: list = []  # (view, axis, coordinate): ordinate zero on a body face
         self.tap_flagged: set[str] = set()
         self.hole_pts: dict[str, list] = {}  # view -> (x, y, r, feature id) of every hole drawn
         self.pcd_circles: list = []  # (view, cx, cy, r) bolt-circle centrelines
@@ -331,7 +333,8 @@ class Builder:
             p2 = _extreme_point(view, b[3], side, "y")
             n = b[3] - b[1]
             orient = "v"
-        return self.add(Ann(self.nid("D"), "linear", view.name, [[Val(round(n, 4), generic=generic)]],
+        jw = int(np.argmax(np.abs(view.xdir if along == "x" else view.ydir)))
+        return self.add(Ann(self.nid("D"), "linear", view.name, [[Val(round(n, 4), generic=generic, waxis="XYZ"[jw])]],
                             orient=orient, side=side, p1=p1, p2=p2, rank=rank))
 
     def build(self) -> None:
@@ -350,11 +353,29 @@ class Builder:
         else:
             t, f = self.views["top"], self.views["front"]
             self.overall(t, "x", "top")
+            self._body_size(t)
             self.overall(t, "y", "left")
             self.overall(f, "y", "left")
         self.holes_and_pockets()
         self.other_features()
         self._overall_into_ordinates()
+
+    def _body_size(self, v: View) -> None:
+        """Between the body faces when lugs stand out of them (the lug length follows)."""
+        from mfgr.inspection.plan import body_datums
+        lo, hi = body_datums(self.geo)
+        wlo = (self.geo.bbox.min.x, self.geo.bbox.min.y, self.geo.bbox.min.z)
+        for k, d in enumerate((v.xdir, v.ydir)):
+            j = int(np.argmax(np.abs(d)))
+            if abs(lo[j] - wlo[j]) < 1e-6:
+                continue
+            a, c = sorted((float(lo[j] * d[j]), float(hi[j] * d[j])))
+            along = "x" if k == 0 else "y"
+            side = "bottom" if along == "x" else "right"
+            p1 = _extreme_point(v, a, side, along)
+            p2 = _extreme_point(v, c, side, along)
+            self.add(Ann(self.nid("D"), "linear", v.name, [[Val(round(c - a, 4), waxis="XYZ"[j])]],
+                         orient="h" if along == "x" else "v", side=side, p1=p1, p2=p2, rank=2))
 
     def _overall_into_ordinates(self) -> None:
         """Where a side carries ordinate dimensions, the overall size along that
@@ -369,6 +390,8 @@ class Builder:
                 continue
             datum = ords[0].datum
             idx = 0 if axis == "x" else 1
+            if min(abs(a.p1[idx] - datum), abs(a.p2[idx] - datum)) > 1e-3:
+                continue  # an overall over the lugs: it stays a linear dimension
             far = a.p2 if abs(a.p1[idx] - datum) < 1e-3 else a.p1
             side = ords[0].side
             far = _extreme_point(self.views[a.view], far[idx], side, axis)
@@ -700,9 +723,23 @@ class Builder:
 
     def _holes_in_view(self, view: View, fs: list[Feature]) -> None:
         b = view.bbox
-        # datum corner = the world-minimum corner (the inspection plan measures from there)
+        # datum corner = the world-minimum corner of the body (the inspection plan
+        # measures from there; lug tips are not datum faces)
         x0 = b[0] if float(view.xdir.sum()) > 0 else b[2]
         y0 = b[1] if float(view.ydir.sum()) > 0 else b[3]
+        from mfgr.inspection.plan import body_datums
+        blo, _ = body_datums(self.geo)
+        wlo = (self.geo.bbox.min.x, self.geo.bbox.min.y, self.geo.bbox.min.z)
+        self.lug_axes: dict[str, set] = getattr(self, "lug_axes", {})
+        for k, d in enumerate((view.xdir, view.ydir)):
+            j = int(np.argmax(np.abs(d)))
+            if abs(blo[j] - wlo[j]) > 1e-6 and float(d.sum()) > 0:
+                if k == 0:
+                    x0 = float(blo[j] * d[j])
+                else:
+                    y0 = float(blo[j] * d[j])
+                self.lug_axes.setdefault(view.name, set()).add("xy"[k])
+                self.datum_faces.append((view.name, "xy"[k], float(blo[j] * d[j])))
         # patterns (bolt circles, rows) are one group each; then identical features
         groups: list[list[Feature]] = []
         group_pat: dict[int, object] = {}
@@ -763,7 +800,7 @@ class Builder:
                 if P(ft.params, "boss") or P(ft.params, "flat"):
                     located_by_pattern = True  # a lug is the outline; a flat is located along the axis
                 if not coaxial and not located_by_pattern:
-                    pos_pts.append((cx, cy, pts[-1][2], (ft.id,)))
+                    pos_pts.append((cx, cy, pts[-1][2], (ft.id,), self._lug_axes_of(view, ft)))
                 self._side_centerline(ft)
             # callout on the member nearest the upper-right
             tgt = max(pts, key=lambda q: q[0] + q[1])
@@ -819,8 +856,8 @@ class Builder:
             self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2],
                          edge_snap=g0.kind not in HOLE_KINDS))
         # positions from the datum corner
-        self._positions(view, pos_pts, "x", x0)
-        self._positions(view, pos_pts, "y", y0)
+        self._positions(view, [q for q in pos_pts if "x" not in (q[4] if len(q) > 4 else ())], "x", x0)
+        self._positions(view, [q for q in pos_pts if "y" not in (q[4] if len(q) > 4 else ())], "y", y0)
 
     def _pattern_lines(self, view: View, pat, g: list[Feature], pos_pts) -> list[list]:
         ids = tuple(ft.id for ft in g)
@@ -833,7 +870,7 @@ class Builder:
             w, dep = P(g0.params, "width"), P(g0.params, "depth")
             if g0.kind == FeatureKind.slot and w and dep and dep >= 2 * w and pat.pitch > w:
                 # deep slots on a pitch leave fins: the fin is what the part is for
-                out.append([f"{len(g) + 1}X FIN ", Val(round(pat.pitch - w, 4), generic=True), " THK EQ SP"])
+                out.append([f"{len(g) + 1}X FIN ", Val(round(pat.pitch - w, 4), generic=True, kind="explicit"), " THK"])
             return out
         cx, cy = view.project(pat.center)
         r = pat.diameter / 2
@@ -1015,6 +1052,18 @@ class Builder:
                 t0, t1 = (-dep, 0.0) if inside else (0.0, dep)
             self.centerlines.append((name, (p[0] + u[0] * t0, p[1] + u[1] * t0), (p[0] + u[0] * t1, p[1] + u[1] * t1)))
 
+    def _lug_axes_of(self, view: View, ft: Feature) -> tuple:
+        """View axes along which a hole sits in a lug (located by the lug's full round)."""
+        if ft.kind not in HOLE_KINDS:
+            return ()
+        from mfgr.inspection.plan import _on_lug
+        out = []
+        for k, d in enumerate((view.xdir, view.ydir)):
+            j = int(np.argmax(np.abs(d)))
+            if _on_lug(ft, self.geo, j):
+                out.append("xy"[k])
+        return tuple(out)
+
     def _axis_point(self) -> np.ndarray:
         bb = self.geo.bbox
         return np.array([(bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2])
@@ -1052,7 +1101,8 @@ class Builder:
                 q = min(qs, key=lambda z: z[1])
             else:
                 q = min(qs, key=lambda z: z[0])
-            val = Val(key, feature_ids=fids)
+            jw = int(np.argmax(np.abs(view.xdir if axis == "x" else view.ydir)))
+            val = Val(key, feature_ids=fids, waxis="XYZ"[jw])
             if ordinate:
                 self.add(Ann(self.nid("O"), "ordinate", view.name, [[val]], axis=axis, side=side, datum=datum,
                              p1=(q[0], q[1]), r1=q[2], rank=0))
@@ -1213,9 +1263,13 @@ def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
 
         dl = c.description.lower()
 
+        am = re.search(r"(?:position|size) ([XYZ])", c.description)
+
         def ok(v: Val) -> bool:
             if v.unit != unit or abs(v.nominal - c.nominal) > 0.005:
                 return False
+            if am and v.waxis and v.waxis != am.group(1):
+                return False  # an X position is not a Y position of the same value
             if not c.feature_id:
                 # a width is not a radius, a height is not a diameter
                 if (v.prefix.startswith("R") or v.kind == "edge") and not any(

@@ -49,7 +49,23 @@ def engineer_dims(b: Builder, chars: list, names: list[str]) -> list:
         a.values()[0].chars.append(c)
         b.add(a)
         placed.append(c)
+        _ref_far_ordinate(b, a)
     return placed
+
+
+def _ref_far_ordinate(b: Builder, a: Ann) -> None:
+    """A hole-to-hole engineer dimension locates the second hole from the first: its
+    own ordinate from the datum becomes a reference (no double dimensioning)."""
+    if a.kind != "linear" or a.r1 <= 0 or a.r2 <= 0:
+        return
+    axis = "x" if a.orient == "h" else "y"
+    idx = 0 if axis == "x" else 1
+    for o in b.anns:
+        if o.kind != "ordinate" or o.view != a.view or o.axis != axis:
+            continue
+        far = max((a.p1, a.p2), key=lambda p: abs(p[idx] - o.datum))
+        if abs(o.p1[idx] - far[idx]) < 1e-3:
+            o.ref = True
 
 
 def _holes(b: Builder, vname: str) -> list:

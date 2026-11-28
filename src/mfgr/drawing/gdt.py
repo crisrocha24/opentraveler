@@ -173,7 +173,7 @@ class Gdt:
                 y = (max(best[2], ya + go) + best[3]) / 2
         return (best[1], y)
 
-    def _face_point(self, low: bool):
+    def _face_point(self, low: bool, frac: float = 0.25):
         """A point on the longest visible horizontal edge at the top (or bottom) of the
         front view: the face the tolerance controls, seen edge-on."""
         f = self._front()
@@ -187,7 +187,7 @@ class Gdt:
                     best = (L, min(x1, x2), max(x1, x2))
         if best is None:
             return None
-        return (best[1] + 0.25 * (best[2] - best[1]), y)
+        return (best[1] + frac * (best[2] - best[1]), y)
 
     def _size_callouts(self, pred) -> list[Ann]:
         out = []
@@ -421,6 +421,47 @@ class Gdt:
                 self.used_notes.append(note)
             elif letters:
                 self.reasons.append(f"datum note '{note}': the datum feature was not found; kept as a note")
+        self._ordinate_datums()
+
+    def _ordinate_datums(self) -> None:
+        """Where ordinates run from body faces rather than from the part's extremes (lugs
+        stand out of the body), the zero faces are named datum features: the face the
+        flatness controls first, then each ordinate zero face, so the inspector sets up
+        on the faces the drawing measures from."""
+        if not getattr(self.b, "datum_faces", None):
+            return
+        used = {v.letter for a in self.b.anns for ln in a.lines for v in ln if isinstance(v, DatumBox)}
+        free = iter(ch for ch in "ABCDEFGHJKLMNPRSTUVWXYZ" if ch not in used)
+        if not used:
+            for key in ("low", "high"):
+                a = self.surface_anns.get(key)
+                if a is not None:
+                    a.lines += [[SPACER], [DatumBox(0.0, unit="gdt", letter=next(free))]]
+                    break
+        seen = set()
+        for o in list(self.b.anns):
+            if o.kind != "ordinate" or o.datum is None:
+                continue
+            v = self.b.views.get(o.view)
+            if v is None:
+                continue
+            d = v.xdir if o.axis == "x" else v.ydir
+            j = int(np.argmax(np.abs(d)))
+            key = (j, round(float(o.datum * d[j]), 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            k = 0 if o.axis == "x" else 1
+            segs = [(x1, y1, x2, y2) for x1, y1, x2, y2 in v.lines_v
+                    if abs((x1, y1)[k] - o.datum) < 1e-3 and abs((x2, y2)[k] - o.datum) < 1e-3]
+            if not segs:
+                continue
+            s = max(segs, key=lambda q: abs(q[3 - k] - q[1 - k]))
+            pt = ((s[0] + s[2]) / 2, (s[1] + s[3]) / 2)
+            a = Ann(self.b.nid("G"), "callout", o.view, [[DatumBox(0.0, unit="gdt", letter=next(free))]],
+                    target=pt, target_r=0.0, edge_snap=False)
+            a.notes.append("datum-tip")
+            self.b.add(a)
 
 
 def apply_gdt(b: Builder, geo, chars, part_notes: list[str], all_chars=None, datums=None):
