@@ -25,6 +25,7 @@ Roles (reviewer, approver) are checked by the HTTP layer; see :mod:`mfgr.api.aut
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import threading
 from dataclasses import dataclass, field
@@ -39,6 +40,17 @@ from mfgr.carbon.base import CarbonBackend
 from mfgr.model import Confidence, Draft, DraftStatus, PartInput, ReleaseResult
 
 ENGINEER_CONFIRMED = "engineer confirmed"
+#: audit actions that make someone an author of a draft revision (G047)
+AUTHOR_ACTIONS = ("edit", "confirm", "merge_resolved", "answer")
+
+
+def independent_approval_from_env(env=None) -> bool:
+    """MFGR_INDEPENDENT_APPROVAL=1: the approver must not have edited, confirmed or
+    answered anything in the revision they approve. Off by default."""
+    v = (env if env is not None else os.environ).get("MFGR_INDEPENDENT_APPROVAL", "")
+    return v.strip().lower() in ("1", "true", "yes", "on")
+
+
 MERGE_REASON = "re-draft changed a value you reviewed; keep yours or take the re-draft"
 
 OP_FIELDS = {"work_center_id", "process_id", "description", "setup_min", "run_min_per_part",
@@ -106,6 +118,8 @@ class Service:
     backend_factory: Callable[[CarbonConfig], CarbonBackend] = make_backend
     #: release(draft, backend) -> ReleaseResult; None = mfgr.carbon's release, else the local sequence
     release_impl: Callable[..., ReleaseResult] | None = None
+    #: separation of duties: refuse approval by anyone who authored the revision (G047)
+    independent_approval: bool = field(default_factory=independent_approval_from_env)
     _lock: threading.RLock = field(default_factory=threading.RLock)
 
     def __post_init__(self):
@@ -390,6 +404,34 @@ class Service:
 
     # ---------- approval ----------
 
+    def authors(self, draft_id: str) -> dict[str, list[str]]:
+        """Who authored this revision: name -> the fields (or actions) they edited,
+        confirmed or answered. Approval and acceptance are not authorship."""
+        out: dict[str, list[str]] = {}
+        for row in self.store.audit_trail(draft_id):
+            if row["action"] in AUTHOR_ACTIONS and row["actor"] and row["actor"] != "system":
+                what = row.get("field") or row["action"]
+                lst = out.setdefault(row["actor"], [])
+                if what not in lst:
+                    lst.append(what)
+        return out
+
+    def _check_independent(self, draft_id: str, actor, user: str) -> None:
+        """With independent approval on, refuse (409) and log the refusal when the
+        approver authored any edit, confirmation or answer in this revision."""
+        with self._acting(actor), self._lock:
+            d = self.store.get_draft(draft_id)
+            if d.status not in (DraftStatus.drafted, DraftStatus.in_review):
+                return  # the normal checks report the state
+            mine = self.authors(draft_id).get(user)
+            if not mine:
+                return
+            msg = (f"independent approval is required: {user} edited or confirmed "
+                   f"{len(mine)} item(s) in this revision; another approver must approve it")
+            self.store.audit(draft_id, user, "approval_refused", "status", None, None,
+                             reason="independent approval: approver authored edits in this revision")
+        raise Conflict(msg, {"message": msg, "independent_approval": True, "authored": mine[:50]})
+
     def approve(self, draft_id: str, actor, accept: list | None = None, reason: str | None = None) -> Draft:
         """``accept``: flag refs accepted as drafted, as strings or ``{"ref", "reason",
         "confirm"}``. ``reason`` is shared by ordinary accepted lines that give none."""
@@ -398,6 +440,8 @@ class Service:
             raise Invalid("approval needs the approver's name")
         items = normalize_accept(accept)
         shared = clean_reason(reason)
+        if self.independent_approval:
+            self._check_independent(draft_id, actor, user)
         with self._acting(actor), self._lock, self.store.tx():
             d = self.store.get_draft(draft_id)
             if self.store.draft_meta(draft_id)["superseded_by"]:

@@ -112,13 +112,17 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
         out["lineage"] = svc.store.draft_meta(draft_id)
         out["approval"] = svc.store.get_approval(draft_id)
         out["merges"] = pending_merges(d)
+        # separation of duties (G047): who authored this revision, when the policy is on
+        out["independent_approval"] = svc.independent_approval
+        out["authors"] = sorted(svc.authors(draft_id)) if svc.independent_approval else []
         return out
 
     # ---------- health ----------
 
     @open_r.get("/health")
     def health():
-        return {"ok": True, "carbon": svc.carbon.public(), "auth": auth.config().mode}
+        return {"ok": True, "carbon": svc.carbon.public(), "auth": auth.config().mode,
+                "independent_approval": svc.independent_approval}
 
     @r.get("/me")
     def me(ident: Identity = Depends(auth.current_identity)):
