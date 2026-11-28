@@ -902,8 +902,8 @@
 <g class="balloon" data-balloon="4" data-characteristic-id="C037"><circle cx="141.272" cy="70.892" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="140.299" y="71.942" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">4</text>
 </g>
-<g class="balloon" data-balloon="14" data-characteristic-id="C032"><circle cx="149.872" cy="70.892" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
-<text x="147.926" y="71.942" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">14</text>
+<g class="balloon" data-balloon="14" data-characteristic-id="C032"><circle cx="149.872" cy="66.492" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
+<text x="147.926" y="67.542" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">14</text>
 </g>
 <g class="balloon" data-balloon="7" data-characteristic-id="C042"><circle cx="158.472" cy="68.946" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="157.499" y="69.996" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">7</text>
