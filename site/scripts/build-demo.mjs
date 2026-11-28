@@ -27,6 +27,8 @@ try {
   console.log('demo: built');
 } catch (err) {
   console.log(`demo: build failed, skipping (${err.message})`);
+  // never serve a bundle from an earlier build: it may hold sheets that are no longer published
+  rmSync(dest, { recursive: true, force: true });
   writeFileSync(status, JSON.stringify({ built: false, reason: 'the web build failed in this run' }));
 }
 
