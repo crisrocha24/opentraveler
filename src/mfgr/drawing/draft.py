@@ -200,7 +200,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     regions.append((env["right"][0], tb[3] + VIEW_GAP, frame[2] - 8, env["right"][1] - VIEW_GAP))
     iw, ih = iso.size
     iso_s, reg = None, None
-    for cand in [c for c in SCALES if c <= s]:
+    # the pictorial is a reference: half the sheet scale leaves the space to the notes
+    for cand in [c for c in SCALES if c <= s / 2 + 1e-9]:
         for rg in regions:
             if iw * cand <= rg[2] - rg[0] and ih * cand <= rg[3] - rg[1]:
                 iso_s, reg = cand, rg

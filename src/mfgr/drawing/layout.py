@@ -643,7 +643,7 @@ class Layout:
                 t = Text(tx0 + bw + w, yc, s, TS, layer=DIMS, anchor="end", owner=own)
             self.text(t)
             pl.texts.append(t)
-        self.frame_texts(pl.texts[-n:], own)
+        self.frame_texts(pl.texts[-n:], own, shoulder=((el[0] + sh[0]) / 2, el[1]))
         if nb:
             first = pl.texts[-n].bbox()
             if right:
@@ -654,10 +654,12 @@ class Layout:
                 box = (tx0 + bw + w - widths[0], first[1], tx0 + bw + w, first[3])
                 self.balloons_for(a, box, prefer=[(-1, 0)])
 
-    def frame_texts(self, texts: list[Text], own: str) -> None:
+    def frame_texts(self, texts: list[Text], own: str, shoulder=None) -> None:
         """Box the feature control frames and datum boxes among a callout's lines (the
-        compartment walls are "│" glyphs), and stand a datum box on the line above it
-        with a stem and a filled triangle."""
+        compartment walls are "│" glyphs, drawn as real lines with one text per
+        compartment). A datum box after a blank line stands on the frame above it, or,
+        under a size callout, on the leader shoulder (Y14.5-2018 6.3.2), by a stem and a
+        filled triangle."""
         for k, t in enumerate(texts):
             if "│" not in t.s:
                 continue
@@ -667,32 +669,46 @@ class Layout:
             u0 = t.start_u()
             c = 0.475 * t.size
             base = -t.baseline_offset()
+            datum = len(us) == 2 and k >= 2 and not texts[k - 1].s.strip()
+            above = texts[k - 2] if datum else None
+            on_shoulder = datum and shoulder is not None and "│" not in above.s
+            dx = 0.0
+            if on_shoulder:
+                dx = shoulder[0] - t.to_sheet(u0 + (us[0] + us[-1]) / 2 + c, 0)[0]
+
+            def P_(u, v):
+                q = t.to_sheet(u, v)
+                return (q[0] + dx, q[1])
             for v in (-0.45 * t.size, 1.05 * t.size):
-                a = t.to_sheet(u0 + us[0] + c, base + v)
-                b = t.to_sheet(u0 + us[-1] + c, base + v)
+                a = P_(u0 + us[0] + c, base + v)
+                b = P_(u0 + us[-1] + c, base + v)
                 self.sheet.add(Line(a[0], a[1], b[0], b[1], layer=DIMS, style="thin", owner=own))
             cells = [p.strip() for p in t.s.split("│")[1:-1]]
             if t.rot == 0 and len(cells) == len(us) - 1 and t in self.sheet.prims:
                 # one text per compartment between real wall lines (as a CAD frame is
                 # exported): a reader finds the symbol, the zone and each datum letter
                 self.sheet.prims.remove(t)
-                for i, u in enumerate(us):
-                    a = t.to_sheet(u0 + u + c, base - 0.45 * t.size)
-                    b = t.to_sheet(u0 + u + c, base + 1.05 * t.size)
+                for u in us:
+                    a = P_(u0 + u + c, base - 0.45 * t.size)
+                    b = P_(u0 + u + c, base + 1.05 * t.size)
                     self.sheet.add(Line(a[0], a[1], b[0], b[1], layer=DIMS, style="thin", owner=own))
                 for i, cell in enumerate(cells):
-                    xm = t.to_sheet(u0 + (us[i] + us[i + 1]) / 2 + c, 0)[0]
+                    xm = P_(u0 + (us[i] + us[i + 1]) / 2 + c, 0)[0]
                     self.sheet.add(Text(xm, t.y, cell, t.size, layer=t.layer, anchor="middle", owner=t.owner,
                                         kind=t.kind, tag=t.tag))
-            if len(us) == 2 and k >= 2 and not texts[k - 1].s.strip():
-                above = texts[k - 2]
-                xm = t.to_sheet(u0 + (us[0] + us[-1]) / 2 + c, 0)[0]
-                y_box = t.to_sheet(0, base + 1.05 * t.size)[1]
-                ab = above.bbox()
-                y_top = ab[1] - (0.25 * above.size if "│" in above.s else 0.1)
+            if datum:
+                xm = P_(u0 + (us[0] + us[-1]) / 2 + c, 0)[0]
+                y_box = P_(0, base + 1.05 * t.size)[1]
+                if on_shoulder:
+                    y_top = shoulder[1]
+                else:
+                    ab = above.bbox()
+                    y_top = ab[1] - (0.25 * above.size if "│" in above.s else 0.1)
                 self.sheet.add(Line(xm, y_box, xm, y_top - 2.2, layer=DIMS, style="thin", owner=own))
                 self.sheet.add(Poly([(xm - 1.5, y_top), (xm + 1.5, y_top), (xm, y_top - 2.2)], layer=DIMS,
                                     style="thin", closed=True, fill=True, owner=own))
+                if on_shoulder:
+                    self.rects.append(((xm - 3.5, y_box - 0.3, xm + 3.5, y_top), own))
 
     def _first_edge(self, v: View, p, q):
         """Point where segment p->q leaves through the last visible edge it crosses
