@@ -71,6 +71,7 @@ class Ann:
     # callout
     target: tuple[float, float] = (0.0, 0.0)
     target_r: float = 0.0
+    edge_snap: bool = False  # leader arrow stops on the first visible edge (pockets, slots)
     notes: list[str] = field(default_factory=list)  # reasons attached to this annotation
     extra_chars: list = field(default_factory=list)  # characteristics shown by a note line
 
@@ -99,7 +100,7 @@ class Ann:
             for c in v.chars:
                 if c.id not in ids:
                     ids.append(c.id)
-        return ids
+        return sorted(ids)
 
 
 # ---------- helpers ----------
@@ -119,6 +120,9 @@ def principal(v) -> int:
 AXES = [np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])]
 
 
+HOLE_KINDS_ALL = ("through_hole", "blind_hole", "threaded_hole", "counterbore")
+
+
 @dataclass
 class Orientation:
     A: np.ndarray
@@ -134,6 +138,12 @@ def choose_orientation(geo: PartGeometry) -> Orientation:
         ax = principal([turned[0].axis.x, turned[0].axis.y, turned[0].axis.z]) if turned else int(np.argmax(size))
         others = [i for i in range(3) if i != ax]
         v = 2 if 2 in others else others[-1]
+        # cross holes should show as circles in the front view (there is no top view)
+        cross = [principal([f.axis.x, f.axis.y, f.axis.z]) for f in feats
+                 if f.axis is not None and f.kind in HOLE_KINDS_ALL]
+        cross = [k for k in cross if k != ax]
+        if cross:
+            v = [i for i in others if i != cross[0]][0]
         return Orientation(AXES[ax], AXES[v], "rotational")
     if geo.is_sheet_metal:
         bends = [f for f in feats if f.kind == FeatureKind.bend and f.axis]
@@ -509,7 +519,8 @@ class Builder:
                     second += ([" "] if second else []) + ["R", Val(rad, feature_ids=fid)]
                 if second:
                     lines.append(second)
-            self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2]))
+            self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2],
+                         edge_snap=g0.kind not in HOLE_KINDS))
         # positions from the datum corner
         self._positions(view, pos_pts, "x", x0)
         self._positions(view, pos_pts, "y", y0)
@@ -538,12 +549,12 @@ class Builder:
             ts.sort()
             t0, t1 = ts[len(ts) // 2 - 1], ts[len(ts) // 2]
             dep = P(ft.params, "depth")
-            if ft.kind != FeatureKind.through_hole and dep is not None and dep < (t1 - t0) - 1e-3:
-                # blind: from the entry face (end of the clipped segment nearest loc) inward
-                if abs(t0) <= abs(t1):
-                    t1 = t0 + dep
-                else:
-                    t0 = t1 - dep
+            if dep is not None and dep < (t1 - t0) - 1e-3:
+                # the hole runs from its entry face (loc) into the material by its depth;
+                # axis points outward, so go along -axis unless that leaves the part
+                mid_in = (p[0] - u[0] * dep / 2, p[1] - u[1] * dep / 2)
+                inside = b[0] - 1e-6 <= mid_in[0] <= b[2] + 1e-6 and b[1] - 1e-6 <= mid_in[1] <= b[3] + 1e-6
+                t0, t1 = (-dep, 0.0) if inside else (0.0, dep)
             self.centerlines.append((name, (p[0] + u[0] * t0, p[1] + u[1] * t0), (p[0] + u[0] * t1, p[1] + u[1] * t1)))
 
     def _positions(self, view: View, pts, axis: str, datum: float) -> None:

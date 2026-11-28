@@ -36,6 +36,20 @@ def seg_cross(a, b) -> bool:
     return (d1 * d2 < -1e-9) and (d3 * d4 < -1e-9)
 
 
+def _seg_param(p, q, a, b):
+    """Parameter t on p->q where it crosses segment a-b, or None."""
+    rx, ry = q[0] - p[0], q[1] - p[1]
+    sx, sy = b[0] - a[0], b[1] - a[1]
+    den = rx * sy - ry * sx
+    if abs(den) < 1e-12:
+        return None
+    t = ((a[0] - p[0]) * sy - (a[1] - p[1]) * sx) / den
+    u = ((a[0] - p[0]) * ry - (a[1] - p[1]) * rx) / den
+    if 0 <= t <= 1 and 0 <= u <= 1:
+        return t
+    return None
+
+
 @dataclass
 class Placed:
     ann: Ann
@@ -412,6 +426,8 @@ class Layout:
             sh = (el[0] + 4, el[1])
             best = (tip, el, sh, True, sh[0] + 1, el[1] + TS / 2, None, (ux, uy))
         tip, el, sh, right, tx0, top, block, (ux, uy) = best
+        if a.edge_snap:
+            tip = self._first_edge(v, (cx, cy), el) or tip
         self.line(tip[0], tip[1], el[0], el[1], own)
         self.line(el[0], el[1], sh[0], sh[1], own)
         self.leaders += [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]
@@ -434,6 +450,20 @@ class Layout:
             else:
                 box = (tx0 + bw + w - widths[0], first[1], tx0 + bw + w, first[3])
                 self.balloons_for(a, box, prefer=[(-1, 0)])
+
+    def _first_edge(self, v: View, p, q):
+        """Point where segment p->q leaves through the last visible edge it crosses
+        (the outline of the pocket the leader starts inside)."""
+        best_t = None
+        for pl in v.visible:
+            pts = [v.s(*z) for z in pl]
+            for a, b in zip(pts, pts[1:]):
+                t = _seg_param(p, q, a, b)
+                if t is not None and t > 1e-6 and (best_t is None or t < best_t):
+                    best_t = t
+        if best_t is None:
+            return None
+        return (p[0] + (q[0] - p[0]) * best_t, p[1] + (q[1] - p[1]) * best_t)
 
     # ---------- notes ----------
     def notes(self, x: float, y_top: float, lines: list[tuple[str, Ann | None]], size: float = 3.0) -> None:

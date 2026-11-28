@@ -11,7 +11,7 @@ from mfgr.model import Confidence, Drawing, DrawingDimension, InspectionPlan, Pa
 from .annotate import Ann, Builder, Val, bind, choose_orientation, is_note_characteristic
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
 from .layout import BALLOON_R, Layout, notes_height
-from .sheet import Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments
+from .sheet import Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
 from .views import View, project_view
 
@@ -58,13 +58,13 @@ def _group(anns: list[Ann], view: str, kind: str, side: str | None = None) -> li
 
 
 def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder, notes: list[tuple[str, Ann | None]],
-            balloon_no: dict[str, int], scale: float) -> Attempt:
+            balloon_no: dict[str, int], scale: float, names: list[str]) -> Attempt:
     W, H = SHEETS[sheet_size]
     at = Attempt(scale)
     frame = frame_rect(Sheet(W, H))
     tb = title_rect(Sheet(W, H))
-    nh = notes_height(len(notes))
-    notes_rect = (tb[0], tb[3] + 2.0, tb[2], tb[3] + 2.0 + nh)
+    has_top = "top" in names
+    s = scale
 
     # pass 1: measure annotation bands of each principal view at this scale
     def bands_for(vname: str) -> dict[str, float]:
@@ -77,59 +77,80 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             e = scratch.ordinate_side(v, side, ords) if ords else 0.0
             lin = _group(b.anns, vname, "linear", side)
             e2 = scratch.linear_side(v, side, lin, start=(e + 6.0) if e else 10.0) if lin else 0.0
-            out[side] = max(e, e2)
+            out[side] = max(e, e2) + (2.0 if max(e, e2) else 0.0)
         return out
 
-    bf, bt, br = bands_for("front"), bands_for("top"), bands_for("right")
-    f, t, r, iso = views["front"], views["top"], views["right"], views["iso"]
+    zero = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
+    bf, br = bands_for("front"), bands_for("right")
+    bt = bands_for("top") if has_top else zero
+    f, r, iso = views["front"], views["right"], views["iso"]
+    t = views["top"]
     wf, hf = f.size
-    _, ht = t.size
-    wr, _ = r.size
-    s = scale
-    left = max(bf["left"], bt["left"]) + 4.0
-    x_front = frame[0] + left
-    gap_fr = bf["right"] + br["left"] + VIEW_GAP
-    x_right = x_front + wf * s + gap_fr
-    bottom = max(bf["bottom"], br["bottom"]) + 4.0
-    y_front = frame[1] + bottom
-    right_env = (x_right - br["left"], y_front - br["bottom"], x_right + wr * s + br["right"],
-                 y_front + hf * s + br["top"])
-    keep = (tb[0], tb[1], tb[2], notes_rect[3])
-    if rects_overlap(right_env, rect_inflate(keep, 3.0)):
-        y_front = keep[3] + 6.0 + br["bottom"]
-    gap_ft = bf["top"] + bt["bottom"] + VIEW_GAP
-    y_top = y_front + hf * s + gap_ft
-    top_env_top = y_top + ht * s + bt["top"]
-    right_env_right = x_right + wr * s + br["right"]
-    if top_env_top > frame[3] - 3.0:
+    ht = t.size[1] if has_top else 0.0
+    wr = r.size[0]
+
+    def envelopes(xf, yf):
+        xr = xf + wf * s + bf["right"] + br["left"] + VIEW_GAP
+        yt = yf + hf * s + bf["top"] + bt["bottom"] + VIEW_GAP
+        env = {
+            "front": (xf - bf["left"], yf - bf["bottom"], xf + wf * s + bf["right"], yf + hf * s + bf["top"]),
+            "right": (xr - br["left"], yf - br["bottom"], xr + wr * s + br["right"], yf + hf * s + br["top"]),
+        }
+        if has_top:
+            env["top"] = (xf - bt["left"], yt - bt["bottom"], xf + wf * s + bt["right"], yt + ht * s + bt["top"])
+        return xr, yt, env
+
+    x_front = frame[0] + max(bf["left"], bt["left"]) + 4.0
+    y_front = frame[1] + max(bf["bottom"], br["bottom"]) + 4.0
+    x_right, y_top, env = envelopes(x_front, y_front)
+    tbk = rect_inflate(tb, 3.0)
+    if rects_overlap(env["right"], tbk):
+        y_front = tb[3] + 5.0 + br["bottom"]
+        x_right, y_top, env = envelopes(x_front, y_front)
+    top_y = max(e[3] for e in env.values())
+    right_x = max(e[2] for e in env.values())
+    if top_y > frame[3] - 3.0:
         at.problems.append("views do not fit the sheet height")
-    if right_env_right > frame[2] - 3.0:
+    if right_x > frame[2] - 3.0:
         at.problems.append("views do not fit the sheet width")
-    # spread: centre the group horizontally in the free width
-    slack = frame[2] - 3.0 - max(right_env_right, x_front + wf * s + bt["right"])
-    if slack > 0:
-        dx = min(slack * 0.35, 40.0)
-        if rects_overlap((right_env[0] + dx, min(right_env[1], y_front - br["bottom"]), right_env[2] + dx, right_env[3]),
-                         rect_inflate(keep, 3.0)):
-            dx = 0.0
-        x_front += dx
-        x_right += dx
+    # spread into the free space: up to half the slack upward, a third to the right
+    vslack = frame[3] - 3.0 - top_y
+    if vslack > 0:
+        dy = vslack * 0.5
+        _, _, env2 = envelopes(x_front, y_front + dy)
+        if not rects_overlap(env2["right"], tbk):
+            y_front += dy
+            env = env2
+    hslack = frame[2] - 3.0 - max(e[2] for e in env.values())
+    if hslack > 0:
+        dx = min(hslack * 0.3, 40.0)
+        _, _, env2 = envelopes(x_front + dx, y_front)
+        if not rects_overlap(env2["right"], tbk):
+            x_front += dx
+    x_right, y_top, env = envelopes(x_front, y_front)
     f.scale, f.ox, f.oy = s, x_front, y_front
-    t.scale, t.ox, t.oy = s, x_front, y_top
     r.scale, r.ox, r.oy = s, x_right, y_front
-    # iso in the upper-right region
-    reg_x0 = max(x_front + wf * s + bt["right"], x_right - br["left"]) + VIEW_GAP
-    reg_y0 = max(y_front + hf * s + br["top"], notes_rect[3]) + VIEW_GAP
-    reg = (reg_x0, reg_y0, frame[2] - 6.0, frame[3] - 6.0)
+    if has_top:
+        t.scale, t.ox, t.oy = s, x_front, y_top
+    # iso: the first free region in the upper right that takes the largest scale
+    regions = []
+    if has_top:
+        regions.append((env["top"][2] + VIEW_GAP, max(env["right"][3], tb[3]) + VIEW_GAP, frame[2] - 5, frame[3] - 5))
+    regions.append((env["right"][0], max(env["right"][3], env["front"][3], tb[3]) + VIEW_GAP, frame[2] - 5,
+                    frame[3] - 5))
+    regions.append((env["right"][2] + VIEW_GAP, tb[3] + VIEW_GAP, frame[2] - 5, frame[3] - 5))
     iw, ih = iso.size
-    iso_s = None
+    iso_s, reg = None, None
     for cand in [c for c in SCALES if c <= s]:
-        if iw * cand <= reg[2] - reg[0] and ih * cand <= reg[3] - reg[1]:
-            iso_s = cand
+        for rg in regions:
+            if iw * cand <= rg[2] - rg[0] and ih * cand <= rg[3] - rg[1]:
+                iso_s, reg = cand, rg
+                break
+        if iso_s:
             break
     if iso_s is None or iso_s < s / 4:
         at.problems.append("no room for the isometric view")
-        iso_s = iso_s or s / 4
+        iso_s, reg = (iso_s or s / 4), (reg or regions[0])
     iso.scale = iso_s
     iso.ox = (reg[0] + reg[2]) / 2 - iw * iso_s / 2
     iso.oy = (reg[1] + reg[3]) / 2 - ih * iso_s / 2
@@ -139,10 +160,10 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     sheet = Sheet(W, H, sheet_size)
     draw_border(sheet)
     draw_title_block(sheet, part_number=part.part_number, revision=part.revision, description=part.description,
-                     material=part.material or "SEE NOTE - NOT SPECIFIED", finish=part.finish or "",
+                     material=part.material or "NOT SPECIFIED", finish=part.finish or "",
                      scale=scale_text(s), sheet_no="1 OF 1", date=_dt.date.today().isoformat(), size=sheet_size)
-    lay = Layout(sheet, frame, [tb, notes_rect], balloon_no)
-    for name in ("front", "top", "right"):
+    lay = Layout(sheet, frame, [tb], balloon_no)
+    for name in names:
         lay.draw_view(views[name])
     lay.draw_view(iso, hidden=False)
     if iso_s != s:
@@ -150,10 +171,12 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 2.5,
                       anchor="middle", owner="label", kind="label"))
     for vname, cx, cy, rr in b.centermarks:
-        lay.centermark(views[vname], cx, cy, rr)
+        if vname in names:
+            lay.centermark(views[vname], cx, cy, rr)
     for vname, p, q in b.centerlines:
-        lay.centerline(views[vname], p, q)
-    for vname in ("front", "top", "right"):
+        if vname in names:
+            lay.centerline(views[vname], p, q)
+    for vname in names:
         v = views[vname]
         for side in ("left", "right", "top", "bottom"):
             ords = _group(b.anns, vname, "ordinate", side)
@@ -161,10 +184,30 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             lin = _group(b.anns, vname, "linear", side)
             if lin:
                 lay.linear_side(v, side, lin, start=(e + 6.0) if e else 10.0)
+    # notes block: first free spot
+    nsz = 3.0
+    nw = max([text_width("NOTES:", nsz, True)] +
+             [text_width(f"{i}. {sn}", nsz) + (len(a.char_ids) * (2 * BALLOON_R + 1) + 1 if a else 0)
+              for i, (sn, a) in enumerate(notes, 1)]) + 2
+    nh = notes_height(len(notes), nsz)
+    cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
+             (tb[0] - nw - 6, frame[1] + 5), (frame[2] - nw - 5, frame[3] - 5 - nh)]
+    placed = None
+    for x, y in cands:
+        rr = (x, y, x + nw, y + nh)
+        if lay.free(rr, pad=2.0):
+            placed = rr
+            break
+    if placed is None:
+        placed = (cands[0][0], cands[0][1], cands[0][0] + nw, cands[0][1] + nh)
+        at.problems.append("no clear space for the notes")
+    lay.rects.append((placed, "keepout"))
     for a in b.anns:
-        if a.kind == "callout":
+        if a.kind == "callout" and a.view in names:
             lay.callout(views[a.view], a)
-    lay.notes(notes_rect[0] + 2.0, notes_rect[3] - 1.0, notes)
+        elif a.kind in ("linear", "ordinate", "callout") and a.view not in names:
+            at.problems.append(f"annotation for the omitted {a.view} view")
+    lay.notes(placed[0] + 1.0, placed[3] - 1.0, notes, size=nsz)
     at.sheet = sheet
     at.layout = lay
     at.problems += lay.problems
@@ -233,10 +276,12 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     shape = _load_shape(step_path)
     orient = choose_orientation(geo)
     views = _views(shape, orient)
-    views_ok = all(len(views[n].visible) > 0 for n in ("front", "top", "right", "iso"))
+    # a turned part needs no top view: it repeats the front view
+    names = ["front", "right"] if orient.family == "rotational" else ["front", "top", "right"]
+    required = names + ["iso"]
+    views_ok = all(len(views[n].visible) > 0 for n in required)
     if not views_ok:
-        reasons.append("a principal view came out empty: " +
-                       ", ".join(n for n in ("front", "top", "right", "iso") if not views[n].visible))
+        reasons.append("a required view came out empty: " + ", ".join(n for n in required if not views[n].visible))
 
     b = Builder(geo, views, orient)
     b.build()
@@ -293,22 +338,28 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     wf, hf = views["front"].size
     _, ht = views["top"].size
     wr, _ = views["right"].size
+    attempts = []
     for s in SCALES:
-        if (wf + wr) * s > (fr[2] - fr[0]) - 40 or (hf + ht) * s > (fr[3] - fr[1]) - 40:
+        if (wf + wr) * s > (fr[2] - fr[0]) - 40 or (hf + (ht if "top" in names else 0)) * s > (fr[3] - fr[1]) - 40:
             continue
-        at = _render(part, sheet_size, views, b, notes, balloon_no, s)
+        at = _render(part, sheet_size, views, b, notes, balloon_no, s, names)
         ov = _check_overlaps(at.sheet, fr, tbr)
         fits = _check_fits(at.sheet, fr)
         score = len(ov) + len(fits) + len(at.problems)
         at.overlaps, at.fits = ov, fits
+        attempts.append({"scale": s, "problems": at.problems, "overlaps": ov[:10], "fits": fits[:10]})
         if best is None or score < best_score:
             best, best_score = at, score
         if score == 0:
             break
     if best is None:
-        best = _render(part, sheet_size, views, b, notes, balloon_no, SCALES[-1])
+        best = _render(part, sheet_size, views, b, notes, balloon_no, SCALES[-1], names)
         best.overlaps = _check_overlaps(best.sheet, fr, tbr)
         best.fits = _check_fits(best.sheet, fr)
+    import json
+
+    with open(os.path.join(out_dir, f"{part.part_number}_{part.revision}_layout.json"), "w", encoding="utf-8") as fh:
+        json.dump(attempts, fh, indent=1)
 
     sheet = best.sheet
     lay = best.layout
@@ -387,8 +438,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     seen = set()
     reasons = [r for r in reasons if not (r in seen or seen.add(r))]
     return Drawing(part_number=part.part_number, revision=part.revision, sheet=sheet_size,
-                   views=["front", "top", "right", "iso"] if views_ok else
-                   [n for n in ("front", "top", "right", "iso") if views[n].visible],
+                   views=required if views_ok else [n for n in required if views[n].visible],
                    dimensions=dims, svg_path=svg, pdf_path=pdf, dxf_path=dxf, checks=checks,
                    confidence=Confidence(score=round(score, 3), ready=ready, reasons=reasons,
                                          estimates={"scale": best.scale, "iso_scale": best.iso_scale}))
