@@ -672,5 +672,6 @@ def test_cross_section_broken_by_a_keyseat_is_an_end_view(tmp_path):
     # SECTION C-C: a Ø25 disc whose outline is cut by the keyseat, crosshair short of the outline
     sh.path("M 258.5 90.83 A 12.5 12.5 0 1 0 258.5 109.17", "visible")
     sh.line(258.5, 90.83, 258.5, 109.17)
-    sh.line(244, 100, 256, 100, "center").line(250, 94, 250, 106, "center")
+    sh.line(244, 100, 256, 100, "thin").line(250, 94, 250, 106, "thin")  # a centre mark, drawn thin
+    sh.line(237.5, 100, 237.5, 75, "thin").line(258.5, 92, 258.5, 75, "thin")  # the 21 dimension's extensions
     assert not [v for v in run(sh, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]

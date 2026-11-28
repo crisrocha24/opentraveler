@@ -746,18 +746,29 @@ def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
                     out_.append(e0 - s0)
                 return out_
 
+            def outline(v: View) -> Rect:  # visible geometry only: extension lines are not the part
+                xs = [x for s in v.segs if s.cls == "visible" for x in (s.x1, s.x2)] + \
+                     [x for c in v.circles if c.cls == "visible" for x in (c.cx - c.r, c.cx + c.r)]
+                ys = [y for s in v.segs if s.cls == "visible" for y in (s.y1, s.y2)] + \
+                     [y for c in v.circles if c.cls == "visible" for y in (c.cy - c.r, c.cy + c.r)]
+                return (min(xs), min(ys), max(xs), max(ys)) if xs else v.box
+
             def crosshair(v: View) -> bool:
-                cx, cy = (v.box[0] + v.box[2]) / 2, (v.box[1] + v.box[3]) / 2
-                tol = 0.15 * max(v.w, v.h)
-                hz = any(abs(s.y1 - s.y2) < 0.05 and point_seg_dist(cx, cy, s) <= tol for s in cl)
-                vt = any(abs(s.x1 - s.x2) < 0.05 and point_seg_dist(cx, cy, s) <= tol for s in cl)
+                b = outline(v)
+                w, h = b[2] - b[0], b[3] - b[1]
+                if min(w, h) <= 0 or max(w, h) / min(w, h) > 1.25:
+                    return False
+                cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+                tol = 0.15 * max(w, h)
+                hz = any(abs(s.y1 - s.y2) < 0.05 and point_seg_dist(cx, cy, s) <= tol for s in marks)
+                vt = any(abs(s.x1 - s.x2) < 0.05 and point_seg_dist(cx, cy, s) <= tol for s in marks)
                 return hz and vt
 
             def end_view(v: View) -> bool:  # the axis is a point here: a crosshair, checked above
                 if any(c.cls == "visible" and 2 * c.r >= 0.9 * max(v.w, v.h) for c in v.circles):
                     return True
                 # a cross-section whose outline is broken by a keyseat or flat: square, crosshair at its centre
-                return min(v.w, v.h) > 0 and max(v.w, v.h) / min(v.w, v.h) <= 1.25 and crosshair(v)
+                return crosshair(v)
 
             side = [v for v in ctx.principal_views() if not end_view(v)]
             main = next((v for v in sorted(side, key=lambda v: -max(v.w, v.h))
