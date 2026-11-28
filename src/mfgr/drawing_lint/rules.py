@@ -690,16 +690,41 @@ def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
     geo = ctx.geometry or {}
     if geo.get("is_rotational"):
         cl = [s for s in sm.segs if s.cls == "center"]
-        main = max(ctx.principal_views(), key=lambda v: max(v.w, v.h), default=None)
-        if main is not None:
-            # the axis runs along the part, which in a flanged hub is the short side of the
-            # view: judge each centreline against the view's extent in its own direction
-            def spans(s: Seg) -> bool:
-                if not rect_overlap(inflate(s.bbox(), 0.5), main.box):
-                    return False
-                horiz = abs(s.y2 - s.y1) <= abs(s.x2 - s.x1)
-                return s.length >= 0.8 * (main.w if horiz else main.h)
-            if not any(spans(s) for s in cl):
+        if ctx.principal_views():
+            # Every side view (or section) of a turned part carries its axis. The axis runs
+            # along the part, which in a flanged hub is the short side of the view, so a
+            # centreline is judged against the view's extent in its own direction. A
+            # centreline is drawn as long dashes with short dashes between: collinear
+            # pieces with small gaps are joined before measuring.
+            def runs(v: View, horiz: bool) -> list[float]:
+                key = (lambda s: round(s.y1, 1)) if horiz else (lambda s: round(s.x1, 1))
+                lines: dict[float, list[tuple[float, float]]] = defaultdict(list)
+                for s in cl:
+                    if (abs(s.y2 - s.y1) < 0.05 if horiz else abs(s.x2 - s.x1) < 0.05) \
+                            and rect_overlap(inflate(s.bbox(), 0.5), v.box):
+                        a, b = (s.x1, s.x2) if horiz else (s.y1, s.y2)
+                        lines[key(s)].append((min(a, b), max(a, b)))
+                out_ = []
+                for ivs_ in lines.values():
+                    ivs_.sort()
+                    s0, e0 = ivs_[0]
+                    for s1, e1 in ivs_[1:]:
+                        if s1 - e0 <= 3.0:
+                            e0 = max(e0, e1)
+                        else:
+                            out_.append(e0 - s0)
+                            s0, e0 = s1, e1
+                    out_.append(e0 - s0)
+                return out_
+
+            def end_view(v: View) -> bool:  # the axis is a point here: a crosshair, checked above
+                return any(c.cls == "visible" and 2 * c.r >= 0.9 * max(v.w, v.h) for c in v.circles)
+
+            side = [v for v in ctx.principal_views() if not end_view(v)]
+            main = next((v for v in sorted(side, key=lambda v: -max(v.w, v.h))
+                         if not any(L >= 0.8 * (v.w if h else v.h) for h in (True, False) for L in runs(v, h))),
+                        None)
+            if main is not None:
                 out.append(Violation("CON-03", Severity.major, "turned part: the axis has no centreline in the "
                                                                "main view", _c(main.box)))
     return out

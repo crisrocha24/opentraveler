@@ -622,6 +622,12 @@ def test_flanged_hub_axis_is_judged_along_the_axis(tmp_path):
     assert not [v for v in run(sh, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
     short = Sheet().plate(60, 40, 120, 160).line(80, 100, 100, 100, "center")
     assert [v for v in run(short, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
+    # long-dash short-dash pieces are one centreline; an end view (a crosshair) needs no axis line
+    dashed = Sheet().plate(60, 40, 120, 160)
+    for x in range(55, 125, 9):
+        dashed.line(x, 100, x + 6, 100, "center")
+    dashed.circle(250, 100, 60).line(185, 100, 315, 100, "center").line(250, 35, 250, 165, "center")
+    assert not [v for v in run(dashed, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
 
 
 def test_face_to_face_step_lengths_close_the_chain(tmp_path):
