@@ -406,6 +406,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
                 widths.append(1.08 * text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
         nw = max(widths) + 2
         nh = notes_height(sum(1 + sn.count("\n") for sn, _ in notes), nsz)
+        balled = [bool(a is not None and a.char_ids) for _, a in notes]
+        nh += sum(1 for p, q in zip(balled, balled[1:]) if p and q) * max(0.0, 2 * BALLOON_R + 0.8 - nsz * 1.75)
         cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
                  (tb[0] - nw - 6, frame[1] + 5), (frame[2] - nw - 5, frame[3] - 5 - nh)]
         for x, y in cands:

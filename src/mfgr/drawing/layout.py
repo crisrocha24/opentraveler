@@ -910,9 +910,15 @@ class Layout:
         y = y_top - size / 2
         t = Text(x, y, "NOTES:", size, layer=TEXT, anchor="start", bold=True, owner="notes", kind="note")
         self.sheet.add(t)
+        prev_ball = False
         for i, (s, a) in enumerate(lines, start=1):
             own = a.id if a else "notes"
             parts = s.split("\n")
+            ball = a is not None and bool(a.char_ids)
+            if ball and prev_ball:
+                # two ballooned notes in a row: the balloons are taller than the line pitch
+                y -= max(0.0, 2 * BALLOON_R + 0.8 - size * 1.75)
+            prev_ball = ball
             for k, sub in enumerate(parts):
                 y -= size * 1.75
                 prefix = f"{i}. " if k == 0 else "     "

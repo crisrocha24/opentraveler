@@ -884,6 +884,8 @@ class Builder:
                 if g0.kind == FeatureKind.step:
                     # a step is checked by its height and width (inspection plan)
                     L = None
+                    if len(g) == 1 and self._step_dims(g0):
+                        continue  # two linear dimensions where the step is seen edge-on
                 if L is not None and W is not None:
                     first += [Val(L, feature_ids=fid), " X ", Val(W, feature_ids=fid), f" {word}"]
                 elif W is not None:
@@ -917,6 +919,63 @@ class Builder:
         # positions from the datum corner
         self._positions(view, [q for q in pos_pts if "x" not in (q[4] if len(q) > 4 else ())], "x", x0)
         self._positions(view, [q for q in pos_pts if "y" not in (q[4] if len(q) > 4 else ())], "y", y0)
+
+    def _step_dims(self, ft: Feature) -> bool:
+        """A step is two dimensions, not a word: its height (floor to the face above)
+        and its width across the floor, in a view that sees the floor edge-on."""
+        if ft.location is None or ft.axis is None:
+            return False
+        H = P(ft.params, "height", "depth")
+        W = P(ft.params, "width")
+        if not H or not W:
+            return False
+        n = _vec(ft.axis)
+        c = _vec(ft.location)
+        fid = (ft.id,)
+        for name in ("front", "right", "top"):
+            v = self.views.get(name)
+            if v is None or abs(float(n @ np.asarray(v.zdir, dtype=float))) > 1e-3:
+                continue
+            p0 = v.project(c)
+            p1 = v.project(c + n * H)
+            nu = (p1[0] - p0[0], p1[1] - p0[1])
+            vert_h = abs(nu[1]) > abs(nu[0])
+            # the floor seen edge-on: a visible line through the centroid, across the normal
+            t = (1.0, 0.0) if vert_h else (0.0, 1.0)
+            k = 0 if vert_h else 1
+            span = None
+            for x1, y1, x2, y2 in v.lines_v:
+                if vert_h and abs(y1 - y2) < 1e-6 and abs(y1 - p0[1]) < 0.05 and min(x1, x2) - 0.05 <= p0[0] <= max(x1, x2) + 0.05:
+                    span = abs(x2 - x1)
+                elif not vert_h and abs(x1 - x2) < 1e-6 and abs(x1 - p0[0]) < 0.05 and min(y1, y2) - 0.05 <= p0[1] <= max(y1, y2) + 0.05:
+                    span = abs(y2 - y1)
+                if span is not None and abs(span - W) < 0.1:
+                    break
+                span = None
+            if span is None:
+                continue
+            b = v.bbox
+            mid = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+            a = (p0[0] - t[0] * W / 2, p0[1] - t[1] * W / 2)
+            e = (p0[0] + t[0] * W / 2, p0[1] + t[1] * W / 2)
+            if vert_h:
+                wside = "bottom" if nu[1] > 0 else "top"  # on the open side, clear of the material above
+                hside = "left" if p0[0] < mid[0] else "right"
+                self.add(Ann(self.nid("D"), "linear", name, [[Val(W, feature_ids=fid)]], orient="h", side=wside,
+                             p1=a, p2=e, rank=1))
+                self.add(Ann(self.nid("D"), "linear", name, [[Val(H, feature_ids=fid)]], orient="v", side=hside,
+                             p1=(a[0] if hside == "left" else e[0], p0[1]),
+                             p2=(a[0] if hside == "left" else e[0], p1[1]), rank=1))
+            else:
+                wside = "left" if nu[0] > 0 else "right"
+                hside = "bottom" if p0[1] < mid[1] else "top"
+                self.add(Ann(self.nid("D"), "linear", name, [[Val(W, feature_ids=fid)]], orient="v", side=wside,
+                             p1=a, p2=e, rank=1))
+                self.add(Ann(self.nid("D"), "linear", name, [[Val(H, feature_ids=fid)]], orient="h", side=hside,
+                             p1=(p0[0], a[1] if hside == "bottom" else e[1]),
+                             p2=(p1[0], a[1] if hside == "bottom" else e[1]), rank=1))
+            return True
+        return False
 
     def _pattern_lines(self, view: View, pat, g: list[Feature], pos_pts) -> list[list]:
         ids = tuple(ft.id for ft in g)
