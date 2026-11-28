@@ -785,12 +785,23 @@ class Builder:
                 t0, t1 = (-dep, 0.0) if inside else (0.0, dep)
             self.centerlines.append((name, (p[0] + u[0] * t0, p[1] + u[1] * t0), (p[0] + u[0] * t1, p[1] + u[1] * t1)))
 
+    def _axis_point(self) -> np.ndarray:
+        bb = self.geo.bbox
+        return np.array([(bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2])
+
     def _positions(self, view: View, pts, axis: str, datum: float) -> None:
         idx = 0 if axis == "x" else 1
         uniq: dict[float, list] = {}
+        on_axis = None
+        if self.o.family == "rotational":
+            # a feature on the turning axis is located by the axis, not from an edge
+            ctr = view.project(np.zeros(3) + self._axis_point())
+            on_axis = ctr[idx] if view.name == "front" and not view.looks_along(self.o.A) else None
         for q in pts:
             key = round(abs(q[idx] - datum), 3)
             if abs(key) < 1e-3:
+                continue
+            if on_axis is not None and abs(q[idx] - on_axis) < 0.01:
                 continue
             uniq.setdefault(key, []).append(q)
         if not uniq:

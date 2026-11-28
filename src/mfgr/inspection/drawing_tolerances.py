@@ -106,7 +106,9 @@ def apply(chars: list[Characteristic], entries: list[dict], geo: PartGeometry, q
     taken: set[str] = set()
     out = list(chars)
     # entries with position words first, so a plain entry does not take their match
-    order = sorted(range(len(entries)), key=lambda k: 0 if re.search(
+    # a thread is the end-most diameter: it goes first, before "front" takes that end
+    order = sorted(range(len(entries)), key=lambda k: -1 if "thread" in entries[k].get("feature", "").lower()
+                   else 0 if re.search(
         r"\b(thread|front|rear|first|second|left|right|upper|lower|top|bottom|back)\b",
         entries[k].get("feature", "").lower()) else 1)
     for k in order:

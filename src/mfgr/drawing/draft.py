@@ -237,9 +237,6 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         if vname in names:
             lay.pcd_circle(views[vname], cx, cy, rr)
     for vname in names:
-        if views[vname].cut_plane:
-            lay.cutting_plane(views[vname])
-    for vname in names:
         v = views[vname]
         for side in ("left", "right", "top", "bottom"):
             ords = _group(b.anns, vname, "ordinate", side)
@@ -247,6 +244,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             lin = _group(b.anns, vname, "linear", side)
             if lin:
                 lay.linear_side(v, side, lin, start=(e + 6.0) if e else 10.0)
+    for vname in names:
+        if views[vname].cut_plane:
+            lay.cutting_plane(views[vname])
     for vname in names:
         if views[vname].section:
             lay.section_label(views[vname], 6.0)
@@ -509,7 +509,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         if (wl + wf + wr) * s > (fr[2] - fr[0]) - gw or (hb + hf + ht) * s > (fr[3] - fr[1]) - gh:
             continue
         # never shrink the part to a speck to dodge one clash: views must stay readable
-        if attempts and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.25:
+        if attempts and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.18:
             break
         at = _render(part, sheet_size, views, b, notes, balloon_no, s, names)
         ov = _check_overlaps(at.sheet, fr, tbr)

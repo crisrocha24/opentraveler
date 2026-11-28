@@ -365,6 +365,10 @@ def find_depressions(ctx: Ctx) -> None:
         walled = sum(ctx.edges[k].length for k in F.outer_edges if wall_set & set(ctx.edges[k].faces))
         perim = sum(ctx.edges[k].length for k in F.outer_edges)
         closed = perim > 0 and walled >= 0.999 * perim
+        if blends and not closed and perim > 0 and walled >= 0.9 * perim:
+            # floor fillets meeting rounded corners leave short corner blends (tori,
+            # splines) between floor and wall: the pocket is still closed
+            closed = True
         depth = max(
             float(np.dot(v - F.point, F.normal)) for w in ws for v in ctx.recs[w].vertices
         ) if any(ctx.recs[w].vertices for w in ws) else 0.0

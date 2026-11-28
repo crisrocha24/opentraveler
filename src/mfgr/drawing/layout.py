@@ -180,8 +180,14 @@ class Layout:
             self.sheet.add(Line(ox, oy, ax, ay, layer=DIMS, style="thin", owner=own))
             self.segs.append(((ox, oy, ax, ay), own))
             self.sheet.add(arrowhead((ax, ay), (dx, dy), own, length=ARROW, width=1.0))
-            lx, ly = ax + dx * 3.2 + tx * sgn * 1.5, ay + dy * 3.2 + ty * sgn * 1.5
-            self.text(Text(lx, ly, letter, 5.0, anchor="middle", owner=own, kind="label"))
+            # the letter beyond the arrow tip, or beside the arrow when that is taken
+            spots = [(ax + dx * 3.5, ay + dy * 3.5), (ax - dx * 3.0 + tx * sgn * 4.0, ay - dy * 3.0 + ty * sgn * 4.0),
+                     (ax + dx * 3.5 + tx * sgn * 4.0, ay + dy * 3.5 + ty * sgn * 4.0)]
+            for lx, ly in spots:
+                t = Text(lx, ly, letter, 5.0, anchor="middle", owner=own, kind="label")
+                if self.free(t.bbox(), pad=0.8):
+                    break
+            self.text(t)
 
     def section_label(self, v: View, below: float) -> None:
         """'SECTION A-A' centred under the view, at the first clear height."""
