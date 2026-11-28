@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -95,6 +95,18 @@ def load_shop() -> ShopConfig:
     return demo_shop()
 
 
+def load_history() -> list[dict] | None:
+    """Calibration history: ``MFGR_HISTORY_FILE`` (JSONL written by ``python -m mfgr.shopio history``)
+    or None. Rows marked ``source: engineer_edit`` are used only with ``MFGR_HISTORY_EDITS=1``."""
+    path = os.environ.get("MFGR_HISTORY_FILE")
+    if not path:
+        return None
+    from mfgr.shopio.history_csv import load_history as _load
+
+    rows = _load(path, include_edits=os.environ.get("MFGR_HISTORY_EDITS") == "1")
+    return rows or None
+
+
 @dataclass
 class Stages:
     """The pluggable stage functions. Replace any field to inject a fake."""
@@ -104,7 +116,7 @@ class Stages:
     draft_plan: InspectionFn = _draft_plan
     draft_drawing: DrawingFn = _draft_drawing
     shop: ShopFn = load_shop
-    history: Callable[[], list[dict] | None] = field(default=lambda: None)
+    history: Callable[[], list[dict] | None] = load_history
 
     def with_(self, **kw) -> "Stages":
         return replace(self, **kw)

@@ -108,6 +108,10 @@ class WorkCenter(BaseModel):
     labor_rate_per_hr: float
     machine_rate_per_hr: float
     default_setup_min: float
+    # optional per-machine time-model data (spindle_kw, tool_change_min, load_unload_min,
+    # fixture_min, tool_load_min, prove_out_min, rapid_mm_min, mrr_factor, overhead_rate_per_hr).
+    # Set by mfgr.shopio from the shop's CSV; None = the routing module's defaults.
+    physics: dict[str, float] | None = None
 
 
 class Material(BaseModel):
