@@ -114,6 +114,39 @@ services:
       PGRST_APP_SETTINGS_JWT_SECRET: "@/run/secrets/jwt_secret"
       PGRST_APP_SETTINGS_JWT_EXP: "3600"
 
+  realtime:
+    <<: *restart
+    image: supabase/realtime:v2.134.10
+    entrypoint: ["/usr/local/bin/carbon-secrets-entrypoint.sh"]
+    command: ["/usr/bin/tini", "-s", "-g", "--", "/app/run.sh", "/app/bin/server"]
+    depends_on: {postgres: {condition: service_healthy}}
+    networks:
+      default:
+        aliases: [realtime-dev]
+    secrets: [postgres_password, jwt_secret, realtime_secret_key_base]
+    environment:
+      # Realtime creates the realtime.* schema that Carbon's migrations build on.
+      PORT: "4000"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: supabase_admin
+      DB_PASSWORD: __POSTGRES_PASSWORD__
+      DB_NAME: postgres
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: supabaserealtime
+      API_JWT_SECRET: __JWT_SECRET__
+      METRICS_JWT_SECRET: __JWT_SECRET__
+      SECRET_KEY_BASE: __REALTIME_SECRET_KEY_BASE__
+      APP_NAME: realtime
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+      DISABLE_HEALTHCHECK_LOGGING: "true"
+    volumes:
+      - *shim
+
   storage:
     <<: *restart
     image: supabase/storage-api:v1.74.0
@@ -277,3 +310,4 @@ secrets:
   inngest_signing_key: {file: "${MFGR_CARBON_STATE}/secrets/inngest_signing_key"}
   inngest_event_key: {file: "${MFGR_CARBON_STATE}/secrets/inngest_event_key"}
   smtp_password: {file: "${MFGR_CARBON_STATE}/secrets/smtp_password"}
+  realtime_secret_key_base: {file: "${MFGR_CARBON_STATE}/secrets/realtime_secret_key_base"}

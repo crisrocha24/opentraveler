@@ -68,6 +68,7 @@ put session_secret "$(openssl rand -hex 32)"
 put inngest_signing_key "$(openssl rand -hex 32)"
 put inngest_event_key "$(openssl rand -hex 16)"
 put smtp_password "unused-local-catcher"
+put realtime_secret_key_base "$(openssl rand -hex 32)"
 if [ ! -s "$S/jwt_secret" ]; then
   trio=$(bash "$SD/scripts/gen-supabase-keys.sh")
   put jwt_secret "$(printf '%s\n' "$trio" | sed -n 's/^SUPABASE_JWT_SECRET=//p')"
@@ -75,7 +76,7 @@ if [ ! -s "$S/jwt_secret" ]; then
   put service_role_key "$(printf '%s\n' "$trio" | sed -n 's/^SUPABASE_SERVICE_ROLE_KEY=//p')"
 fi
 for s in postgres_password postgrest_db_uri jwt_secret anon_key service_role_key session_secret \
-         inngest_signing_key inngest_event_key smtp_password; do
+         inngest_signing_key inngest_event_key smtp_password realtime_secret_key_base; do
   [ -s "$S/$s" ] || die "secret $s is empty"
 done
 chmod 644 "$S"/*  # read by non-root users inside the containers; the dir itself stays 700 on the host
@@ -97,6 +98,15 @@ build "$CARBON_IMAGE_BOOTSTRAP" --target bootstrap
 profiles=(); [ "$TIER" = full ] && profiles=(--profile full)
 log "starting services (tier $TIER)"
 "${DC[@]}" "${profiles[@]}" up -d --wait postgres gotrue postgrest storage gateway
+"${DC[@]}" "${profiles[@]}" up -d realtime
+pgq() { "${DC[@]}" exec -T postgres psql -U supabase_admin -d postgres -tAc "$1"; }
+log "waiting for Realtime to create its schema"
+for _ in $(seq 1 90); do
+  [ "$(pgq "SELECT to_regclass('realtime.messages') IS NOT NULL" 2>/dev/null)" = t ] && break
+  sleep 2
+done
+[ "$(pgq "SELECT to_regclass('realtime.messages') IS NOT NULL")" = t ] \
+  || die "realtime.messages never appeared; see: docker logs mfgr-carbon-realtime-1"
 [ "$TIER" = full ] && "${DC[@]}" "${profiles[@]}" up -d inbucket redis inngest
 log "applying Carbon migrations + seed (admin $ADMIN_EMAIL)"
 "${DC[@]}" "${profiles[@]}" --profile tools run --rm migrate
@@ -111,7 +121,7 @@ CARBON_SUPABASE_URL=${SUPABASE_URL}
 EOF
 log "wrote $MFGR_CARBON_STATE/.env"
 
-companies=$(docker exec mfgr-carbon-postgres-1 psql -U postgres -tAc 'SELECT count(*) FROM "company"' 2>/dev/null || echo "?")
+companies=$(pgq 'SELECT count(*) FROM "company"' 2>/dev/null || echo "?")
 log "companies: $companies"
 if [ "$companies" = 0 ]; then
   if [ "$TIER" = full ]; then
