@@ -167,17 +167,26 @@ and both use the queue's `diff_readback`.
 **Not managed:** bill-of-material lines (`methodMaterial`). A new method version
 starts with none.
 
-## Status and blockers (2026-11-27)
+## Status (2026-11-27, 20:10)
 
-- **Not brought up yet.** None of the code above has run against a live instance.
-- **Disk.** On 2026-11-27, jeranaias `C:` had 9–38 MB free, then 5.9 GB. The DB tier
-  needs at least 6 GB and the full tier with the ERP image build about 20 GB.
-  Cleanup needs the owner's approval.
-- **WSL.** `wsl -d Ubuntu-22.04` fails with `Wsl/Service/CreateInstance/E_FAIL`
-  (error code 6, failure step 2), even after space came back.
-- **Docker.** `docker version` / `docker ps` hang. The `docker-desktop` WSL distro
-  shows as Running, but the engine does not answer.
-- **Not tried.** Restarting WSL or Docker (`wsl --shutdown`) would stop every other
-  session on the shared machine, so it was not done.
-- **Next step.** Once WSL starts and Docker answers, run `up.sh full`, onboard the
-  company in the UI, then run the tests above.
+- **Up.** postgres, gotrue, postgrest, realtime, storage, gateway, inbucket, redis,
+  inngest and the ERP run as compose project `mfgr-carbon` on jeranaias. All Carbon
+  migrations are applied and the seed ran, so the admin account `admin@test.invalid` exists.
+- **Reachable.** The ERP login page answers at `http://jeranaias:3010`. The sign-in mail
+  (6-digit code plus magic link) arrives in the catcher at `http://jeranaias:54324`.
+- **No company yet.** Onboarding needs a person to sign in with the one-time code from the
+  catcher and finish Carbon's onboarding screens. The DB tests skip until a company exists.
+
+Lessons from the bring-up (the scripts now handle these):
+- Long jobs run as systemd units (`bg.sh`), because WSL kills `nohup`'d children when
+  the ssh/wsl.exe session ends.
+- Detached runs cannot reach Docker Desktop's Windows credential helper, so the scripts
+  use their own `DOCKER_CONFIG` with anonymous public pulls.
+- Carbon's migrations need the `realtime.*` schema, which the Realtime service creates
+  when it starts; `up.sh` waits for it before migrating.
+- `DOMAIN` stays empty for plain-http access; otherwise Carbon sets Secure, domain-scoped cookies.
+- Remote commands pass through cmd.exe, so they cannot contain `|`, `&`, `>` or `||`.
+  Use the helper scripts (`status.sh`, `push.sh`, `wait.sh`).
+- A disk-full episode left zero-byte files in uv's Python install and cache. If
+  jtest.sh fails with "Exec format error" or "invalid wheel", run
+  `uv python install --reinstall 3.12` and `uv cache clean`.
