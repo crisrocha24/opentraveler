@@ -156,12 +156,48 @@ uv run python -m testbench.golden.score --data C:\Users\Jesse\mfgr-runs-win\gold
 - NIST MBE PMI test cases (CTC/FTC/STC/HTC): AP242 STEP with semantic PMI, plus the
   definition PDFs.
 
-`score` writes `golden_results.json`. Pass `--golden <data dir>` to `e2e` or
-`report` to add the "Real-world golden" section to the gallery.
+`score` writes `golden_results.json` next to the data (about 2 minutes). Pass
+`--golden <data dir>` to `e2e` or `report` to add the "Real-world golden" section
+to the gallery.
+
+What is scored:
+
+- **MTC actuals.** Each `PartData/<part>-NNof20.txt` holds one instance's
+  MTConnect log. Each ACTIVE to PROGRAM_COMPLETED block is one program run, and its
+  cutting time is the last `Program_Runtime_Seconds` sample. That counter restarts at 0,
+  and the first sample after ACTIVE can still be the previous program's value. The
+  program names in these logs are often stale, so a block's operation is its
+  position: setups = the most common block count (blocks under 0.5 min, such as
+  spot-drill touch-ups, are dropped).
+- **MTC plate.** The only part with a neutral model (`nist_mtc_crada_plate.STEP`, rev A). It
+  is drafted with the demo shop and compared on mill setups, machine minutes and FAIR
+  QIF characteristics covered.
+- **PMI.** Every `*_ap242*.stp` in the PMI set. The testbench reads the semantic
+  dimensions (DIMENSIONAL_CHARACTERISTIC_REPRESENTATION to SHAPE_DIMENSION_REPRESENTATION
+  to the 'nominal value' measure, PLUS_MINUS_TOLERANCE to TOLERANCE_VALUE, inch converted to mm) and the
+  geometric tolerances straight from the STEP text, independently of the geometry
+  module, and compares the drafted inspection plan against them.
+
+First results (27 Nov 2026):
+
+| | ours | actual / PMI |
+|---|---|---|
+| plate mill setups | 3 (+Z, -Z, -Y) | 2 (front 18 min, back face 0.9 min) |
+| plate machine minutes | 10.0 | 18.9 median (10.3 to 25.2 over 20) |
+| plate FAIR QIF characteristics covered | 22 of 35 | missed: the 9.4 mm holes, 90 degree countersink angles, some distances |
+| box cutting time | not drafted (no neutral CAD) | 117.9 min median over 20; usually 4 logged setups against 5 NC programs |
+| cover cutting time | not drafted | 37.4 min median, 3 setups |
+| PMI dimensions covered (17 files) | 208 of 263 | |
+| PMI tolerances carried over | 1 of 154 | the geometry module reported no PMI on any AP242 file, so drafts use default tolerances |
+| escaped (ready with a wrong tolerance) | 0 | nothing was marked ready |
+
+Known gaps in the golden data: the box and cover ship only as SolidWorks / ACIS, so
+their routing is not scored; HTC has native CAD and a PDF only; `nist_ftc_08`
+(one of its two variants) fails geometry with "Bnd_Box is void".
 
 ## Tests
 
 `tests/test_testbench_*.py`: the generator matches its truth for every family, the
-truth is reproducible, the metrics catch planted errors, thumbnails render, and a
+truth is reproducible, the NIST parsers read inline STEP / QIF / MTConnect snippets, the metrics catch planted errors, thumbnails render, and a
 7-part end-to-end run with kills mid-release and duplicate webhooks releases with
 no duplicates.
