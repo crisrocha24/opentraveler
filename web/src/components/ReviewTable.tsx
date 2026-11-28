@@ -21,6 +21,8 @@ export interface ColSpec<T> {
   title?: string;
   /** unit shown after the header in lighter text */
   unit?: string;
+  /** more fields edited inside this cell, above its own editor */
+  alsoEdit?: ColSpec<T>[];
 }
 
 type Values = Record<string, unknown>;
@@ -82,6 +84,7 @@ export function ReviewTable<T>(props: {
   const [saving, setSaving] = useState(false);
   const bodyRef = useRef<HTMLTableSectionElement>(null);
 
+  const editCols = useMemo(() => columns.flatMap((c) => [...(c.alsoEdit ?? []), c]), [columns]);
   const editingRow = useMemo(
     () => (editingKey ? props.rows.find((r) => props.rowKey(r) === editingKey) ?? null : null),
     [editingKey, props.rows, props.rowKey],
@@ -90,7 +93,7 @@ export function ReviewTable<T>(props: {
   // editor values are seeded from the row the first time it renders in edit mode
   const seed = (): Values => {
     const v: Values = {};
-    if (editingRow) for (const c of columns) if (c.edit) v[c.id] = c.get(editingRow);
+    if (editingRow) for (const c of editCols) if (c.edit) v[c.id] = c.get(editingRow);
     return v;
   };
   const vals = edit.key === editingKey ? edit.vals : seed();
@@ -107,7 +110,7 @@ export function ReviewTable<T>(props: {
   const commit = async () => {
     if (!editingRow) return;
     const patch: Values = {};
-    for (const c of columns) {
+    for (const c of editCols) {
       if (!c.edit) continue;
       const before = c.get(editingRow);
       let after = vals[c.id];
@@ -141,9 +144,17 @@ export function ReviewTable<T>(props: {
 
   const table = useReactTable({ data: props.rows, columns: defs, getCoreRowModel: getCoreRowModel() });
 
-  const editorFor = (c: ColSpec<T>) => {
+  const editorFor = (c: ColSpec<T>): ReactNode => {
+    if (c.alsoEdit?.length) {
+      return (
+        <span className="stack-edit">
+          {c.alsoEdit.filter((x) => x.edit).map((x) => <Fragment key={x.id}>{editorFor({ ...x, alsoEdit: undefined })}</Fragment>)}
+          {editorFor({ ...c, alsoEdit: undefined })}
+        </span>
+      );
+    }
     const ed = c.edit!;
-    const autoFocus = focusCol ? focusCol === c.id : columns.find((x) => x.edit)?.id === c.id;
+    const autoFocus = focusCol ? focusCol === c.id : editCols.find((x) => x.edit)?.id === c.id;
     const set = (v: unknown) => setVal(c.id, v);
     if (ed.type === "sampling") {
       return <SamplingEditor value={(vals[c.id] as SamplingRule) ?? { kind: "all" }} onChange={set} onKey={onKey} autoFocus={autoFocus} />;

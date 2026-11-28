@@ -3,8 +3,28 @@ import type { Characteristic, CharacteristicPatch, Draft } from "../types";
 import { ConfidenceChip } from "../components/Chips";
 import { ReviewTable, type ColSpec } from "../components/ReviewTable";
 import { fmt, fmtSampling, fmtTol } from "../format";
+import { KIND_LABEL, kindColor } from "../setups";
 
 export const charKey = (c: Characteristic) => `char:${c.id}`;
+
+/** Tolerance zone: band from −minus to +plus around the nominal tick; tighter zones read warmer. */
+function TolZone(props: { plus: number; minus: number }) {
+  const { plus, minus } = props;
+  const span = Math.max(plus, minus, 1e-6) * 1.35;
+  const W = 64, cx = W / 2;
+  const x = (v: number) => cx + (v / span) * (W / 2 - 3);
+  const total = plus + minus;
+  const tone = total <= 0.03 ? "tight" : total <= 0.1 ? "mid" : "wide";
+  return (
+    <span className={`tolzone ${tone}`} title={`${fmtTol(plus, minus, 3)} (zone ${total.toFixed(3)})`}>
+      <svg width={W} height={16} viewBox={`0 0 ${W} 16`} aria-hidden="true">
+        <line x1={2} x2={W - 2} y1={8} y2={8} className="ax" />
+        <rect x={x(-minus)} y={3.5} width={Math.max(1.5, x(plus) - x(-minus))} height={9} rx={2} className="zb" />
+        <line x1={cx} x2={cx} y1={1} y2={15} className="nom" />
+      </svg>
+    </span>
+  );
+}
 
 const GAUGES = ["caliper", "micrometer", "depth micrometer", "pin gauge", "bore gauge", "height gauge", "thread gauge", "CMM", "visual"];
 
@@ -33,6 +53,7 @@ export function InspectionTab(props: {
     () => [{ value: "", label: "—" }, ...draft.routing.operations.map((o) => ({ value: String(o.seq), label: `${o.seq} ${o.work_center_id}` }))],
     [draft.routing.operations],
   );
+  const features = useMemo(() => new Map(draft.geometry.features.map((f) => [f.id, f])), [draft.geometry.features]);
   const gaugeOptions = useMemo(() => {
     const all = new Set([...GAUGES, ...chars.map((c) => c.gauge)]);
     return [...all].map((g) => ({ value: g, label: g }));
@@ -40,46 +61,62 @@ export function InspectionTab(props: {
 
   const columns = useMemo<ColSpec<Characteristic>[]>(() => [
     {
-      id: "balloon", header: "#", width: 40, get: (c) => balloons.get(c.id),
-      render: (c) => <span className="num" title={c.id}>{balloons.get(c.id) ?? "—"}</span>,
+      id: "balloon", header: "#", width: 44, get: (c) => balloons.get(c.id),
+      render: (c) => <span className={`balloon-badge${c.critical ? " cc" : ""}`} title={c.id}>{balloons.get(c.id) ?? "—"}</span>,
     },
     {
-      id: "description", header: "Description", get: (c) => c.description,
-      render: (c) => <>{c.description}{c.critical && <span className="chip err" style={{ marginLeft: 6, height: 17 }} title="Critical characteristic">CC</span>}</>,
+      id: "description", header: "Characteristic", get: (c) => c.description,
+      render: (c) => {
+        const f = c.feature_id ? features.get(c.feature_id) : null;
+        return (
+          <div className="opcell">
+            <div className="op-desc one">{c.description}{c.critical && <span className="cc-tag" title="Critical characteristic">CC</span>}</div>
+            <div className="op-meta">
+              <span className="num faint">{c.id}</span>
+              {f && <span className="kind" style={{ ["--c" as string]: kindColor(f.kind) }}><i />{f.id} {KIND_LABEL[f.kind]}</span>}
+              {!f && <span className="faint">whole part</span>}
+            </div>
+          </div>
+        );
+      },
       edit: locked ? undefined : { type: "text" },
     },
     {
-      id: "nominal", header: "Nominal", unit: "mm", align: "r", width: 96, get: (c) => c.nominal,
+      id: "zone", header: "Zone", width: 74, title: "Tolerance zone around nominal (scaled per row)", get: () => null,
+      render: (c) => <TolZone plus={c.plus} minus={c.minus} />,
+    },
+    {
+      id: "nominal", header: "Nominal", unit: "mm", align: "r", width: 86, get: (c) => c.nominal,
       render: (c) => <span className="num">{fmt(c.nominal, c.unit === "deg" ? 1 : 2)}{c.unit === "deg" ? "°" : ""}</span>,
       edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "plus", header: "+", align: "r", width: 60, title: "Upper tolerance", get: (c) => c.plus,
+      id: "plus", header: "+", align: "r", width: 54, title: "Upper tolerance", get: (c) => c.plus,
       render: (c) => <span className="num">{fmt(c.plus, 3).replace(/0$/, "")}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "minus", header: "−", align: "r", width: 60, title: "Lower tolerance (positive number, applied as nominal − minus)", get: (c) => c.minus,
+      id: "minus", header: "−", align: "r", width: 54, title: "Lower tolerance (positive number, applied as nominal − minus)", get: (c) => c.minus,
       render: (c) => <span className="num" title={fmtTol(c.plus, c.minus, 3)}>{fmt(c.minus, 3).replace(/0$/, "")}</span>,
       edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "gauge", header: "Gauge", width: 128, get: (c) => c.gauge, render: (c) => c.gauge,
+      id: "gauge", header: "Gauge", width: 112, get: (c) => c.gauge, render: (c) => c.gauge,
       edit: locked ? undefined : { type: "select", options: gaugeOptions },
     },
     {
-      id: "sampling", header: "Sampling", width: 128, get: (c) => c.sampling, render: (c) => fmtSampling(c.sampling),
+      id: "sampling", header: "Sampling", width: 104, get: (c) => c.sampling, render: (c) => fmtSampling(c.sampling),
       edit: locked ? undefined : { type: "sampling" },
     },
     {
-      id: "operation_seq", header: "Op", width: 86, get: (c) => (c.operation_seq == null ? "" : String(c.operation_seq)),
+      id: "operation_seq", header: "Op", width: 58, get: (c) => (c.operation_seq == null ? "" : String(c.operation_seq)),
       render: (c) => <span className="num">{c.operation_seq ?? "—"}</span>,
       edit: locked ? undefined : { type: "select", options: opOptions, numeric: true },
     },
     {
-      id: "conf", header: "Status", width: 92, get: (c) => c.confidence.ready,
+      id: "conf", header: "Status", width: 100, get: (c) => c.confidence.ready,
       render: (c) => <ConfidenceChip c={c.confidence} expanded={expanded.has(charKey(c))} onToggle={() => onToggleExpand(charKey(c))} />,
     },
-  ], [balloons, gaugeOptions, opOptions, expanded, onToggleExpand, locked]);
+  ], [balloons, gaugeOptions, opOptions, expanded, onToggleExpand, locked, features]);
 
   return (
     <>
@@ -105,15 +142,15 @@ export function InspectionTab(props: {
           detail={(c) => (
             <div className="detail-grid">
               {!c.confidence.ready && c.confidence.reasons.length > 0 && (
-                <div className="grow">
-                  <div className="muted" style={{ marginBottom: 2 }}>Flagged because</div>
+                <div className="grow flagbox">
+                  <div className="dh">Flagged because</div>
                   <ul className="reasons">{c.confidence.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
                 </div>
               )}
-              <div><div className="muted">Id</div><div className="num">{c.id}</div></div>
-              <div><div className="muted">Feature</div><div className="num">{c.feature_id ?? "—"}</div></div>
-              <div><div className="muted">Limits</div><div className="num">{fmt(c.nominal - c.minus, 3)} – {fmt(c.nominal + c.plus, 3)}</div></div>
-              <div><div className="muted">Score</div><div className="num">{c.confidence.score.toFixed(2)}</div></div>
+              <div><div className="dh">Id</div><div className="num">{c.id}</div></div>
+              <div><div className="dh">Feature</div><div className="num">{c.feature_id ?? "—"}</div></div>
+              <div><div className="dh">Limits</div><div className="num">{fmt(c.nominal - c.minus, 3)} – {fmt(c.nominal + c.plus, 3)}</div></div>
+              <div><div className="dh">Score</div><div className="num">{c.confidence.score.toFixed(2)}</div></div>
               {!c.confidence.ready && !locked && (
                 <div style={{ alignSelf: "center" }}>
                   <button className="btn small" onClick={(e) => { e.stopPropagation(); props.onAccept(charKey(c)); }}>
