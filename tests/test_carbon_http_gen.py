@@ -55,6 +55,7 @@ def test_generated_models_load_and_agree(tmp_path):
     assert gen.main(["--spec", _write_spec(tmp_path), "--out", str(out), "--check"]) == 0
     spec = importlib.util.spec_from_file_location("carbon_ops_gen", out)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules["carbon_ops_gen"] = mod
     spec.loader.exec_module(mod)
     assert set(mod.REQUEST_MODELS) == set(REQUEST_MODELS)
     m = mod.REQUEST_MODELS["items/createPart"]
