@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from threadpoolctl import threadpool_limits
 from test_routing_parts import bracket, shaft, sheet_bracket
 
 from mfgr.routing import Calibrator, draft_routing, operation_features
@@ -65,7 +66,10 @@ def test_more_history_means_less_error(shop):
     errs = []
     for n in (15, 400):
         c = Calibrator(synthetic_history(shop, n_parts=n, seed=4))
-        runs = [c.estimate(r["work_center_id"], r["features"])["run"] for r in test]
+        run = c.targets["run"]
+        with threadpool_limits(1):  # single-row predicts: OpenMP thread spin-up dominates on a busy host
+            runs = [run.estimate(r["work_center_id"], r["features"],
+                                 float(r["features"].get("physics_run_min") or 0.0)) for r in test]
         pred = [e.model or e.physics for e in runs]
         errs.append(mape(pred, [r["actual_run_min"] for r in test]))
     assert errs[1] < errs[0]
