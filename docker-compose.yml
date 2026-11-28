@@ -1,0 +1,30 @@
+services:
+  api:
+    build: .
+    image: mfg-release:local
+    ports:
+      - "8000:8000"
+    environment:
+      CARBON_BACKEND: ${CARBON_BACKEND:-mock}
+      CARBON_API_URL: ${CARBON_API_URL:-}
+      CARBON_API_KEY: ${CARBON_API_KEY:-}
+      CARBON_DB_URL: ${CARBON_DB_URL:-}
+      MFGR_SHOP_CONFIG: ${MFGR_SHOP_CONFIG:-}
+      MFGR_MAX_UPLOAD_MB: ${MFGR_MAX_UPLOAD_MB:-200}
+    volumes:
+      - mfgr-data:/data
+    restart: unless-stopped
+
+  # optional: docker compose --profile mcp up
+  mcp:
+    image: mfg-release:local
+    depends_on: [api]
+    profiles: [mcp]
+    command: ["python", "-m", "mfgr.mcp.server", "--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
+    environment:
+      MFGR_API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8765:8765"
+
+volumes:
+  mfgr-data:
