@@ -311,6 +311,11 @@ const showcase = [
     .story-pin { max-width: 420px; margin: 0 auto 8px; }
     .step { min-height: auto; opacity: 1; }
     .tick li, .ops tbody tr, .insp tbody tr { opacity: 1; transform: none; }
+    .insp { font-size: 11.5px; table-layout: fixed; }
+    .insp th, .insp td { padding: 5px 5px; overflow-wrap: anywhere; }
+    .insp th:first-child { width: 44px; }
+    .insp th:nth-child(3) { width: 58px; }
+    .insp th:nth-child(4) { width: 64px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .step, .tick li, .ops tbody tr, .insp tbody tr, .step :global(.animate .draw), .step :global(.animate text) { opacity: 1 !important; transform: none !important; stroke-dashoffset: 0 !important; }
