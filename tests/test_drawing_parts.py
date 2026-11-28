@@ -254,7 +254,7 @@ def test_bracket(tmp_path):
     check_outputs(dwg)
     assert_ready(dwg, plan)
     t = texts(dwg)
-    assert "90° ±1° BEND R2" in t
+    assert "90° BEND R2" in t  # the general block covers formed angles ±1°
     assert "2X Ø5 THRU" in t and "Ø6 THRU" in t
     assert "60" in t and "50" in t and "40" in t
     assert "MATERIAL THICKNESS 2" in t
