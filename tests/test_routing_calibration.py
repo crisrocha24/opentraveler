@@ -65,8 +65,8 @@ def test_more_history_means_less_error(shop):
     errs = []
     for n in (15, 400):
         c = Calibrator(synthetic_history(shop, n_parts=n, seed=4))
-        pred = [(c.estimate(r["work_center_id"], r["features"])["run"].model
-                 or c.estimate(r["work_center_id"], r["features"])["run"].physics) for r in test]
+        runs = [c.estimate(r["work_center_id"], r["features"])["run"] for r in test]
+        pred = [e.model or e.physics for e in runs]
         errs.append(mape(pred, [r["actual_run_min"] for r in test]))
     assert errs[1] < errs[0]
 
