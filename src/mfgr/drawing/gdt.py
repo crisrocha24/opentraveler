@@ -473,7 +473,7 @@ class Gdt:
                     tgt, cone = hit[1], None
                     v = self.b.views[hit[0]]
                     bb = v.bbox
-                    if hit[2] == (0.0, 1.0) and min(abs(tgt[0] - bb[0]), abs(tgt[0] - bb[2])) < 1e-3:
+                    if hit[2] == (0.0, 1.0):
                         # an end face of the outline: the symbol stands on an extension line of
                         # the face beyond the part, its leader square to it (short, crossing nothing)
                         on = [(y1, y2) for x1, y1, x2, y2 in v.lines_v
@@ -481,7 +481,7 @@ class Gdt:
                         top = max(max(p) for p in on) if on else bb[3]
                         bot = min(min(p) for p in on) if on else bb[1]
                         flag_ends = [(tgt[0], top, 1.0), (tgt[0], bot, -1.0)]
-                        cone = (1.0 if abs(tgt[0] - bb[2]) < 1e-3 else -1.0, 0.0, 35.0)
+                        cone = (1.0 if tgt[0] > (bb[0] + bb[2]) / 2 else -1.0, 0.0, 35.0)
                     a = Ann(self.b.nid("G"), "callout", hit[0], [[box]], target=tgt, target_r=0.0,
                             edge_dir=hit[2])
                     if cone is not None:
@@ -603,6 +603,11 @@ class Gdt:
                     target=pt, target_r=0.0, edge_snap=False)
             a.notes.append("datum-tip")
             a.face_dir = (0.0, 1.0) if k == 0 else (1.0, 0.0)
+            if k == 0:
+                # an upright face: the symbol may stand on an extension line of it beyond the part
+                bb = v.bbox
+                a.flag = 1.0 if o.datum > (bb[0] + bb[2]) / 2 else -1.0
+                a.flag_ends = [(o.datum, hi2, 1.0), (o.datum, lo2, -1.0)]
             self.b.add(a)
 
 

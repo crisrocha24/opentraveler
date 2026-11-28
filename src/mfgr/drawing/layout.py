@@ -649,13 +649,13 @@ class Layout:
             self.draw_balloons(a, [c for n in range(g[0], g[1] + 1) for c in by_no.get(n, [])], r)
             y += sign * (2 * BALLOON_R + 1.0)
 
-    def balloons_for(self, a: Ann, box: Rect, prefer) -> None:
+    def balloons_for(self, a: Ann, box: Rect, prefer, nudge_first: bool = False) -> None:
         ids = a.char_ids
         if not ids:
             return
         if not hasattr(self, "balloon_req"):
             self.balloon_req = {}
-        self.balloon_req[a.id] = (a, box, list(prefer))
+        self.balloon_req[a.id] = (a, box, list(prefer), nudge_first)
         n = ids
         dirs = list(prefer) + [(1, 0), (-1, 0), (0, 1), (0, -1)]
         chosen = None
@@ -672,8 +672,14 @@ class Layout:
                 if abs((q[1] + q[3]) / 2 - cy) < 0.8 and min(abs(q[0] - r[2]), abs(r[0] - q[2])) < 2.5:
                     return True
             return False
-        for d in dirs:
+        cands = [(d, 0.0) for d in dirs]
+        if nudge_first:
+            # a callout's balloons stay on its text line, a little up or down, before they
+            # move over or under the text (where they would read with the next callout)
+            cands = cands[:1] + [(dirs[0], sy) for sy in (2.5, -2.5, 4.0, -4.0)] + cands[1:]
+        for d, sy0 in cands:
             r = self.balloon_candidates(box, n, d)
+            r = (r[0], r[1] + sy0, r[2], r[3] + sy0)
             if self.free(r, pad=0.6):
                 if stacked(r):
                     for sy in (2.6, -2.6, 4.0):
@@ -708,7 +714,7 @@ class Layout:
     def fix_crossed_balloons(self) -> None:
         """Balloons placed before a later dimension drew its extension lines through
         them: placed again now that every line is down."""
-        for aid, (a, box, prefer) in list(getattr(self, "balloon_req", {}).items()):
+        for aid, (a, box, prefer, nf) in list(getattr(self, "balloon_req", {}).items()):
             own = f"{a.id}:b"
             rs = [q for q, o in self.rects if o == own]
             if not rs or a.id not in self.placed:
@@ -719,7 +725,7 @@ class Layout:
             self.rects = [(q, o) for q, o in self.rects if o != own]
             self.placed[a.id].balloons = []
             n0 = len(self.problems)
-            self.balloons_for(a, box, prefer)
+            self.balloons_for(a, box, prefer, nudge_first=nf)
             del self.balloon_req[aid]
             if len(self.problems) > n0:
                 pass  # reported by balloons_for
@@ -936,10 +942,10 @@ class Layout:
             if right:
                 rr = (tx0 + widths[0] + 1.0, first[1], 0, first[3])
                 box = (tx0, first[1], tx0 + widths[0], first[3])
-                self.balloons_for(a, box, prefer=[(1, 0)])
+                self.balloons_for(a, box, prefer=[(1, 0)], nudge_first=True)
             else:
                 box = (tx0 + bw + w - widths[0], first[1], tx0 + bw + w, first[3])
-                self.balloons_for(a, box, prefer=[(-1, 0)])
+                self.balloons_for(a, box, prefer=[(-1, 0)], nudge_first=True)
 
     def _outline_grid(self, v: View) -> "_SegGrid":
         cache = self.__dict__.setdefault("_grids", {})
@@ -962,6 +968,7 @@ class Layout:
         if len(us) < 2:
             return False
         w0, w1 = us[0] + c, us[-1] + c  # box walls along the text
+        grid = self._outline_grid(v)
         for ex, ey, dy in getattr(a, "flag_ends", None) or [(a.target[0], a.target[1], 0.0)]:
             e = v.s(ex, ey)
             for off in ([0.0] if not dy else [5.0 + 1.0 * k for k in range(30)]):
@@ -973,13 +980,17 @@ class Layout:
                 stem = (min(tip[0] + sx * 0.6, x_box), tip[1] - 1.7, max(tip[0] + sx * 0.6, x_box), tip[1] + 1.7)
                 if not (self.free(block, pad=0.5) and self.free(stem, pad=0.3)):
                     continue
+                ext = (e[0], e[1] + dy * EXT_GAP, e[0], tip[1] + dy * EXT_OVER)
+                if dy and (grid.crosses(ext) or any(seg_hits_rect(*ext, q) for q, o in self.rects
+                                                    if not o.startswith("view:") and o != "keepout")):
+                    continue  # the extension line would cut the outline or run through text
                 own = a.id
                 t = Text(x_l - w0, tip[1], s, TS, layer=DIMS, anchor="start", owner=own)
                 self.text(t)
                 self.placed.setdefault(a.id, Placed(a)).texts.append(t)
                 self.frame_texts([t], own)
                 if dy:
-                    self.line(e[0], e[1] + dy * EXT_GAP, e[0], tip[1] + dy * EXT_OVER, own)
+                    self.line(*ext, own)
                 apex = (tip[0] + sx * 2.6, tip[1])
                 self.sheet.add(Poly([(tip[0], tip[1] + 1.6), (tip[0], tip[1] - 1.6), apex], layer=DIMS,
                                     style="thin", closed=True, fill=True, owner=own))
