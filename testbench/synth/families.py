@@ -468,7 +468,7 @@ def gen_sheet(rng: random.Random):
         for i in range(len(rects)):
             for j in range(i + 2, len(rects)):
                 A, B = rects[i], rects[j]
-                if A[0] < B[1] + 2 and B[0] < A[1] + 2 and A[2] < B[3] + 2 and B[2] < A[3] + 2:
+                if A[0] < B[1] + 3 and B[0] < A[1] + 3 and A[2] < B[3] + 3 and B[2] < A[3] + 3:
                     ok = False
         if ok:
             break
@@ -517,7 +517,7 @@ def gen_sheet(rng: random.Random):
         nx, nz = -u[1], u[0]
         ys = [W / 3, 2 * W / 3] if W >= 3 * hdia + 15 else [W / 2]
         for y in ys:
-            tool = Pos(mid[0], y, mid[1]) * Rot(0, math.degrees(math.atan2(nx, nz)), 0) * Cylinder(hdia / 2, 4 * t, align=CTR)
+            tool = Pos(mid[0], y, mid[1]) * Rot(0, math.degrees(math.atan2(nx, nz)), 0) * Cylinder(hdia / 2, t + 1, align=CTR)
             part -= tool
             v = cyl_mm3(hdia, t)
             fl.add("through_hole", {"diameter": hdia, "depth": t}, (nx, 0, nz),

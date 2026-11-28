@@ -29,7 +29,7 @@ def family_for(index: int) -> str:
 
 def build_truth(index: int, seed: int, family: str, spec: dict, rng: random.Random) -> dict:
     from .families import FAMILIES, FINISHES
-    from .truth import characteristics, drawing_dims, r3
+    from .truth import characteristics, cylinders_from_features, drawing_dims, r3
 
     code, _, materials = FAMILIES[family]
     pid = f"TB-{code}-{seed:02d}{index:04d}"
@@ -67,7 +67,7 @@ def build_truth(index: int, seed: int, family: str, spec: dict, rng: random.Rand
         "characteristics_expected": chars,
         "characteristic_count": len(chars),
         "drawing_required_dims": drawing_dims(chars),
-        "measure_checks": {"cylinders": spec["cyl"]},
+        "measure_checks": {"cylinders": cylinders_from_features(feats)},
     }
 
 

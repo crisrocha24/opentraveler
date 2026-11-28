@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .truth import line_key
+
 
 def _occ_bbox(shape) -> tuple[list[float], list[float]]:
     from OCP.Bnd import Bnd_Box
@@ -33,18 +35,8 @@ def cylinder_signature(shape) -> Counter:
             continue
         c = s.Cylinder()
         ax = c.Axis()
-        d = ax.Direction()
-        dx, dy, dz = d.X(), d.Y(), d.Z()
-        # canonical direction sign: first significant component positive
-        lead = next(v for v in (dx, dy, dz) if abs(v) > 1e-6)
-        if lead < 0:
-            dx, dy, dz = -dx, -dy, -dz
-        p = ax.Location()
-        px, py, pz = p.X(), p.Y(), p.Z()
-        t = px * dx + py * dy + pz * dz
-        foot = (px - t * dx, py - t * dy, pz - t * dz)
-        key = (round(c.Radius(), 3),) + tuple(round(v, 2) + 0.0 for v in foot) + tuple(round(v, 3) + 0.0 for v in (dx, dy, dz))
-        lines.add(key)
+        d, p = ax.Direction(), ax.Location()
+        lines.add(line_key(c.Radius(), (p.X(), p.Y(), p.Z()), (d.X(), d.Y(), d.Z())))
     return Counter(k[0] for k in lines)
 
 

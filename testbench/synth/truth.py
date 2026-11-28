@@ -115,6 +115,49 @@ def drawing_dims(chars: list[dict]) -> list[dict]:
     return out
 
 
+def line_key(radius: float, point, direction) -> tuple:
+    """Identity of a cylinder: radius + its axis line (canonical direction, foot point)."""
+    dx, dy, dz = direction
+    n = math.sqrt(dx * dx + dy * dy + dz * dz)
+    dx, dy, dz = dx / n, dy / n, dz / n
+    lead = next(v for v in (dx, dy, dz) if abs(v) > 1e-6)
+    if lead < 0:
+        dx, dy, dz = -dx, -dy, -dz
+    px, py, pz = point
+    t = px * dx + py * dy + pz * dz
+    foot = (px - t * dx, py - t * dy, pz - t * dz)
+    return ((round(radius, 3),) + tuple(round(v, 2) + 0.0 for v in foot)
+            + tuple(round(v, 3) + 0.0 for v in (dx, dy, dz)))
+
+
+def cylinders_from_features(features: list[dict]) -> list[dict]:
+    """Expected cylindrical surfaces (radius -> distinct axis lines), derived from the
+    feature parameters. Coaxial holes of equal radius share one line."""
+    lines = set()
+    for f in features:
+        k, p = f["kind"], f["params"]
+        loc = f["location"] and (f["location"]["x"], f["location"]["y"], f["location"]["z"])
+        ax = f["axis"] and (f["axis"]["x"], f["axis"]["y"], f["axis"]["z"])
+        if k in ("through_hole", "blind_hole"):
+            lines.add(line_key(p["diameter"] / 2, loc, ax))
+        elif k == "counterbore":
+            lines.add(line_key(p["diameter"] / 2, loc, ax))
+            lines.add(line_key(p["cb_diameter"] / 2, loc, ax))
+        elif k == "turned_diameter":
+            lines.add(line_key(p["diameter"] / 2, (0, 0, 0), (0, 0, 1)))
+        elif k == "pocket":
+            rc = p["corner_radius"]
+            hx, hy = p["length"] / 2 - rc, p["width"] / 2 - rc
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    lines.add(line_key(rc, (loc[0] + sx * hx, loc[1] + sy * hy, 0), ax))
+        elif k == "bend":
+            lines.add(line_key(p["inner_radius"], loc, ax))
+            lines.add(line_key(p["inner_radius"] + p["thickness"], loc, ax))
+    c = Counter(k[0] for k in lines)
+    return [{"radius": r, "count": n} for r, n in sorted(c.items())]
+
+
 def cyl_checks(entries: list[tuple[float, int]]) -> list[dict]:
     """entries: (radius, number of distinct cylinder axis-lines with that radius)."""
     c: Counter = Counter()
