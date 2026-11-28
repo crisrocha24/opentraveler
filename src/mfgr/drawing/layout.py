@@ -63,6 +63,39 @@ def _seg_param(p, q, a, b):
     return None
 
 
+class _SegGrid:
+    """Segments bucketed on a coarse grid, for fast crossing tests against a view's outline."""
+
+    CELL = 8.0
+
+    def __init__(self, segs):
+        self.cells: dict[tuple[int, int], list[int]] = {}
+        self.segs = segs
+        for i, (x1, y1, x2, y2) in enumerate(segs):
+            for c in self._cells(x1, y1, x2, y2):
+                self.cells.setdefault(c, []).append(i)
+
+    def _cells(self, x1, y1, x2, y2):
+        k = self.CELL
+        for gx in range(int(math.floor(min(x1, x2) / k)), int(math.floor(max(x1, x2) / k)) + 1):
+            for gy in range(int(math.floor(min(y1, y2) / k)), int(math.floor(max(y1, y2) / k)) + 1):
+                yield (gx, gy)
+
+    def _near(self, s):
+        seen = set()
+        for c in self._cells(*s):
+            for i in self.cells.get(c, ()):
+                if i not in seen:
+                    seen.add(i)
+                    yield self.segs[i]
+
+    def crosses(self, s) -> bool:
+        return any(seg_cross(s, L) for L in self._near(s))
+
+    def count(self, s) -> int:
+        return sum(1 for L in self._near(s) if seg_cross(s, L))
+
+
 @dataclass
 class Placed:
     ann: Ann
@@ -122,6 +155,9 @@ class Layout:
         self.placed: dict[str, Placed] = {}
         self.balloon_no = balloon_no
         self.problems: list[str] = []
+        self.relaxed: list[str] = []  # callouts whose leader had to cross other lines
+        self.strain_why: dict[str, str] = {}
+        self.strain_cost: dict[str, float] = {}
 
     # ---------- registry ----------
     def basic_box(self, a: Ann, t: Text) -> None:
@@ -163,6 +199,8 @@ class Layout:
 
     def restore(self, snap) -> None:
         n_p, n_r, n_s, n_l, n_pr, keys = snap
+        self.relaxed = []
+        self.strain_cost = {}
         del self.sheet.prims[n_p:]
         del self.rects[n_r:]
         del self.segs[n_s:]
@@ -650,9 +688,12 @@ class Layout:
             for d in dirs:
                 r0 = self.balloon_candidates(box, n, d)
                 for sx, sy in ((0, 2.5), (0, -2.5), (2.5, 0), (-2.5, 0), (0, 5), (0, -5), (2.5, 2.5),
-                               (-2.5, 2.5), (2.5, -2.5), (-2.5, -2.5)):
+                               (-2.5, 2.5), (2.5, -2.5), (-2.5, -2.5), (5, 0), (-5, 0), (7.5, 0), (-7.5, 0),
+                               (10, 0), (-10, 0)):
                     if d[0] and sx * d[0] < 0 or d[1] and sy * d[1] < 0:
                         continue  # never back over the text
+                    if abs(sx) > 2.5 and not d[0]:
+                        continue  # further out only along the text line (past an extension line)
                     r = (r0[0] + sx, r0[1] + sy, r0[2] + sx, r0[3] + sy)
                     if self.free(r, pad=0.6):
                         chosen = r
@@ -726,6 +767,8 @@ class Layout:
         nb = len(a.char_ids)
         bw = self.ann_bw(a)
         cx, cy = v.s(*a.target)
+        # a diameter may be called out on either outline edge of its section
+        tgts = [(cx, cy)] + ([v.s(*a.alt_target)] if getattr(a, "alt_target", None) else [])
         r = a.target_r * v.scale
         vr = v.sheet_rect()
         best = None
@@ -733,11 +776,20 @@ class Layout:
 
         def no(k):
             why[k] = why.get(k, 0) + 1
-        passes = [(True, self.ANGLES), (True, self.FINE_ANGLES), (False, self.ANGLES), (False, self.FINE_ANGLES)]
+        if "datum-tip" in a.notes and getattr(a, "flag", None) and n == 1 and self._datum_flag(v, a, lines[0], w):
+            return
+        # strict passes take the first clear spot; the relaxed pass weighs every spot by
+        # leader length plus the lines it crosses (dimension lines and the part outline),
+        # so a callout crosses one line next to its feature rather than run across the view
+        passes = [(True, self.ANGLES), (True, self.FINE_ANGLES), (False, self.ANGLES + self.FINE_ANGLES)]
+        outline = self._outline_grid(v)
+        relaxed_best = None
         for strict, angles in passes:
             for d in [4 + 3 * k for k in range(45)]:
+                if relaxed_best is not None and d >= relaxed_best[0]:
+                    break
                 gap = getattr(a, "gap", None)
-                for ang in angles:
+                for ang, (cx, cy) in [(g, t) for g in angles for t in tgts]:
                     ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
                     if gap is not None and ux * gap[0] + uy * gap[1] > math.cos(math.radians(gap[2])):
                         continue  # into the keyway's gap in the circle
@@ -757,8 +809,7 @@ class Layout:
                         block = (block[0], min(block[1], el[1] - BALLOON_R - 0.5), block[2],
                                  max(block[3], el[1] + BALLOON_R + 0.5))
                     if not self.free(block, pad=1.0):
-                        if not strict:
-                            no("block:" + self._blocker(block, 1.0))
+                        no("s:block" if strict else "block:" + self._blocker(block, 1.0))
                         continue
                     legs = [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]
                     bad = False
@@ -768,39 +819,63 @@ class Layout:
                                 continue
                             if seg_hits_rect(*s, rect_inflate(q, 0.5)):
                                 bad = True
-                                if not strict:
-                                    no("leg:" + o)
+                                no(("" if not strict else "s:") + "leg:" + o)
                                 break
                         if bad:
                             break
                         if any(seg_cross(s, L) for L in self.leaders):
                             bad = True
-                            if not strict:
-                                no("leader")
+                            no(("" if not strict else "s:") + "leader")
                             break
                         if strict and any(seg_cross(s, L) for L, _ in self.segs):
                             bad = True
+                            no("s:cross")
                             break
                     if bad:
                         continue
+                    if strict and outline.crosses(legs[0]):
+                        no("s:outline")
+                        continue  # a clear leader does not cut across the part
                     # the leader must not run through another view
                     for q, o in self.rects:
                         if o.startswith("view:") and o != f"view:{v.name}" and seg_hits_rect(*legs[0], q):
                             bad = True
-                            if not strict:
-                                no("through " + o)
+                            no(("" if not strict else "s:") + "through " + o)
                             break
                     if bad:
                         continue
-                    best = (tip, el, sh, right, tx0, top, block, (ux, uy))
+                    cand = (tip, el, sh, right, tx0, top, block, (ux, uy))
+                    if not strict:
+                        cost = d + 20.0 * outline.count(legs[0])
+                        lim = relaxed_best[0] if relaxed_best is not None else float("inf")
+                        for s in legs:
+                            if cost >= lim:
+                                break
+                            for L, _ in self.segs:
+                                if seg_cross(s, L):
+                                    cost += 12.0
+                                    if cost >= lim:
+                                        break
+                        if cost < lim:
+                            relaxed_best = (cost, cand)
+                        continue
+                    best = cand
                     break
                 if best:
                     break
             if best:
                 break
+        if best is None and relaxed_best is not None:
+            best = relaxed_best[1]
+            self.relaxed.append(a.id)
+            self.strain_cost[a.id] = relaxed_best[0]
+            self.strain_why[a.id] = ", ".join(f"{k} x{n}" for k, n in sorted(
+                ((k, n) for k, n in why.items() if k.startswith("s:")), key=lambda kv: -kv[1])[:5])
         own = a.id
+        cx, cy = v.s(*a.target)
         if best is None:
-            top_why = ", ".join(f"{k} x{n}" for k, n in sorted(why.items(), key=lambda kv: -kv[1])[:6])
+            top_why = ", ".join(f"{k} x{n}" for k, n in sorted(((k, n) for k, n in why.items() if not k.startswith("s:")),
+                                                               key=lambda kv: -kv[1])[:6])
             self.problems.append(f"no clear space for callout '{' '.join(lines)}' in the {v.name} view ({top_why})")
             ux, uy = math.cos(math.radians(45)), math.sin(math.radians(45))
             tip = (cx + r * ux, cy + r * uy)
@@ -865,6 +940,53 @@ class Layout:
             else:
                 box = (tx0 + bw + w - widths[0], first[1], tx0 + bw + w, first[3])
                 self.balloons_for(a, box, prefer=[(-1, 0)])
+
+    def _outline_grid(self, v: View) -> "_SegGrid":
+        cache = self.__dict__.setdefault("_grids", {})
+        if v.name not in cache:
+            segs = []
+            for pl in v.visible:
+                q = [v.s(*u) for u in pl]
+                segs += [(a[0], a[1], b[0], b[1]) for a, b in zip(q, q[1:])]
+            cache[v.name] = _SegGrid(segs)
+        return cache[v.name]
+
+    def _datum_flag(self, v: View, a: Ann, s: str, w: float) -> bool:
+        """Datum feature symbol on an extension line of the datum face, beyond the part:
+        the triangle's base on the extension line, a short stem square to it and the
+        datum box beside it (Y14.5-2018 fig. 6-2). False when no box finds room."""
+        sx = 1.0 if a.flag > 0 else -1.0
+        t0 = Text(0.0, 0.0, s, TS, layer=DIMS, anchor="start")
+        us = [u for chunk, u, sym in t0.runs() if sym and chunk == "│"]
+        c = 0.475 * TS
+        if len(us) < 2:
+            return False
+        w0, w1 = us[0] + c, us[-1] + c  # box walls along the text
+        for ex, ey, dy in getattr(a, "flag_ends", None) or [(a.target[0], a.target[1], 0.0)]:
+            e = v.s(ex, ey)
+            for off in ([0.0] if not dy else [5.0 + 1.0 * k for k in range(30)]):
+                tip = (e[0], e[1] + dy * off)
+                x_box = tip[0] + sx * 3.3
+                x_l = x_box if sx > 0 else x_box - (w1 - w0)
+                block = (x_l - 0.2, tip[1] - 0.75 * TS, x_l + (w1 - w0) + 0.2, tip[1] + 0.75 * TS)
+                # (clear of the extension line it stands on)
+                stem = (min(tip[0] + sx * 0.6, x_box), tip[1] - 1.7, max(tip[0] + sx * 0.6, x_box), tip[1] + 1.7)
+                if not (self.free(block, pad=0.5) and self.free(stem, pad=0.3)):
+                    continue
+                own = a.id
+                t = Text(x_l - w0, tip[1], s, TS, layer=DIMS, anchor="start", owner=own)
+                self.text(t)
+                self.placed.setdefault(a.id, Placed(a)).texts.append(t)
+                self.frame_texts([t], own)
+                if dy:
+                    self.line(e[0], e[1] + dy * EXT_GAP, e[0], tip[1] + dy * EXT_OVER, own)
+                apex = (tip[0] + sx * 2.6, tip[1])
+                self.sheet.add(Poly([(tip[0], tip[1] + 1.6), (tip[0], tip[1] - 1.6), apex], layer=DIMS,
+                                    style="thin", closed=True, fill=True, owner=own))
+                self.line(apex[0], apex[1], x_box, tip[1], own)
+                self.rects.append((stem, own))
+                return True
+        return False
 
     def frame_texts(self, texts: list[Text], own: str, shoulder=None) -> None:
         """Box the feature control frames and datum boxes among a callout's lines (the

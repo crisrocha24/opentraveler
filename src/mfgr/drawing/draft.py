@@ -439,26 +439,36 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     # callouts: a callout that finds no room goes first on the next try, since an
     # earlier leader may have taken the only way out of the view
     order = [a for a in b.anns if a.kind == "callout" and a.view in names]
+    lay.fix_crossed_balloons()  # dimension balloons settled before any leader is routed round them
     snap = lay.snapshot()
     best_try = None
-    for _ in range(4):
+    # (and one whose leader had to cross other lines goes first too, so it gets the
+    # clear way out before shorter callouts take it)
+    for k in range(4):
         failed = []
         for a in order:
             n0 = len(lay.problems)
             lay.callout(views[a.view], a)
             if any(p.startswith("no clear space for callout") for p in lay.problems[n0:]):
                 failed.append(a)
-        if not failed:
+        strained = sorted((a for a in order if a.id in set(lay.relaxed) and a not in failed),
+                          key=lambda a: -lay.strain_cost.get(a.id, 0.0))
+        score = (len(failed), round(sum(lay.strain_cost.values()), 1))
+        if score == (0, 0.0):
             best_try = None
             break
-        if best_try is None or len(failed) < best_try[0]:
-            best_try = (len(failed), list(order))
-        order = failed + [a for a in order if a not in failed]
+        if best_try is None or score < best_try[0]:
+            best_try = (score, list(order))
+        if k == 3:
+            break
+        order = failed + strained + [a for a in order if a not in failed and a not in strained]
         lay.restore(snap)
-    else:
+    if best_try is not None and best_try[1] != order:
+        lay.restore(snap)
         for a in best_try[1]:
             lay.callout(views[a.view], a)
     lay.fix_crossed_balloons()
+    at.strained = [" ".join(a.text_lines())[:40] + " <- " + lay.strain_why.get(a.id, "") for a in b.anns if a.id in set(lay.relaxed)]
     lay.notes(placed[0] + 1.0, placed[3] - 1.0, notes, size=nsz)
     at.sheet = sheet
     at.layout = lay
@@ -870,7 +880,8 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                         break
             fill = sheet_fill(at.sheet, fr, tbr) if score == 0 else None
             attempts.append({"sheet": size, "scale": s, "problems": at.problems, "overlaps": ov[:10],
-                             "fits": fits[:10], "fill": fill})
+                             "fits": fits[:10], "fill": fill,
+                             "strained": list(getattr(at, "strained", []))})
             if score == 0 and fill < FILL_MIN:
                 at2 = _render(part, size, views, b, notes, balloon_no, s, names, iso_max=1.0)
                 ov2, fits2 = _check_overlaps(at2.sheet, fr, tbr), _check_fits(at2.sheet, fr)
@@ -880,7 +891,8 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                         at, fill = at2, f2
                         at.overlaps, at.fits = ov2, fits2
                         attempts.append({"sheet": size, "scale": s, "iso": at.iso_scale, "problems": [],
-                                         "overlaps": [], "fits": [], "fill": fill})
+                                         "overlaps": [], "fits": [], "fill": fill,
+                                         "strained": list(getattr(at, "strained", []))})
             if score == 0:
                 clean.append((at, size, fill))
             better = best is None or score < best_score or (score == best_score and s > best.scale)

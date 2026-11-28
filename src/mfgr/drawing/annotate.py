@@ -528,8 +528,9 @@ class Builder:
                 if ks and abs(tx - ks[0]) < 0.15 * (x1 - x0):
                     # off the keyseat's centre line: one leader, one extension line, no pile-up there
                     tx = x0 + 0.3 * (x1 - x0) if ks[0] > (x0 + x1) / 2 else x0 + 0.7 * (x1 - x0)
-                self.add(Ann(self.nid("L"), "callout", "front", lines, target=(tx, ya + r),
-                             target_r=0.0))
+                la = self.add(Ann(self.nid("L"), "callout", "front", lines, target=(tx, ya + r),
+                                  target_r=0.0))
+                la.alt_target = (tx, ya - r)
         # axial lengths: chain between steps + overall
         xs = sorted({round(b[0], 3), round(b[2], 3)} | {s for s in steps})
         merged: list[float] = []
