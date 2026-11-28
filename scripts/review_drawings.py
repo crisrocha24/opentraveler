@@ -3,7 +3,7 @@
 Run on jeranaias from a tree that has both the drawing generator (mfgr.drawing)
 and the linter (mfgr.drawing_lint):
 
-    uv run --with pymupdf python scripts/review_drawings.py --out out/review/round-2
+    uv run --with pypdfium2 --with pillow python scripts/review_drawings.py --out out/review/round-2
 
 For each hero part (examples/hero) and each test part (tests/test_drawing_parts)
 it writes <out>/<name>/: the STEP, the sheet (SVG/PDF/DXF), geometry.json,
@@ -54,18 +54,14 @@ def chain(part, step: str, out: Path, meta: dict | None = None):
 
 
 def render(pdf: str, out: Path, dpi: int) -> None:
-    try:
-        import pymupdf as fitz
-    except ImportError:  # pragma: no cover
-        import fitz  # type: ignore[no-redef]
-    doc = fitz.open(pdf)
-    page = doc[0]
-    page.get_pixmap(dpi=dpi // 2).save(str(out / "sheet.png"))
-    r = page.rect
-    w, h = r.width / 2, r.height / 2
-    for k, (x, y) in enumerate(((0, 0), (w, 0), (0, h), (w, h)), 1):
-        clip = fitz.Rect(x, y, x + w, y + h)
-        page.get_pixmap(dpi=dpi, clip=clip).save(str(out / f"q{k}.png"))
+    import pypdfium2 as pdfium  # Apache-2.0 / BSD-3
+
+    page = pdfium.PdfDocument(pdf)[0]
+    page.render(scale=dpi / 2 / 72).to_pil().save(str(out / "sheet.png"))
+    w, h = page.get_width() / 2, page.get_height() / 2
+    # crop is (left, bottom, right, top) points trimmed from each edge
+    for k, crop in enumerate(((0, h, w, 0), (w, h, 0, 0), (0, 0, w, h), (w, 0, 0, h)), 1):
+        page.render(scale=dpi / 72, crop=crop).to_pil().save(str(out / f"q{k}.png"))
 
 
 def main() -> int:
