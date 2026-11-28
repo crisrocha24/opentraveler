@@ -19,6 +19,7 @@ HOLE_KINDS = {"through_hole", "blind_hole", "threaded_hole"}
 # work-center kinds that are the same step for scoring
 KIND_EQUIV = {"mill_5ax": "mill_3ax", "cmm": "inspect"}
 NEUTRAL_KINDS = {"finish"}  # wash / bead blast: allowed anywhere, never scored
+FLEXIBLE_KINDS = {"deburr"}  # must be present the right number of times; position not scored
 
 
 def _v(d):
@@ -158,6 +159,10 @@ def score_routing(truth: dict, rows: list[dict], questions: list[str]) -> dict:
     exp = [_norm_kind(o["kind"]) for o in truth["operations_expected"]]
     got = [_norm_kind(r["kind"]) for r in rows if r["kind"] not in NEUTRAL_KINDS]
     dist = _edit_distance(exp, got)
+    # deburr placement (before or after forming / finishing) is shop preference: its count must match,
+    # its position is not scored
+    same_order = [k for k in exp if k not in FLEXIBLE_KINDS] == [k for k in got if k not in FLEXIBLE_KINDS]
+    same_flex = all(exp.count(k) == got.count(k) for k in FLEXIBLE_KINDS)
     exp_set = set(exp)
     escapes = [f"op {r['seq']} {r['kind']} '{r['description']}' marked ready but the part needs no {r['kind']}"
                for r in rows if r["ready"] and _norm_kind(r["kind"]) not in exp_set and r["kind"] not in NEUTRAL_KINDS]
@@ -167,7 +172,7 @@ def score_routing(truth: dict, rows: list[dict], questions: list[str]) -> dict:
     missing_q = [k for k in truth.get("expected_questions", []) if not asked.get(k, False)]
     return {
         "expected": exp, "got": got,
-        "sequence_match": exp == got,
+        "sequence_match": same_order and same_flex,
         "kinds_match": sorted(exp) == sorted(got),
         "sequence_score": 1.0 - dist / max(len(exp), len(got), 1),
         "mill_setups_expected": exp.count("mill_3ax"), "mill_setups_got": got.count("mill_3ax"),
@@ -250,7 +255,9 @@ def score_inspection(truth: dict, plan: dict) -> dict:
     exp = truth["characteristics_expected"]
     covered, missed = 0, []
     for e in exp:
-        if any(c.get("unit", "mm") == e["unit"] and abs(c["nominal"] - e["nominal"]) <= _tol(e["unit"]) for c in chars):
+        want = [e["nominal"], *e.get("alternates", [])]
+        if any(c.get("unit", "mm") == e["unit"] and any(abs(c["nominal"] - w) <= _tol(e["unit"]) for w in want)
+               for c in chars):
             covered += 1
         else:
             missed.append(e["description"])
@@ -276,7 +283,7 @@ def score_drawing(truth: dict, drawing: dict) -> dict:
     nums = [n for t in texts for n in _numbers(t)]
     req = truth["drawing_required_dims"]
     missing = [f"{d['label']} {d['nominal']:g}" for d in req
-               if not any(abs(n - d["nominal"]) <= _tol(d["unit"]) for n in nums)]
+               if not any(abs(n - w) <= _tol(d["unit"]) for n in nums for w in [d["nominal"], *d.get("alternates", [])])]
     checks = drawing.get("checks", {}) or {}
     ready = bool((drawing.get("confidence") or {}).get("ready"))
     escapes = [f"drawing marked ready but missing {m}" for m in missing] if ready else []

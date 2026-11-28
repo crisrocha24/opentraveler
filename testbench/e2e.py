@@ -58,6 +58,22 @@ def _timed(name: str, fn, log: dict):
     return wrapper
 
 
+_HISTORY: dict = {}
+
+
+def _history(cfg: dict):
+    """Shop history for routing calibration: none, or the routing module's synthetic history
+    for the demo shop (computed once per worker process)."""
+    if cfg.get("history") != "synthetic":
+        return None
+    if "rows" not in _HISTORY:
+        from mfgr.pipeline import load_shop
+        from mfgr.routing.synthetic import synthetic_history
+
+        _HISTORY["rows"] = synthetic_history(load_shop(), n_parts=200, seed=0)
+    return _HISTORY["rows"]
+
+
 def _load_json(p: Path):
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
@@ -157,7 +173,7 @@ def run_part(truth: dict, parts_dir: str, run_dir: str, cfg: dict) -> dict:
     from mfgr.pipeline import PipelineError, Stages, load_shop
 
     part = PartInput(**truth["part_input"], step_path=step)
-    stages = Stages()
+    stages = Stages(history=lambda: _history(cfg))
     for s in ("geometry", "routing", "inspection", "drawing"):
         st[s] = {"status": "missing", "detail": probe(s)[1]} if probe(s)[1] else {"status": "pending"}
     shop = load_shop()
@@ -369,6 +385,8 @@ def main(argv=None) -> int:
     ap.add_argument("--kill-mid-release", action="store_true")
     ap.add_argument("--dup-webhooks", action="store_true")
     ap.add_argument("--limit", type=int)
+    ap.add_argument("--history", choices=["synthetic", "none"], default="synthetic",
+                    help="shop history passed to routing (synthetic demo-shop history by default)")
     ap.add_argument("--carbon-url", help="base URL of a Carbon instance, for links in the gallery")
     ap.add_argument("--golden", help="testbench/golden dir with downloaded NIST data (optional)")
     ap.add_argument("--no-report", action="store_true")
@@ -386,7 +404,7 @@ def main(argv=None) -> int:
 
     truths = load_truths(parts_dir)[: a.limit] if a.limit else load_truths(parts_dir)
     cfg = {"backend": a.backend, "kill_mid_release": a.kill_mid_release, "dup_webhooks": a.dup_webhooks,
-           "workers": a.workers, "carbon_url": a.carbon_url, "parts_dir": str(parts_dir), "seed": a.seed}
+           "workers": a.workers, "carbon_url": a.carbon_url, "history": a.history, "parts_dir": str(parts_dir), "seed": a.seed}
     print(f"{len(truths)} parts, {a.workers} workers, backend={a.backend}", flush=True)
 
     srv_cm = None

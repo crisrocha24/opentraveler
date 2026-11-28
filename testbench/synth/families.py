@@ -329,7 +329,7 @@ def gen_shaft(rng: random.Random):
     fl = FeatureList()
     z = 0.0
     for i in range(nseg):
-        fl.add("turned_diameter", {"diameter": ds[i], "length": ls[i]}, (0, 0, 1), (0, 0, z + ls[i] / 2), 0.0, "turn")
+        fl.add("turned_diameter", {"diameter": ds[i], "length": ls[i], "z_start": z, "z_end": z + ls[i]}, (0, 0, 1), (0, 0, z + ls[i] / 2), 0.0, "turn")
         z += ls[i]
     fl.add("chamfer", {"size": c_end, "diameter": ds[0]}, (0, 0, -1), (0, 0, 0), 0.0, "end")
     fl.add("chamfer", {"size": c_end, "diameter": ds[-1]}, (0, 0, 1), (0, 0, Ltot), 0.0, "end")
@@ -381,8 +381,8 @@ def gen_bushing(rng: random.Random):
     vol = revolved_polygon_mm3(pts)
     fl = FeatureList()
     fl.add("through_hole", {"diameter": bore, "depth": Z}, (0, 0, 1), (0, 0, Z), 0.0, "bore")
-    fl.add("turned_diameter", {"diameter": Df, "length": Tf}, (0, 0, 1), (0, 0, Tf / 2), 0.0, "flange")
-    fl.add("turned_diameter", {"diameter": Db, "length": Lb}, (0, 0, 1), (0, 0, Tf + Lb / 2), 0.0, "body")
+    fl.add("turned_diameter", {"diameter": Df, "length": Tf, "z_start": 0.0, "z_end": Tf}, (0, 0, 1), (0, 0, Tf / 2), 0.0, "flange")
+    fl.add("turned_diameter", {"diameter": Db, "length": Lb, "z_start": Tf, "z_end": Z}, (0, 0, 1), (0, 0, Tf + Lb / 2), 0.0, "body")
     fl.add("chamfer", {"size": c, "diameter": Db}, (0, 0, 1), (0, 0, Z), 0.0, "end")
     fl.add("chamfer", {"size": cb, "diameter": bore}, (0, 0, -1), (0, 0, 0), 0.0, "bore")
     fl.add("chamfer", {"size": cb, "diameter": bore}, (0, 0, 1), (0, 0, Z), 0.0, "bore")

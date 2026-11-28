@@ -72,9 +72,13 @@ def _fmt(v: float) -> str:
 def characteristics(features: list[dict], bbox_size: tuple[float, float, float]) -> list[dict]:
     out: list[dict] = []
 
-    def add(fid, label, nominal, unit="mm"):
-        out.append({"feature_id": fid, "label": label, "nominal": r3(nominal), "unit": unit,
-                    "description": f"{label} {_fmt(nominal)}" if unit == "mm" else f"{label} {nominal:g} deg"})
+    def add(fid, label, nominal, unit="mm", alternates=()):
+        c = {"feature_id": fid, "label": label, "nominal": r3(nominal), "unit": unit,
+             "description": f"{label} {_fmt(nominal)}" if unit == "mm" else f"{label} {nominal:g} deg"}
+        alts = sorted({r3(a) for a in alternates if abs(a - nominal) > 1e-6})
+        if alts:
+            c["alternates"] = alts  # equally valid ways to dimension it (e.g. shoulder position from an end)
+        out.append(c)
 
     for name, v in zip(("Overall length X", "Overall width Y", "Overall height Z"), bbox_size):
         add(None, name, v)
@@ -99,7 +103,8 @@ def characteristics(features: list[dict], bbox_size: tuple[float, float, float])
             add(fid, "Keyway length", p["length"])
         elif k == "turned_diameter":
             add(fid, "Turned dia", p["diameter"])
-            add(fid, "Turned length", p["length"])
+            add(fid, "Turned length", p["length"],
+                alternates=(p["z_end"], bbox_size[2] - p["z_start"]) if "z_end" in p else ())
         elif k == "bend":
             add(fid, "Bend angle", p["angle"], unit="deg")
     return out
@@ -111,7 +116,8 @@ def drawing_dims(chars: list[dict]) -> list[dict]:
         key = (c["label"], c["nominal"], c["unit"])
         if key not in seen:
             seen.add(key)
-            out.append({"label": c["label"], "nominal": c["nominal"], "unit": c["unit"]})
+            out.append({"label": c["label"], "nominal": c["nominal"], "unit": c["unit"],
+                        **({"alternates": c["alternates"]} if c.get("alternates") else {})})
     return out
 
 
