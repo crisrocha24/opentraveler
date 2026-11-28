@@ -491,6 +491,20 @@ class Layout:
                 chosen = r
                 break
         if chosen is None:
+            # nudged a little along the text, still reading as its balloon
+            for d in dirs:
+                r0 = self.balloon_candidates(box, n, d)
+                for sx, sy in ((0, 2.5), (0, -2.5), (2.5, 0), (-2.5, 0), (0, 5), (0, -5), (2.5, 2.5),
+                               (-2.5, 2.5), (2.5, -2.5), (-2.5, -2.5)):
+                    if d[0] and sx * d[0] < 0 or d[1] and sy * d[1] < 0:
+                        continue  # never back over the text
+                    r = (r0[0] + sx, r0[1] + sy, r0[2] + sx, r0[3] + sy)
+                    if self.free(r, pad=0.6):
+                        chosen = r
+                        break
+                if chosen is not None:
+                    break
+        if chosen is None:
             chosen = self.balloon_candidates(box, n, dirs[0])
             self.problems.append(f"balloons for {', '.join(ids)} overlap other content")
         self.draw_balloons(a, ids, chosen)

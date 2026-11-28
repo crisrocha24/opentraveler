@@ -592,6 +592,9 @@ class Builder:
             if ft.location is None:
                 self.reasons.append(f"{ft.id} ({ft.kind.value}): no location; not dimensioned")
                 continue
+            if (self.o.family == "rotational" and ft.kind == FeatureKind.slot and P(ft.params, "groove")
+                    and self.section_view == "front" and self._groove_in_section(ft)):
+                continue
             if self.o.family == "rotational" and ft.kind == FeatureKind.step and P(ft.params, "flat"):
                 self._shaft_flat(ft)
                 continue
@@ -855,8 +858,9 @@ class Builder:
         p = ft.params
         fid = (ft.id,)
         if P(p, "groove"):
+            # ID, width and depth define it; the OD is their sum: a reference
             return [["FACE GROOVE ID ", Val(P(p, "inner_diameter"), feature_ids=fid, prefix=DIA),
-                     " OD ", Val(P(p, "outer_diameter"), feature_ids=fid, prefix=DIA)],
+                     " OD (", Val(P(p, "outer_diameter"), feature_ids=fid, prefix=DIA, ref=True), ")"],
                     [Val(P(p, "width"), feature_ids=fid), " WIDE ", DEPTH, Val(P(p, "depth"), feature_ids=fid)]]
         if P(p, "keyway") and P(p, "internal"):
             self._keyway_over_bore(ft)
@@ -868,6 +872,29 @@ class Builder:
         if P(p, "full_radius"):
             return None
         return None
+
+    def _groove_in_section(self, ft: Feature) -> bool:
+        """A face groove is called out where the section shows it: a leader to its floor."""
+        f = self.views["front"]
+        if ft.location is None:
+            return False
+        px, _ = f.project(_vec(ft.location))
+        b = f.bbox
+        ya = (b[1] + b[3]) / 2
+        rm = ((P(ft.params, "inner_diameter") or 0) + (P(ft.params, "outer_diameter") or 0)) / 4
+        y = ya + rm
+        best = None
+        segs = list(f.lines_v) + [(a[0], a[1], c[0], c[1]) for pl in f.hidden for a, c in zip(pl, pl[1:])]
+        for x1, y1, x2, y2 in segs:
+            if abs(x1 - x2) < 1e-6 and min(y1, y2) - 1e-6 <= y <= max(y1, y2) + 1e-6:
+                d = abs(x1 - px)
+                if d <= (P(ft.params, "depth") or 0) + 0.5 and (best is None or d < best[0]):
+                    best = (d, x1)
+        if best is None:
+            return False
+        lines = self._special_slot_lines(ft)
+        self.add(Ann(self.nid("L"), "callout", "front", lines, target=(best[1], y), target_r=0.0, edge_snap=False))
+        return True
 
     def _keyway_over_bore(self, ft: Feature) -> None:
         """Keyway depth as the hub is gauged: across the bore, from the far bore wall to
