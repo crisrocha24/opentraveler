@@ -185,6 +185,11 @@ Planned, after v0.1. OpenTraveler plans the drawing as it does today (views, dim
 
 It uses Onshape's public REST API; no Onshape code is used.
 
+### Coming soon
+
+- An Onshape connection card in Settings, next to Carbon.
+- User and role management beyond the approver list (single sign-on groups mapped to who may approve and release).
+
 ## Carbon ERP
 
 - Three backends: `http` (the official Carbon API v1; needs an API key, which needs Carbon's API_KEYS entitlement, not included in the community edition), `db` (direct Postgres, for a self-hosted test instance only) and `mock` (default; used by the tests and the demo).

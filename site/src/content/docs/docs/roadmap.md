@@ -21,6 +21,9 @@ It uses Onshape's public REST API. No Onshape code is used.
 
 ## Also planned
 
+- An Onshape connection card in Settings, next to Carbon.
+- User and role management beyond the approver list (single sign-on groups mapped to who may approve and release).
+
 - Full inch mode in drafts, the review UI and drawings (exports already display inches): [docs/units-imperial.md](https://github.com/jeranaias/opentraveler/blob/main/docs/units-imperial.md).
 - A live HTTP release run against Carbon, once an instance with the API_KEYS entitlement is available ([Carbon setup](/opentraveler/docs/carbon/)).
 - The testbench rerun after the accuracy fixes, published on the [results page](/opentraveler/results/).
