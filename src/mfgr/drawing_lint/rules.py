@@ -208,40 +208,65 @@ def rule_tol01(ctx: Ctx) -> list[Violation]:
             continue
         kinds = ("nominal", "angle") if re.search(r"\bangle\b|°", name + " " + note, re.I) else ("nominal",)
         cands = [t for t in pool if any(abs(n.value - nom) < 5e-4 and n.kind in kinds for n in numbers(t.s))]
-        if not cands:
+        # A keyway depth is dimensioned across the shaft (d - t1, tolerance flipped) or across the
+        # hub bore (d + t2, same tolerance), as ISO/DIN 6885 and ASME practice give it.
+        alts = _keyway_alternatives(ctx, pool, name + " " + note, nom, p, m)
+        if not cands and not any(_tol_shown(pool, an, ap, am, fit, kinds) for an, ap, am in alts):
             out.append(Violation("TOL-01", sev, f"{want}: the value {_fmt(nom)} is not dimensioned anywhere"))
             continue
-        good = False
-        for t in cands:
-            grp = _neighbours(t, pool)
-            words = set(w for g in grp for w in re.split(r"[\s()/]+", g.s))
-            toks = [n for g in grp for n in numbers(g.s)]
-            if fit and fit in words:
-                good = True
-            tol_vals = {round(n.signed, 4) for n in toks if n.kind == "tol"}
-            has_zero = any(n.kind in ("nominal", "other") and n.value == 0 and n.text in ("0", "0.0", "0.00", "0.000")
-                           for n in toks)
-            if p == m and p > 0 and any(n.kind == "tol" and abs(n.value - p) < 5e-5 and "±" in g.s
-                                        for g in grp for n in numbers(g.s)):
-                good = True
-            if p != m:
-                up_ok = (p == 0 and (has_zero or round(-m, 4) in tol_vals)) or round(p, 4) in tol_vals
-                lo_ok = (m == 0 and (has_zero or round(p, 4) in tol_vals)) or round(-m, 4) in tol_vals
-                if up_ok and lo_ok:
-                    good = True
-            noms = {round(n.value, 4) for n in toks if n.kind in ("nominal", "other")}
-            if (p or m) and (p == 0 or round(nom + p, 4) in noms) and (m == 0 or round(nom - m, 4) in noms) \
-                    and (round(nom + p, 4) != round(nom - m, 4)):
-                good = True
-            if good:
-                break
+        good = _tol_shown(pool, nom, p, m, fit, kinds) or any(_tol_shown(pool, an, ap, am, fit, kinds)
+                                                               for an, ap, am in alts)
         if not good and "angle" in kinds and p == m and any(
                 re.search(rf"ANGLES?\s*±\s*{re.escape(_fmt(p))}\s*°", t.s.upper()) for t in ctx.sheet.texts):
             good = True  # the general angle tolerance is the requirement
         if not good:
             out.append(Violation("TOL-01", sev, f"{want}: shown without its tolerance (general tolerance would "
-                                                "apply)", _c(cands[0].box)))
+                                                "apply)", _c(cands[0].box) if cands else None))
     return out
+
+
+def _keyway_alternatives(ctx: Ctx, pool: list[Txt], words: str, nom: float, p: float,
+                         m: float) -> list[tuple[float, float, float]]:
+    if not re.search(r"\bkey\s*(way|seat)|\bt[12]\b", words, re.I) or nom <= 0:
+        return []
+    ds = {round(float(x), 4) for t in ctx.sheet.texts for x in re.findall(r"[Ø⌀]\s*(\d+(?:\.\d+)?)", t.s)}
+    for f in (ctx.geometry or {}).get("features") or []:
+        d = (f.get("params") or {}).get("diameter")
+        if d:
+            ds.add(round(float(d), 4))
+    hub = not re.search(r"\bt1\b|\bshaft\b", words, re.I) and re.search(r"\bhub\b|\bbore\b|\bt2\b", words, re.I)
+    if hub:
+        return [(round(d + nom, 4), p, m) for d in ds if d > nom]
+    return [(round(d - nom, 4), m, p) for d in ds if d > 2 * nom]
+
+
+def _tol_shown(pool: list[Txt], nom: float, p: float, m: float, fit: str | None, kinds: tuple) -> bool:
+    cands = [t for t in pool if any(abs(n.value - nom) < 5e-4 and n.kind in kinds for n in numbers(t.s))]
+    good = False
+    for t in cands:
+        grp = _neighbours(t, pool)
+        words = set(w for g in grp for w in re.split(r"[\s()/]+", g.s))
+        toks = [n for g in grp for n in numbers(g.s)]
+        if fit and fit in words:
+            good = True
+        tol_vals = {round(n.signed, 4) for n in toks if n.kind == "tol"}
+        has_zero = any(n.kind in ("nominal", "other") and n.value == 0 and n.text in ("0", "0.0", "0.00", "0.000")
+                       for n in toks)
+        if p == m and p > 0 and any(n.kind == "tol" and abs(n.value - p) < 5e-5 and "±" in g.s
+                                    for g in grp for n in numbers(g.s)):
+            good = True
+        if p != m:
+            up_ok = (p == 0 and (has_zero or round(-m, 4) in tol_vals)) or round(p, 4) in tol_vals
+            lo_ok = (m == 0 and (has_zero or round(p, 4) in tol_vals)) or round(-m, 4) in tol_vals
+            if up_ok and lo_ok:
+                good = True
+        noms = {round(n.value, 4) for n in toks if n.kind in ("nominal", "other")}
+        if (p or m) and (p == 0 or round(nom + p, 4) in noms) and (m == 0 or round(nom - m, 4) in noms) \
+                and (round(nom + p, 4) != round(nom - m, 4)):
+            good = True
+        if good:
+            break
+    return good
 
 
 def _gdt_present(ctx: Ctx, pool: list[Txt], tol: float, note: str) -> bool:
@@ -622,7 +647,11 @@ def rule_tol06_finish(ctx: Ctx) -> list[Violation]:
         pat = re.compile(rf"(Ra\s*{re.escape(v)}\b)|(^{re.escape(v)}$)", re.I)
         in_sheet = any(pat.search(t.s) for t in ctx.sheet.texts if t.region in ("sheet", "notes"))
         in_tb = any(pat.search(t.s) for t in ctx.sheet.texts if t.region == "title")
-        if in_sheet:
+        # ISO 1302 general symbol: "√ Ra 1.6 (√)" by the title block applies to every surface
+        # not otherwise marked, so it is attached by convention
+        general = any(pat.search(t.s) and re.search(r"\(\s*√\s*\)|\bUOS\b|UNLESS OTHERWISE", t.s.upper())
+                      for t in ctx.sheet.texts if t.region in ("title", "notes", "sheet"))
+        if in_sheet or general:
             continue
         if in_tb:
             out.append(Violation("TOL-06", Severity.minor, f"surface texture Ra {v} is only in the title block; "
@@ -717,8 +746,18 @@ def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
                     out_.append(e0 - s0)
                 return out_
 
+            def crosshair(v: View) -> bool:
+                cx, cy = (v.box[0] + v.box[2]) / 2, (v.box[1] + v.box[3]) / 2
+                tol = 0.15 * max(v.w, v.h)
+                hz = any(abs(s.y1 - s.y2) < 0.05 and point_seg_dist(cx, cy, s) <= tol for s in cl)
+                vt = any(abs(s.x1 - s.x2) < 0.05 and point_seg_dist(cx, cy, s) <= tol for s in cl)
+                return hz and vt
+
             def end_view(v: View) -> bool:  # the axis is a point here: a crosshair, checked above
-                return any(c.cls == "visible" and 2 * c.r >= 0.9 * max(v.w, v.h) for c in v.circles)
+                if any(c.cls == "visible" and 2 * c.r >= 0.9 * max(v.w, v.h) for c in v.circles):
+                    return True
+                # a cross-section whose outline is broken by a keyseat or flat: square, crosshair at its centre
+                return min(v.w, v.h) > 0 and max(v.w, v.h) / min(v.w, v.h) <= 1.25 and crosshair(v)
 
             side = [v for v in ctx.principal_views() if not end_view(v)]
             main = next((v for v in sorted(side, key=lambda v: -max(v.w, v.h))

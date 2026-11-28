@@ -641,3 +641,36 @@ def test_face_to_face_step_lengths_close_the_chain(tmp_path):
     assert not [v for v in run(chain(["4", "14", "58"]), tmp_path, geometry=geo) if v.rule == "CMP-01"]
     bad = [v for v in run(chain(["3", "12", "38", "58"]), tmp_path, geometry=geo) if v.rule == "CMP-01"]
     assert bad and "between chamfers" in bad[0].message
+
+
+def test_shaft_keyseat_depth_given_across_the_shaft(tmp_path):
+    meta = {"part_number": "OT-9001", "revision": "A", "tolerances": [
+        {"feature": "Keyway depth (t1)", "nominal": 4.0, "plus": 0.2, "minus": 0.0, "critical": True},
+    ]}
+    sh = Sheet().plate().text(320, 60, "Ø25 h6").text(320, 80, "21 0/-0.2")
+    assert "TOL-01" not in rules(run(sh, tmp_path, meta=meta))
+    wrong = Sheet().plate().text(320, 60, "Ø25 h6").text(320, 80, "21 +0.2/0")  # not flipped
+    assert "TOL-01" in rules(run(wrong, tmp_path, meta=meta), "critical")
+    hub = {"part_number": "OT-9001", "revision": "A", "tolerances": [
+        {"feature": "Hub keyway depth (t2)", "nominal": 3.3, "plus": 0.2, "minus": 0.0, "critical": True},
+    ]}
+    sh = Sheet().plate().text(320, 60, "Ø25 H7").text(320, 80, "28.3 +0.2/0")
+    assert "TOL-01" not in rules(run(sh, tmp_path, meta=hub))
+
+
+def test_general_surface_symbol_by_the_title_block_is_attached(tmp_path):
+    meta = {"part_number": "OT-9001", "finish": "Ra 1.6", "notes": []}
+    plain = Sheet().plate().text(230, 270, "Ra 1.6")
+    assert "TOL-06" in rules(run(plain, tmp_path, meta=meta))
+    general = Sheet().plate().text(230, 270, "√ Ra 1.6 (√) UOS")
+    assert "TOL-06" not in rules(run(general, tmp_path, meta=meta))
+
+
+def test_cross_section_broken_by_a_keyseat_is_an_end_view(tmp_path):
+    geo = {"is_rotational": True, "features": []}
+    sh = Sheet().plate(40, 90, 200, 110).line(35, 100, 205, 100, "center")  # the main view, with its axis
+    # SECTION C-C: a Ø25 disc whose outline is cut by the keyseat, crosshair short of the outline
+    sh.path("M 258.5 90.83 A 12.5 12.5 0 1 0 258.5 109.17", "visible")
+    sh.line(258.5, 90.83, 258.5, 109.17)
+    sh.line(244, 100, 256, 100, "center").line(250, 94, 250, 106, "center")
+    assert not [v for v in run(sh, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
