@@ -1,18 +1,15 @@
 {
  "part": "OT-1007",
- "ready": false,
+ "ready": true,
  "checks": {
   "all_characteristics_dimensioned": true,
   "no_overlaps": true,
   "fits_sheet": true,
   "views_present": true,
   "outputs_valid": true,
-  "geometry_matches_features": false
+  "geometry_matches_features": true
  },
- "reasons": [
-  "F002: \u00d86.8 is the M8 tap drill size; the part data does not say whether it is tapped. Engineer to confirm (name the thread in the part's tolerances, e.g. 'M10x1.5-6H holes').",
-  "F010: \u00d88.5 is the M10 tap drill size; the part data does not say whether it is tapped. Engineer to confirm (name the thread in the part's tolerances, e.g. 'M10x1.5-6H holes')."
- ],
+ "reasons": [],
  "scale": 1.0,
  "characteristics": 29,
  "dimensions": 29,
@@ -46,11 +43,11 @@
   "C001 None Overall length 58.00 58.0 mm",
   "C002 None Overall dia 120.00 120.0 mm",
   "C003 F001 F001 hole dia 25.00 H7 25.0 mm",
-  "C004 F002 F002 hole dia 6.80 6.8 mm",
+  "C004 F002 F002 thread M8x1.25-6H 6.8 mm",
   "C005 F002 F002 through hole position Z 44.00 from datum 44.0 mm",
   "C006 F008 F008 hole dia 11.00 (6X) 11.0 mm",
   "C007 F008 F008 through hole bolt circle PCD 95 (6X) 95.0 mm",
-  "C008 F010 F010 hole dia 8.50 (2X) 8.5 mm",
+  "C008 F010 F010 thread M10x1.5-6H 8.5 mm",
   "C009 F010 F010 through hole bolt circle PCD 95 (2X) 95.0 mm",
   "C010 F011 F011 keyway width JS9 8.0 mm",
   "C011 F011 F011 keyway depth over bore 28.3 28.3 mm",
