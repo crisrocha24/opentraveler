@@ -25,7 +25,7 @@ OpenTraveler reads a STEP file and drafts a routing with setup and run times, an
 | What | Result | Source |
 |---|---|---|
 | Releases into a self-hosted Carbon test instance | **100 / 100** passed, empty read-back diff; median 111 ms, p95 270 ms per release | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
-| Carbon, API and MCP test files run against that instance | **43 / 43** passed | same file |
+| Carbon, API and MCP tests in the same run (6 test files) | **43 / 43** passed | same file |
 | Example part OT-1001 released end to end | item, make method and inspection plan written to Carbon, read-back diff empty | same file; screenshot below |
 | Example parts analyzed by the geometry module | 8 parts, 651 B-rep faces, 293 features | `examples/hero/site_assets.py` |
 
