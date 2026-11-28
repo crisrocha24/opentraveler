@@ -196,6 +196,11 @@ def find_full_radius_slots(ctx: Ctx) -> None:
         if pair is None:
             continue
         A, B = pair
+        if any(j != C.idx and ctx.recs[j].stype == "cylinder" and ctx.recs[j].concave
+               and abs(ctx.recs[j].radius - r) < LIN_TOL and abs(ctx.recs[j].u_span - math.pi) <= 0.02
+               and ctx.recs[j].axis is not None and parallel(ctx.recs[j].axis.dv, C.axis.dv, 1e-3)
+               for j in set(ctx.nb[A.idx]) & set(ctx.nb[B.idx])):
+            continue  # a round end at both ends: a closed (obround) slot, sized by the slot finder
         opening = unit(np.cross(A.normal, C.axis.dv))
         if float(np.dot(A.centroid - C.centroid, opening)) < 0:
             opening = -opening

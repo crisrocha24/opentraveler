@@ -451,16 +451,13 @@ def find_gussets(ctx: Ctx) -> None:
         ctx.add(RawFeature(FeatureKind.gusset, sorted({F.idx, a.idx, b.idx}), params, n, centre))
 
 
-def find_depressions(ctx: Ctx, radial_to: np.ndarray | None = None) -> None:
-    """Pockets, slots and steps: a planar floor with walls rising from it. With
-    `radial_to` (a turning axis) only floors facing away from that axis are tried:
-    keyways and flats on a turned part, never its shoulders."""
+def find_depressions(ctx: Ctx) -> None:
+    """Pockets, slots and steps: a planar floor with walls rising from it. (Keyseats
+    and flats on turned parts are _grooves.find_shaft_keyseats / find_shaft_flats.)"""
     prim = ctx.primary_axis
     cands = []
     for F in ctx.recs:
         if F.stype != "plane" or F.idx in ctx.used:
-            continue
-        if radial_to is not None and not perpendicular(F.normal, radial_to, 1e-3):
             continue
         ws = _walls(ctx, F)
         if ws:
