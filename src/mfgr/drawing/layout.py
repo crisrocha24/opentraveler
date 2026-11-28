@@ -145,6 +145,59 @@ class Layout:
                 self.sheet.add(Poly([v.s(*p) for p in pl], layer=HIDDEN, style="hidden", owner=own))
         self.rects.append((v.sheet_rect(), own))
 
+    def hatch(self, v: View, pitch: float = 3.0) -> None:
+        """45-degree section lining over the cut faces (thin lines, part of the view)."""
+        from .section import hatch_lines
+
+        own = f"view:{v.name}"
+        for loops in v.hatch:
+            sl = [[v.s(*p) for p in lp] for lp in loops]
+            for x1, y1, x2, y2 in hatch_lines(sl, pitch):
+                self.sheet.add(Line(x1, y1, x2, y2, layer=VISIBLE, style="thin", owner=own))
+
+    def cutting_plane(self, v: View) -> None:
+        """Cutting-plane line (Y14.2 simplified form: thick ends only) with arrows in
+        the viewing direction and the section letter at each end."""
+        (px, py), (dx, dy), letter = v.cut_plane
+        L = math.hypot(dx, dy) or 1.0
+        dx, dy = dx / L, dy / L
+        tx, ty = -dy, dx
+        x0, y0, x1, y1 = v.sheet_rect()
+        sx, sy = v.s(px, py)
+        # where the plane leaves the view outline, along t
+        if abs(tx) > abs(ty):
+            ends = [((x0 - sx) / tx), ((x1 - sx) / tx)]
+        else:
+            ends = [((y0 - sy) / ty), ((y1 - sy) / ty)]
+        own = f"cut:{v.name}"
+        for e in ends:
+            sgn = 1.0 if e > 0 else -1.0
+            ox, oy = sx + tx * (e + sgn * 4.0), sy + ty * (e + sgn * 4.0)  # 4 mm outside
+            ix, iy = ox - sgn * tx * 8.0, oy - sgn * ty * 8.0
+            self.sheet.add(Line(ox, oy, ix, iy, layer=VISIBLE, style="border", owner=own))
+            self.segs.append(((ox, oy, ix, iy), own))
+            ax, ay = ox + dx * 7.0, oy + dy * 7.0
+            self.sheet.add(Line(ox, oy, ax, ay, layer=DIMS, style="thin", owner=own))
+            self.segs.append(((ox, oy, ax, ay), own))
+            self.sheet.add(arrowhead((ax, ay), (dx, dy), own, length=ARROW, width=1.0))
+            lx, ly = ax + dx * 3.2 + tx * sgn * 1.5, ay + dy * 3.2 + ty * sgn * 1.5
+            self.text(Text(lx, ly, letter, 5.0, anchor="middle", owner=own, kind="label"))
+
+    def section_label(self, v: View, below: float) -> None:
+        """'SECTION A-A' centred under the view, at the first clear height."""
+        x0, y0, x1, y1 = v.sheet_rect()
+        s = f"SECTION {v.section}-{v.section}"
+        w = text_width(s, 3.5)
+        cx = (x0 + x1) / 2
+        y = y0 - below
+        while y > self.frame[1] + 4:
+            r = (cx - w / 2, y - 2.5, cx + w / 2, y + 2.5)
+            if self.free(r, pad=1.5):
+                self.text(Text(cx, y, s, 3.5, anchor="middle", owner="label", kind="label"))
+                return
+            y -= 1.5
+        self.problems.append("no clear space for the section label")
+
     def _cl(self, x1, y1, x2, y2, own, style="thin"):
         self.sheet.add(Line(x1, y1, x2, y2, layer=CENTER, style=style, owner=own))
         self.segs.append(((x1, y1, x2, y2), own))
@@ -178,7 +231,7 @@ class Layout:
         if L < 1e-6:
             return
         ux, uy = (x2 - x1) / L, (y2 - y1) / L
-        x1, y1, x2, y2 = x1 - 3 * ux, y1 - 3 * uy, x2 + 3 * ux, y2 + 3 * uy
+        x1, y1, x2, y2 = x1 - 2.5 * ux, y1 - 2.5 * uy, x2 + 2.5 * ux, y2 + 2.5 * uy
         self._cl(x1, y1, x2, y2, own, style="center")
 
     # ---------- linear dimensions ----------
@@ -305,7 +358,7 @@ class Layout:
             txt = a.text_lines()[0]
             items.append(dict(a=a, sx=sx, sy=sy, x=(sx if horiz else sy), txt=txt, w=text_width(txt, TS)))
         items.sort(key=lambda i: i["x"])
-        sp = TS + 1.8
+        sp = 1.7 * TS
         nb_max = max(len(i["a"].char_ids) for i in items)
         bw_max = max(self.ann_bw(i["a"]) for i in items)
         col_w = max([self._group_w(i["a"]) for i in items] + [0.0])

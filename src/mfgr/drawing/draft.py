@@ -18,10 +18,11 @@ from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
 from .sheet import Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
+from .section import apply_section, plan_section
 from .views import View, project_view
 
 SHEETS = {"A3": (420.0, 297.0), "A4": (297.0, 210.0), "B": (431.8, 279.4), "C": (558.8, 431.8)}
-SCALES = [10.0, 5.0, 4.0, 2.0, 1.0, 0.5, 0.4, 0.2, 0.1, 0.05, 0.02, 0.01]
+SCALES = [10.0, 5.0, 4.0, 2.0, 1.0, 1 / 1.5, 0.5, 0.4, 0.2, 0.1, 0.05, 0.02, 0.01]
 VIEW_GAP = 12.0
 
 
@@ -219,6 +220,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     lay = Layout(sheet, frame, [tb], balloon_no)
     for name in names:
         lay.draw_view(views[name])
+        if views[name].hatch:
+            lay.hatch(views[name])
     lay.draw_view(iso, hidden=False)
     if iso_s != s:
         ir = iso.sheet_rect()
@@ -234,6 +237,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         if vname in names:
             lay.pcd_circle(views[vname], cx, cy, rr)
     for vname in names:
+        if views[vname].cut_plane:
+            lay.cutting_plane(views[vname])
+    for vname in names:
         v = views[vname]
         for side in ("left", "right", "top", "bottom"):
             ords = _group(b.anns, vname, "ordinate", side)
@@ -241,6 +247,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             lin = _group(b.anns, vname, "linear", side)
             if lin:
                 lay.linear_side(v, side, lin, start=(e + 6.0) if e else 10.0)
+    for vname in names:
+        if views[vname].section:
+            lay.section_label(views[vname], 6.0)
     # notes block: first free spot
     nsz = 3.0
     widths = [text_width("NOTES:", nsz, True)]
@@ -423,6 +432,14 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     reasons += bind_reasons
     placed = engineer_dims(b, unbound, names)
     unbound = [c for c in unbound if c not in placed]
+    # a full section through the main axis replaces the front view's lines (after the
+    # annotations are built, so they keep the unsectioned geometry's positions)
+    sp = plan_section(shape, geo, views, orient, names)
+    if sp is not None and sp[2] in names:
+        try:
+            apply_section(shape, views, orient, sp)
+        except Exception as e:  # pragma: no cover - reported, never silent
+            reasons.append(f"section view failed: {e}")
 
     # over-dimensioning: a full chain plus the overall -> drop one unbound chain link,
     # or show the overall as reference.

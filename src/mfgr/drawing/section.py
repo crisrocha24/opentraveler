@@ -1,0 +1,236 @@
+"""Full section views: cut the part on a plane parallel to a view, remove the half
+toward the viewer, project the rest by HLR (no hidden lines, as Y14.3 sections are
+drawn) and hatch the cut faces at 45 degrees.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .views import View, _edges, exact_bbox, frame_for, project_view
+
+HATCH_PITCH = 3.0  # mm on the sheet
+
+
+def section_view(shape, name: str, A, V, depth: float, frame_of: View) -> View | None:
+    """`depth`: position of the cutting plane along the view direction (model mm,
+    measured as P.zdir). The section keeps the frame (bbox) of `frame_of`, the
+    unsectioned view, so dimensions and datums stay where they were."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    x, y, z = frame_for(name, A, V)
+    big = 1e4
+    # a box covering everything toward the viewer from the plane
+    origin = z * depth - x * big / 2 - y * big / 2
+    ax = gp_Ax2(gp_Pnt(*origin), gp_Dir(*z), gp_Dir(*x))
+    try:
+        box = BRepPrimAPI_MakeBox(ax, big, big, big).Shape()
+        cut = BRepAlgoAPI_Cut(shape, box)
+        cut.Build()
+        if not cut.IsDone():
+            return None
+        rest = cut.Shape()
+    except Exception:
+        return None
+    v = project_view(rest, name, A, V, hidden=False)
+    if not v.visible:
+        return None
+    v.bbox = frame_of.bbox
+    v.hatch = _cut_faces(rest, x, y, z, depth)
+    v.section = "A"
+    return v
+
+
+def _cut_faces(shape, x, y, z, depth) -> list[list[list[tuple[float, float]]]]:
+    """Faces lying in the cutting plane, each as a list of 2D loops (view coords)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    def cast(s, kind):
+        f = getattr(TopoDS, kind, None) or getattr(TopoDS, kind + "_s")
+        return f(s)
+
+    out = []
+    ex = TopExp_Explorer(shape, TopAbs_FACE)
+    while ex.More():
+        face = cast(ex.Current(), "Face")
+        ex.Next()
+        ad = BRepAdaptor_Surface(face)
+        if ad.GetType() != GeomAbs_Plane:
+            continue
+        pl = ad.Plane()
+        n = pl.Axis().Direction()
+        nv = np.array([n.X(), n.Y(), n.Z()])
+        p0 = pl.Location()
+        if abs(abs(float(nv @ z)) - 1.0) > 1e-6:
+            continue
+        if abs(float(np.array([p0.X(), p0.Y(), p0.Z()]) @ z) - depth) > 1e-4:
+            continue
+        loops = []
+        wx = TopExp_Explorer(face, TopAbs_WIRE)
+        while wx.More():
+            wire = wx.Current()
+            wx.Next()
+            segs = [q for q in (_edge_pts(e, x, y) for e in _edges(wire)) if len(q) >= 2]
+            pts = _chain(segs)
+            if len(pts) >= 3:
+                loops.append(pts)
+        if loops:
+            out.append(loops)
+    return out
+
+
+def _edge_pts(edge, x, y) -> list[tuple[float, float]]:
+    """A 3D edge as points projected to view coordinates."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_QuasiUniformDeflection
+    from OCP.GeomAbs import GeomAbs_Line
+
+    c = BRepAdaptor_Curve(edge)
+    t0, t1 = c.FirstParameter(), c.LastParameter()
+    if c.GetType() == GeomAbs_Line:
+        ps = [c.Value(t0), c.Value(t1)]
+    else:
+        disc = GCPnts_QuasiUniformDeflection(c, 0.01)
+        if disc.IsDone() and disc.NbPoints() >= 2:
+            ps = [disc.Value(i) for i in range(1, disc.NbPoints() + 1)]
+        else:
+            ps = [c.Value(t0 + (t1 - t0) * i / 32) for i in range(33)]
+    out = []
+    for p in ps:
+        q = np.array([p.X(), p.Y(), p.Z()])
+        out.append((float(q @ x), float(q @ y)))
+    return out
+
+
+def _chain(segs: list[list[tuple[float, float]]]) -> list[tuple[float, float]]:
+    if not segs:
+        return []
+    segs = [list(s) for s in segs]
+    path = segs.pop(0)
+    while segs:
+        end = path[-1]
+        best, bi, rev = None, -1, False
+        for i, s in enumerate(segs):
+            for r, p in ((False, s[0]), (True, s[-1])):
+                d = math.hypot(p[0] - end[0], p[1] - end[1])
+                if best is None or d < best:
+                    best, bi, rev = d, i, r
+        s = segs.pop(bi)
+        path += list(reversed(s))[1:] if rev else s[1:]
+    return path
+
+
+def hatch_lines(loops: list[list[tuple[float, float]]], pitch: float, angle_deg: float = 45.0
+                ) -> list[tuple[float, float, float, float]]:
+    """45-degree hatch segments filling the loops (even-odd), in the loops' coordinates."""
+    a = math.radians(angle_deg)
+    d = (math.cos(a), math.sin(a))
+    nrm = (-d[1], d[0])
+    pts = [p for lp in loops for p in lp]
+    if not pts:
+        return []
+    ts = [p[0] * nrm[0] + p[1] * nrm[1] for p in pts]
+    out = []
+    k0 = math.floor(min(ts) / pitch) + 1
+    k1 = math.ceil(max(ts) / pitch)
+    for k in range(k0, k1):
+        c = k * pitch
+        xs = []
+        for lp in loops:
+            for (x1, y1), (x2, y2) in zip(lp, lp[1:] + lp[:1]):
+                t1 = x1 * nrm[0] + y1 * nrm[1] - c
+                t2 = x2 * nrm[0] + y2 * nrm[1] - c
+                if (t1 > 0) == (t2 > 0) or t1 == t2:
+                    continue
+                u = t1 / (t1 - t2)
+                px, py = x1 + u * (x2 - x1), y1 + u * (y2 - y1)
+                xs.append(px * d[0] + py * d[1])
+        xs.sort()
+        for s0, s1 in zip(xs[0::2], xs[1::2]):
+            out.append((c * nrm[0] + s0 * d[0], c * nrm[1] + s0 * d[1],
+                        c * nrm[0] + s1 * d[0], c * nrm[1] + s1 * d[1]))
+    return out
+
+
+def plan_section(shape, geo, views: dict, orient, names: list[str]):
+    """Which view becomes SECTION A-A and where the cutting plane lies.
+    Returns (view name, depth, cutting-plane view name) or None.
+
+    Turned or bored parts are cut through the main axis when they have internal
+    features (a bore, a keyed bore, a face groove). Prismatic parts are cut through
+    their largest bore lying across the front view, when nothing is drilled or milled
+    along the front view direction (the cut would remove it)."""
+    from mfgr.model import FeatureKind as K
+
+    from .annotate import HOLE_KINDS, _vec
+
+    if "front" not in names or "front" not in views:
+        return None
+    v = views["front"]
+    z = np.asarray(v.zdir, dtype=float)
+    A = np.asarray(orient.A, dtype=float)
+
+    def vec(a):
+        return None if a is None else _vec(a)
+
+    def par(a, b):
+        return a is not None and abs(abs(float(a @ b) / (np.linalg.norm(a) or 1.0)) - 1.0) < 1e-3
+
+    def perp(a, b):
+        return a is not None and abs(float(a @ b) / (np.linalg.norm(a) or 1.0)) < 1e-3
+
+    fs = geo.features
+    if orient.family == "rotational":
+        internal = [f for f in fs if (f.kind in HOLE_KINDS and par(vec(f.axis), A)) or
+                    (f.kind == K.slot and (f.params.get("groove") or f.params.get("internal")))]
+        if not internal:
+            return None
+        # a keyseat facing the viewer would be cut away
+        if any(f.kind == K.slot and f.params.get("keyway") and not f.params.get("internal")
+               and par(vec(f.axis), z) for f in fs):
+            return None
+        if any(f.kind in HOLE_KINDS and par(vec(f.axis), z) for f in fs):
+            return None
+        bb = exact_bbox(shape)
+        if bb is None:
+            return None
+        c = np.array([(bb[0] + bb[3]) / 2, (bb[1] + bb[4]) / 2, (bb[2] + bb[5]) / 2])
+        on_axis = [f for f in internal if f.kind in HOLE_KINDS and f.location is not None]
+        depth = float(vec(on_axis[0].location) @ z) if on_axis else float(c @ z)
+        return "front", depth, ("right" if "right" in names else "top")
+    if orient.family != "prismatic":
+        return None
+    if any((f.kind in HOLE_KINDS or f.kind in (K.pocket, K.slot)) and par(vec(f.axis), z) for f in fs):
+        return None
+    bores = [f for f in fs if f.kind in HOLE_KINDS and perp(vec(f.axis), z) and f.location is not None
+             and (f.params.get("diameter") or 0) >= 8.0]
+    if not bores:
+        return None
+    big = max(bores, key=lambda f: f.params.get("diameter") or 0)
+    depth = float(vec(big.location) @ z)
+    return "front", depth, ("top" if "top" in names else "right")
+
+
+def apply_section(shape, views: dict, orient, plan) -> bool:
+    """Replaces the planned view's lines with the section (same frame). Records the
+    cutting plane on the other view as `views[cut].cut_plane`."""
+    name, depth, cut = plan
+    v = views[name]
+    sec = section_view(shape, name, orient.A, orient.V, depth, v)
+    if sec is None or not sec.hatch:
+        return False
+    v.visible, v.hidden, v.hatch, v.section = sec.visible, [], sec.hatch, "A"
+    v.lines_v = sec.lines_v + [ln for ln in v.lines_v if ln not in sec.lines_v]
+    w = views[cut]
+    p0 = np.asarray(v.zdir, dtype=float) * depth
+    look = -np.asarray(v.zdir, dtype=float)
+    w.cut_plane = (w.project(p0), w.project_dir(look), "A")
+    return True

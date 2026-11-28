@@ -20,7 +20,7 @@ import numpy as np
 from mfgr.model import Feature, FeatureKind, PartGeometry
 
 from .fmt import num, tol_suffix, value_text
-from .views import View, find_circle
+from .views import View, ViewCircle, find_circle
 
 DIA = "Ø"
 CBORE = "⌴"
@@ -185,6 +185,25 @@ def choose_orientation(geo: PartGeometry) -> Orientation:
         cross += [principal([f.axis.x, f.axis.y, f.axis.z]) for f in feats
                   if f.axis is not None and f.kind in HOLE_KINDS_ALL]
         cross = [k for k in cross if k != ax]
+        # a bored part is drawn with a full section through the axis (drawing.section):
+        # then the radial holes and the bore keyway stand vertical, so the cut shows them
+        internal = [f for f in feats if f.axis is not None and (
+            (f.kind in HOLE_KINDS_ALL and principal([f.axis.x, f.axis.y, f.axis.z]) == ax) or
+            (f.kind == FeatureKind.slot and (f.params.get("groove") or f.params.get("internal"))))]
+        ext_key = any(f.kind == FeatureKind.slot and f.params.get("keyway") and not f.params.get("internal")
+                      for f in feats)
+        radial = [f for f in feats if f.axis is not None and f.location is not None and (
+            (f.kind == FeatureKind.slot and f.params.get("keyway") and f.params.get("internal")) or
+            f.kind in HOLE_KINDS_ALL) and principal([f.axis.x, f.axis.y, f.axis.z]) != ax]
+        if internal and not ext_key and radial:
+            f0 = radial[0]
+            v = principal([f0.axis.x, f0.axis.y, f0.axis.z])
+            c = np.array(geo.bbox.center) if hasattr(geo.bbox, "center") else (
+                np.array([geo.bbox.min.x + geo.bbox.max.x, geo.bbox.min.y + geo.bbox.max.y,
+                          geo.bbox.min.z + geo.bbox.max.z]) / 2)
+            loc = np.array([f0.location.x, f0.location.y, f0.location.z])
+            sgn = -1.0 if float((loc - c) @ AXES[v]) < -1e-6 else 1.0
+            return Orientation(AXES[ax], sgn * np.asarray(AXES[v], dtype=float), "rotational")
         if cross:
             v = [i for i in others if i != cross[0]][0]
         return Orientation(AXES[ax], AXES[v], "rotational")
@@ -382,13 +401,21 @@ class Builder:
         steps = {x for x, top in verts if top >= r_near(x) - edge_max - 0.5}
         turned_feats = [x for x in self.geo.features if x.kind == FeatureKind.turned_diameter]
         self.centerlines.append(("front", (b[0], ya), (b[2], ya)))
-        done_r: set[float] = set()
+        done_r: set = set()
+        fv = self.views["front"]
         for r, x0, x1 in sorted(sections, key=lambda s: s[0]):
-            if r in done_r:
-                continue
-            done_r.add(r)
             d = 2 * r
             fids = tuple(x.id for x in turned_feats if abs((P(x.params, "diameter", "dia") or -1.0) - d) < 0.01)
+            # two sections of one size that are different features (a journal and a
+            # thread) are dimensioned apart: each has its own tolerance
+            here = tuple(x.id for x in turned_feats if x.id in fids and x.location is not None
+                         and x0 - 0.5 <= fv.project(_vec(x.location))[0] <= x1 + 0.5)
+            if here and len(here) < len(fids):
+                fids = here
+            key = (r, fids)
+            if key in done_r or (r in {k[0] for k in done_r} and not here):
+                continue
+            done_r.add(key)
             left_ok = all(s[0] <= r + 1e-6 for s in sections if s[2] <= x0 + 1e-6)
             right_ok = all(s[0] <= r + 1e-6 for s in sections if s[1] >= x1 - 1e-6)
             val = Val(round(d, 4), feature_ids=fids, prefix=DIA, generic=(r == max(s[0] for s in sections)))
@@ -477,6 +504,14 @@ class Builder:
             if ft.location is None:
                 self.reasons.append(f"{ft.id} ({ft.kind.value}): no location; not dimensioned")
                 continue
+            if self.o.family == "rotational" and v.name not in ("front", "right"):
+                # a turned part has no top view: a bore keyway reads in the end view, a
+                # radial hole in the (sectioned) front view
+                if ft.kind == FeatureKind.slot and P(ft.params, "internal"):
+                    v = self.views["right"]
+                elif ft.kind in HOLE_KINDS:
+                    self._radial_hole(ft)
+                    continue
             by_view.setdefault(v.name, []).append(ft)
         for vname, fs in by_view.items():
             self._holes_in_view(self.views[vname], fs)
@@ -514,6 +549,9 @@ class Builder:
             first += [f" {DEPTH}", Val(depth, feature_ids=fid)]
         lines.append(first)
         tap = P(p, "tap_drill_for_M")
+        dep = P(p, "depth", "length")
+        if tap and dep and d and dep > 4.0 * d:
+            tap = None  # a long bore of that size is a bore, not a tap drill
         if tap:
             lines.append([f"(TAP DRILL FOR M{num(tap)})"])
         if ft.kind == FeatureKind.counterbore:
@@ -569,6 +607,9 @@ class Builder:
                     if c is None:
                         # thread holes may be modelled at the tap drill size: accept any circle centred here
                         c = next((k for k in view.circles if math.hypot(k.cx - cx, k.cy - cy) < 0.05 and k.r <= r + 0.05), None)
+                    if c is None and P(ft.params, "keyed"):
+                        # a keyed bore is an arc broken by its keyway, not a full circle
+                        c = ViewCircle(cx, cy, r, True)
                     if c is None:
                         self.reasons.append(f"{ft.id}: hole {DIA}{num(d)} not found in the {view.name} view geometry")
                     elif not c.visible:
@@ -674,6 +715,26 @@ class Builder:
         if P(p, "full_radius"):
             return None
         return None
+
+    def _radial_hole(self, ft: Feature) -> None:
+        """A hole across the turning axis, seen side-on in the front view: a callout to
+        its entry and its axial position from the end the plan measures from."""
+        f = self.views["front"]
+        loc = _vec(ft.location)
+        px, py = f.project(loc)
+        b = f.bbox
+        lines = self._hole_lines(ft, 1)
+        self.add(Ann(self.nid("L"), "callout", "front", lines, target=(px, py), target_r=0.0, edge_snap=False))
+        self._side_centerline(ft)
+        A = np.asarray(self.o.A, dtype=float)
+        i = int(np.argmax(np.abs(A)))
+        lo = (self.geo.bbox.min.x, self.geo.bbox.min.y, self.geo.bbox.min.z)[i]
+        dist = round(float(loc[i]) - lo, 4)
+        x_from = b[0] if A[i] > 0 else b[2]
+        side = "top" if py > (b[1] + b[3]) / 2 else "bottom"
+        y_edge = b[3] if side == "top" else b[1]
+        self.add(Ann(self.nid("D"), "linear", "front", [[Val(dist, feature_ids=(ft.id,))]], orient="h", side=side,
+                     p1=(x_from, y_edge), p2=(px, py), rank=1))
 
     def _side_centerline(self, ft: Feature) -> None:
         ax = _vec(ft.axis)
@@ -802,8 +863,20 @@ def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
     for c in chars:
         unit = c.unit
 
+        dl = c.description.lower()
+
         def ok(v: Val) -> bool:
-            return v.unit == unit and abs(v.nominal - c.nominal) <= 0.005
+            if v.unit != unit or abs(v.nominal - c.nominal) > 0.005:
+                return False
+            if not c.feature_id:
+                # a width is not a radius, a height is not a diameter
+                if (v.prefix.startswith("R") or v.kind == "edge") and not any(
+                        w in dl for w in ("radius", "chamfer", "fillet", "edge")):
+                    return False
+                if v.prefix == DIA and not any(w in dl for w in ("dia", "bore", "pcd", "circle", "journal",
+                                                                 "spigot", "thread")):
+                    return False
+            return True
 
         hit = None
         if c.feature_id:

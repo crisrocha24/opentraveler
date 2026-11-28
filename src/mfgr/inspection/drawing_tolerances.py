@@ -69,6 +69,17 @@ def _axis_pos(geo: PartGeometry, fid: str | None) -> float | None:
     return (f.location.x, f.location.y, f.location.z)[i]
 
 
+POS_WORDS = re.compile(r"\b(thread|front|rear|first|second|left|right|upper|lower|top|bottom|back)\b")
+
+
+def _kind_of(c: Characteristic) -> str:
+    """The description without its feature id ("hole dia", "turned dia")."""
+    d = c.description
+    if c.feature_id and d.startswith(c.feature_id):
+        d = d[len(c.feature_id):]
+    return d.strip().lower()
+
+
 def _pick(entry: dict, cands: list[Characteristic], geo: PartGeometry) -> Characteristic | None:
     if not cands:
         return None
@@ -115,6 +126,16 @@ def apply(chars: list[Characteristic], entries: list[dict], geo: PartGeometry, q
                 d = c.description.lower()
                 if any(w in d for w in want) and "position" not in d:
                     cands.append(c)
+        if not cands and want is not None and nominal > 0:
+            # "wall height" is the overall height of a box; "pin bore height above
+            # base" is the bore's position from the base datum
+            nl = name.lower()
+            for c in out:
+                if c.id in taken or abs(c.nominal - nominal) > NOM_TOL:
+                    continue
+                d = c.description.lower()
+                if "overall" in d or ("position" in d and re.search(r"\b(above|from|below|height)\b", nl)):
+                    cands.append(c)
         c = _pick(e, cands, geo)
         if c is not None:
             taken.add(c.id)
@@ -125,6 +146,16 @@ def apply(chars: list[Characteristic], entries: list[dict], geo: PartGeometry, q
                 desc = f"{c.feature_id} thread {m.group(1)}"
             out[out.index(c)] = _confirm(c, desc, plus, minus, bool(e.get("critical")), note, quantity,
                                          critical_half_band)
+            # the same size on identical features (4 PEM holes, two journals named
+            # once) takes the same limits: one dimension on the sheet, one tolerance
+            if not POS_WORDS.search(name.lower()) and "thread" not in name.lower():
+                kind = _kind_of(c)
+                for o in cands:
+                    if o.id not in taken and _kind_of(o) == kind:
+                        taken.add(o.id)
+                        odesc = o.description + (f" {fit}" if fit else "")
+                        out[out.index(o)] = _confirm(o, odesc, plus, minus, bool(e.get("critical")), note,
+                                                     quantity, critical_half_band)
             continue
         # no drafted characteristic: the engineer's dimension gets its own
         desc = name + (f" {fit}" if fit else "") + (f" ({note})" if note and not fit else "")

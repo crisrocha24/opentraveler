@@ -43,6 +43,10 @@ class View:
     scale: float = 1.0
     ox: float = 0.0
     oy: float = 0.0
+    # section views: cut faces as lists of closed loops (view coords) and the label letter
+    hatch: list = field(default_factory=list)
+    section: str | None = None
+    cut_plane: tuple | None = None  # ((x, y) on the plane, look direction (dx, dy), letter)
 
     def project(self, p) -> tuple[float, float]:
         a = np.asarray(p, dtype=float)
