@@ -64,13 +64,31 @@ export function App() {
   return (
     <div className="app">
       <div className="appbar">
-        <a href="#/" className="brand">Release review</a>
-        {draftId && <span className="crumb">/ {draftId}</span>}
+        <a href="#/" className="brand" title="Parts">
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="15" height="15" rx="3.5" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.5" />
+            <path d="M4.5 12.5h3l3-7h3" fill="none" stroke="var(--brand-accent)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="4.5" cy="12.5" r="1.4" fill="var(--brand-accent)" /><circle cx="13.5" cy="5.5" r="1.4" fill="var(--brand-accent)" />
+          </svg>
+          OpenTraveler
+        </a>
+        <nav className="crumbs">
+          <a href="#/" className={draftId ? "" : "cur"}>Parts</a>
+          {draftId && <><span className="sep">/</span><span className="cur num">{draftId}</span></>}
+        </nav>
         <div className="spacer" />
         {MOCK && <span className="mode" title="Sample data, no backend">Sample data</span>}
-        <button className="theme-toggle" title="Theme: system, light or dark"
+        <button className="theme-toggle" title={`Theme: ${theme} (click for ${theme === "system" ? "light" : theme === "light" ? "dark" : "system"})`}
+          aria-label={`Theme: ${theme}`}
           onClick={() => setTheme((t) => (t === "system" ? "light" : t === "light" ? "dark" : "system"))}>
-          {theme === "system" ? "Theme: system" : theme === "light" ? "Theme: light" : "Theme: dark"}
+          {theme === "light" ? (
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="2.8" fill="currentColor" /><path d="M7 .8v1.6M7 11.6v1.6M.8 7h1.6M11.6 7h1.6M2.6 2.6l1.1 1.1M10.3 10.3l1.1 1.1M2.6 11.4l1.1-1.1M10.3 3.7l1.1-1.1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" /></svg>
+          ) : theme === "dark" ? (
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M11.8 8.6A5.2 5.2 0 0 1 5.4 2.2a5.2 5.2 0 1 0 6.4 6.4z" fill="currentColor" /></svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M7 1.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" /></svg>
+          )}
+          <span>{theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark"}</span>
         </button>
         <label className="who">
           Reviewer

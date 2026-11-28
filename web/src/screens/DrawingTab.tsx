@@ -3,6 +3,7 @@ import { MOCK, api, fileName } from "../api";
 import type { Draft } from "../types";
 import { ConfidenceChip } from "../components/Chips";
 import { fmtTol } from "../format";
+import { reducedMotion } from "../components/theme";
 
 /** Parse the drawing SVG, strip anything executable, and tag balloons. */
 function prepareSvg(text: string): { svg: SVGSVGElement; aspect: number } | null {
@@ -34,6 +35,85 @@ function prepareSvg(text: string): { svg: SVGSVGElement; aspect: number } | null
 }
 
 const SHEET_W = 1200; // css px at zoom 1
+
+/** The plan rows next to the sheet: hover links to the balloon, click selects. */
+function BalloonList(props: {
+  draft: Draft;
+  charToBalloon: Map<string, string>;
+  selectedCharId: string | null;
+  hoverCharIds: string[];
+  onHoverChar?: (id: string | null) => void;
+  onSelectChar: (id: string) => void;
+}) {
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const chars = props.draft.inspection.characteristics;
+  const flagged = chars.filter((c) => !c.confidence.ready).length;
+  const rows = (onlyFlagged ? chars.filter((c) => !c.confidence.ready) : chars)
+    .map((c) => ({ c, n: Number(props.charToBalloon.get(c.id) ?? 9999) }))
+    .sort((a, b) => a.n - b.n);
+  const hov = new Set(props.hoverCharIds);
+  const focus = props.selectedCharId ?? props.hoverCharIds[0] ?? null;
+  useEffect(() => {
+    if (!focus) return;
+    list.current?.querySelector<HTMLElement>(`[data-cid="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [focus]);
+  return (
+    <aside className="balloon-list">
+      <div className="bl-head">
+        <span><b className="num">{chars.length}</b> balloons</span>
+        <span className="spacer" />
+        <button className={`btn small${onlyFlagged ? " on" : ""}`} onClick={() => setOnlyFlagged((v) => !v)} disabled={!flagged}>
+          Flagged <span className="num">{flagged}</span>
+        </button>
+      </div>
+      <div className="bl-rows" ref={list} onMouseLeave={() => props.onHoverChar?.(null)}>
+        {rows.map(({ c, n }) => (
+          <button key={c.id} data-cid={c.id}
+            className={["bl-row", c.id === props.selectedCharId && "sel", hov.has(c.id) && "hov", !c.confidence.ready && "flag"].filter(Boolean).join(" ")}
+            onMouseEnter={() => props.onHoverChar?.(c.id)} onClick={() => props.onSelectChar(c.id)}>
+            <span className={`balloon-badge${c.critical ? " cc" : ""}`}>{n === 9999 ? "—" : n}</span>
+            <span className="bl-d">{c.description}</span>
+            <span className="bl-t num">{fmtTol(c.plus, c.minus)}</span>
+            <span className={`bl-s ${c.confidence.ready ? "ok" : "warn"}`} title={c.confidence.ready ? "Ready" : "Flagged"} />
+          </button>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
+/** Sheets already drawn in this tab; the draw-in plays once per draft. */
+const drawn = new Set<string>();
+
+/** Blueprint draw-in: view outlines trace in, hidden lines and balloons follow. */
+function drawIn(svg: SVGSVGElement) {
+  const views = [...svg.querySelectorAll<SVGGElement>("g.view")];
+  const styled: (SVGElement)[] = [];
+  views.forEach((g, vi) => {
+    const lines = [...g.querySelectorAll<SVGPolylineElement>("polyline.vis, path.vis, line.vis")];
+    lines.forEach((pl, i) => {
+      pl.setAttribute("pathLength", "1");
+      pl.style.strokeDasharray = "1";
+      pl.style.strokeDashoffset = "1";
+      pl.style.animation = `draw 760ms cubic-bezier(.4,.1,.2,1) ${vi * 160 + Math.min(i, 120) * 4}ms forwards`;
+      styled.push(pl);
+    });
+    g.querySelectorAll<SVGElement>(".hid, text").forEach((el) => {
+      el.style.animation = `fadein 500ms ease ${vi * 160 + 600}ms both`;
+      styled.push(el);
+    });
+  });
+  svg.querySelectorAll<SVGElement>(".dim").forEach((el) => { el.style.animation = "fadein 500ms ease 1100ms both"; styled.push(el); });
+  [...svg.querySelectorAll<SVGGElement>("[data-balloon]")].forEach((b, i) => {
+    b.style.animation = `fadein 260ms ease ${1200 + Math.min(i, 160) * 6}ms both`;
+    styled.push(b);
+  });
+  // drop the animation styles once played, so pathLength never affects dashes
+  window.setTimeout(() => {
+    for (const el of styled) { el.style.animation = ""; el.style.strokeDasharray = ""; el.style.strokeDashoffset = ""; el.removeAttribute("pathLength"); }
+  }, 3400);
+}
 
 export function DrawingTab(props: {
   draft: Draft;
@@ -72,7 +152,10 @@ export function DrawingTab(props: {
         const p = prepareSvg(text);
         if (cancelled) return;
         if (!p) throw new Error("not an SVG");
-        sheet.current!.replaceChildren(document.importNode(p.svg, true));
+        const node = document.importNode(p.svg, true);
+        sheet.current!.replaceChildren(node);
+        if (!drawn.has(draft.id) && !reducedMotion()) drawIn(node);
+        drawn.add(draft.id);
         setAspect(p.aspect);
         setState("ready");
       } catch (e) {
@@ -162,7 +245,7 @@ export function DrawingTab(props: {
 
   return (
     <>
-      <div className="tabbody" style={{ overflow: "hidden" }}>
+      <div className="tabbody drawing-split">
         <div
           ref={wrap}
           className={`drawing${dragging ? " dragging" : ""}`}
@@ -182,7 +265,7 @@ export function DrawingTab(props: {
               visibility: state === "ready" ? "visible" : "hidden",
             }}
           />
-          {state === "loading" && <div className="viewer-msg">Loading drawing…</div>}
+          {state === "loading" && <div className="sheet-skeleton" aria-label="Loading drawing"><div /></div>}
           {state === "error" && <div className="viewer-msg">Drawing failed to load: {err}</div>}
           <div className="drawing-tools">
             <button className="btn small icon" title="Zoom in" onClick={() => zoom(1.25)}>+</button>
@@ -192,12 +275,15 @@ export function DrawingTab(props: {
           </div>
           {sel && (
             <div className="drawing-sel">
-              <span className="num" style={{ marginRight: 8 }}>#{charToBalloon.get(sel.id) ?? "—"} {sel.id}</span>
+              <span className="balloon-badge sel">{charToBalloon.get(sel.id) ?? "—"}</span>
+              <span className="num faint">{sel.id}</span>
               {sel.description} <span className="num">{fmtTol(sel.plus, sel.minus)}</span> · {sel.gauge}
-              <span style={{ marginLeft: 8 }}><ConfidenceChip c={sel.confidence} /></span>
+              <ConfidenceChip c={sel.confidence} />
             </div>
           )}
         </div>
+        <BalloonList draft={draft} charToBalloon={charToBalloon} selectedCharId={props.selectedCharId}
+          hoverCharIds={props.hoverCharIds ?? []} onHoverChar={props.onHoverChar} onSelectChar={props.onSelectChar} />
       </div>
       <div className="tabfoot">
         <span>Sheet {d.sheet}</span>

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DraftPending, api, fileName } from "../api";
 import type { CharacteristicPatch, Draft, OperationPatch, Vec3 } from "../types";
 import { countFlags, facesFor, flaggedLines, lineKey, type LineRef } from "../flags";
-import { Viewer } from "../components/Viewer";
+import { Viewer, type ColorGroup, type ColorMode } from "../components/Viewer";
+import { KIND_LABEL, kindColor, machiningSetups, setupColor } from "../setups";
 import { StatusChip } from "../components/Chips";
 import { dialogOpen } from "../components/Dialog";
 import { RoutingTab } from "./RoutingTab";
@@ -22,11 +23,12 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "history", label: "History" },
 ];
 
-function axisName(a: Vec3): string {
-  const comps: [string, number][] = [["X", a.x], ["Y", a.y], ["Z", a.z]];
-  const [n, v] = comps.reduce((best, c) => (Math.abs(c[1]) > Math.abs(best[1]) ? c : best));
-  return `${v < 0 ? "−" : "+"}${n}`;
+const COLOR_KEY = "mfgr.colorMode";
+function loadColorMode(): ColorMode {
+  try { const v = localStorage.getItem(COLOR_KEY); return v === "setups" || v === "features" ? v : "plain"; } catch { return "plain"; }
 }
+/** Drafts whose feature replay already ran in this tab. */
+const revealed = new Set<string>();
 
 /** Flag count that counts down (or up) to its new value and pulses on change. */
 function FlagCounter(props: { n: number; accepted?: boolean }) {
@@ -56,6 +58,35 @@ function FlagCounter(props: { n: number; accepted?: boolean }) {
       onAnimationEnd={() => setPulse(false)}>
       {props.n || shown ? <><span className="n">{shown}</span> flagged</> : "No flags"}
     </span>
+  );
+}
+
+/** Ready lines out of all review lines (operations, characteristics, drawing). */
+function ReviewProgress(props: { draft: Draft }) {
+  const d = props.draft;
+  const lines = [...d.routing.operations.map((o) => o.confidence), ...d.inspection.characteristics.map((c) => c.confidence), d.drawing.confidence];
+  const ready = lines.filter((c) => c.ready).length;
+  const pct = (ready / lines.length) * 100;
+  return (
+    <span className="progress" title={`${ready} of ${lines.length} lines ready or confirmed`}>
+      <span className="pg-bar"><span style={{ width: `${pct}%` }} /></span>
+      <span className="pg-t"><b className="num">{ready}</b><span className="faint">/{lines.length}</span> lines ready</span>
+    </span>
+  );
+}
+
+function ReviewSkeleton() {
+  return (
+    <div className="review" aria-label="Loading draft">
+      <div className="topbar"><div className="sk-line" style={{ width: 220, height: 16 }} /><div className="spacer" /><div className="sk-line" style={{ width: 160, height: 24 }} /></div>
+      <div className="split">
+        <div className="left"><div className="viewer-skeleton"><div className="sk-cube"><i /><i /><i /></div></div></div>
+        <div className="right">
+          <div className="tabs">{[70, 80, 64, 76, 60].map((w, i) => <div key={i} className="sk-line" style={{ width: w, margin: "12px 8px" }} />)}</div>
+          <div style={{ padding: 14 }}>{Array.from({ length: 9 }, (_, i) => <div key={i} className="sk-row"><i /><i /><i /><i /></div>)}</div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -103,23 +134,21 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const faces = useMemo(() => (draft ? facesFor(draft, sel) : []), [draft, selected]); // eslint-disable-line react-hooks/exhaustive-deps
   const [hovered, setHovered] = useState<string | null>(null);
   const hoverFaces = useMemo(() => (draft ? facesFor(draft, parseKey(hovered)) : []), [draft, hovered]);
+  const [hoverFeature, setHoverFeature] = useState<string | null>(null);
   const [setupMode, setSetupMode] = useState(false);
   const [setupIdx, setSetupIdx] = useState(0);
-  /** Machining setups: operations whose features carry an approach axis. */
-  const setups = useMemo(() => {
-    if (!draft) return [];
-    const byId = new Map(draft.geometry.features.map((f) => [f.id, f]));
-    return draft.routing.operations.flatMap((op) => {
-      const axis = op.feature_ids.map((f) => byId.get(f)?.axis).find((a) => a);
-      return axis ? [{ op, axis }] : [];
-    });
-  }, [draft]);
+  const [colorMode, setColorModeState] = useState<ColorMode>(loadColorMode);
+  const setColorMode = useCallback((m: ColorMode) => {
+    setColorModeState(m);
+    try { localStorage.setItem(COLOR_KEY, m); } catch { /* storage unavailable */ }
+  }, []);
+  /** Machining setups: ops grouped by the direction their features are reached from. */
+  const setups = useMemo(() => (draft ? machiningSetups(draft) : []), [draft]);
   const stepSetup = useCallback((d: -1 | 0 | 1) => {
     if (!setups.length) return;
     setSetupIdx((i) => {
       const n = d === 0 ? Math.min(i, setups.length - 1) : (i + d + setups.length) % setups.length;
-      const key = `op:${setups[n].op.seq}`;
-      setSelected(key);
+      setSelected(`op:${setups[n].ops[0].seq}`);
       setTab("routing");
       return n;
     });
@@ -206,6 +235,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           break;
         case "a": if (selected) void accept(selected); else return; break;
         case "s": if (setups.length) { setSetupMode((m) => !m); stepSetup(0); } else return; break;
+        case "c": setColorMode(colorMode === "plain" ? "setups" : colorMode === "setups" ? "features" : "plain"); break;
         case "ArrowLeft": if (setupMode) stepSetup(-1); else return; break;
         case "ArrowRight": if (setupMode) stepSetup(1); else return; break;
         case "Escape": if (setupMode) setSetupMode(false); else if (selected) setSelected(null); else return; break;
@@ -217,7 +247,35 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [draft, flagged, selected, tab, locked, goto, accept, setups, setupMode, stepSetup]);
+  }, [draft, flagged, selected, tab, locked, goto, accept, setups, setupMode, stepSetup, colorMode, setColorMode]);
+
+  // viewer colour groups for the chosen mode, and the one-off feature replay
+  const groups = useMemo<ColorGroup[]>(() => {
+    if (!draft) return [];
+    if (colorMode === "setups") {
+      return setups.map((g) => ({
+        key: `setup:${g.idx}`, label: `Setup ${g.idx + 1}`, color: setupColor(g.idx), faces: g.faces,
+        detail: `${g.axisLabel} · op ${g.ops.map((o) => o.seq).join(", ")}`,
+      }));
+    }
+    if (colorMode === "features") {
+      const byKind = new Map<string, ColorGroup>();
+      for (const f of draft.geometry.features) {
+        const g = byKind.get(f.kind) ?? { key: `kind:${f.kind}`, label: KIND_LABEL[f.kind], color: kindColor(f.kind), faces: [], detail: "" };
+        g.faces.push(...f.face_ids);
+        g.detail = String(Number(g.detail || 0) + 1);
+        byKind.set(f.kind, g);
+      }
+      return [...byKind.values()].sort((a, b) => Number(b.detail) - Number(a.detail)).map((g) => ({ ...g, detail: `×${g.detail}` }));
+    }
+    return [];
+  }, [draft, colorMode, setups]);
+  const reveal = useMemo<ColorGroup[] | null>(() => {
+    if (!draft || revealed.has(draft.id)) return null;
+    return draft.geometry.features.filter((f) => f.face_ids.length && f.kind !== "planar_face" && f.kind !== "outer_profile")
+      .map((f) => ({ key: f.id, label: `${f.id} ${KIND_LABEL[f.kind]}`, color: kindColor(f.kind), faces: f.face_ids }));
+  }, [draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (draft) revealed.add(draft.id); }, [draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loadErr) return <div className="page"><div className="err-box">Could not load draft {id}: {loadErr}</div><a href="#/">Back to parts</a></div>;
   if (pending) {
@@ -230,7 +288,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
       </div>
     );
   }
-  if (!draft || !flags) return <div className="page muted">Loading draft…</div>;
+  if (!draft || !flags) return <ReviewSkeleton />;
 
   const p = draft.part;
   const blockers = flags.total + flags.questions;
@@ -272,8 +330,29 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const setup = setupMode && setups[setupIdx] ? setups[setupIdx] : null;
   const setupView = setup ? {
     axis: setup.axis,
-    label: `Op ${setup.op.seq} · ${setup.op.work_center_id} · setup ${setupIdx + 1} of ${setups.length} · tool along ${axisName(setup.axis)}`,
+    color: setupColor(setup.idx),
+    label: `Setup ${setupIdx + 1} of ${setups.length} · features reached from ${setup.axisLabel} · op ${setup.ops.map((o) => `${o.seq} ${o.work_center_id}`).join(", ")}`,
   } : null;
+
+  // access direction of the selected line's first feature, for the camera
+  const frameAxis: Vec3 | null = (() => {
+    if (!sel) return null;
+    const fmap = new Map(draft.geometry.features.map((f) => [f.id, f]));
+    const fids = sel.kind === "op"
+      ? draft.routing.operations.find((o) => o.seq === sel.seq)?.feature_ids ?? []
+      : [draft.inspection.characteristics.find((c) => c.id === sel.id)?.feature_id ?? ""];
+    return fids.map((f) => fmap.get(f)?.axis).find((a) => a) ?? null;
+  })();
+  const featureFaces = hoverFeature ? draft.geometry.features.find((f) => f.id === hoverFeature)?.face_ids ?? [] : [];
+
+  const g = draft.geometry;
+  const facts = [
+    { v: String(g.face_count), l: "faces" },
+    { v: String(g.features.length), l: "features" },
+    { v: String(setups.length), l: setups.length === 1 ? "setup" : "setups" },
+    { v: g.stock_size_mm.map((n) => n.toFixed(0)).join("×"), l: `${g.stock.replace("_", " ")} stock` },
+    { v: `${Math.round((g.removed_volume_mm3 / (g.removed_volume_mm3 + g.volume_mm3)) * 100)}%`, l: "removed" },
+  ];
 
   const tabCount = (t: Tab): { n: number; warn: boolean } | null => {
     if (t === "routing") return { n: flags.ops || draft.routing.operations.length, warn: flags.ops > 0 };
@@ -302,12 +381,12 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M9 2L4 7l5 5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" /></svg>
         </a>
         <div className="title">
-          <span className="pn">{p.part_number} <span className="muted" style={{ fontWeight: 400 }}>rev {p.revision}</span></span>
-          <span className="sub">{p.description}{p.material ? ` · ${p.material}` : ""}{p.quantity ? ` · lot ${p.quantity}` : ""}</span>
+          <span className="pn"><span className="num">{p.part_number}</span><span className="rev-chip">rev {p.revision}</span><StatusChip s={draft.status} /></span>
+          <span className="sub" title={p.description}>{p.description}{p.material ? ` · ${p.material}` : ""}{p.quantity ? ` · lot ${p.quantity}` : ""}</span>
         </div>
-        <StatusChip s={draft.status} />
-        {draft.approved_by && <span className="muted" style={{ fontSize: 12 }}>by {draft.approved_by} {fmtTime(draft.approved_at)}</span>}
+        {draft.approved_by && <span className="muted approved-by">Approved by {draft.approved_by} · {fmtTime(draft.approved_at)}</span>}
         <div className="spacer" />
+        <ReviewProgress draft={draft} />
         <FlagCounter n={flags.total} accepted={!!draft.approved_by} />
         {flags.questions > 0 && <span className="flagcount has" title="Open questions">{flags.questions} question{flags.questions > 1 ? "s" : ""}</span>}
         <button className="btn ghost" title="Keyboard shortcuts (?)" onClick={() => setDialog("keys")}><kbd>?</kbd></button>
@@ -331,25 +410,43 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           <Viewer
             draftId={draft.id}
             glbName={draft.geometry.glb_path ? fileName(draft.geometry.glb_path) : null}
-            highlight={hovered ? hoverFaces : faces}
+            highlight={featureFaces.length ? featureFaces : hovered ? hoverFaces : faces}
             frame={faces}
+            frameAxis={frameAxis}
             label={selLabel}
             setup={setupView}
+            colorMode={colorMode}
+            onColorMode={setColorMode}
+            groups={groups}
+            reveal={reveal}
+            facts={facts}
             onPickFace={onPickFace}
             onHoverFace={onHoverFace}
           />
           {setups.length > 0 && (
-            <div className="setup-bar">
+            <div className={`setup-bar${setupMode ? " on" : ""}`}>
               {setupMode ? (
                 <>
-                  <button className="btn small icon" title="Previous setup (←)" onClick={() => stepSetup(-1)}>‹</button>
-                  <span className="num">Setup {setupIdx + 1}/{setups.length}</span>
-                  <button className="btn small icon" title="Next setup (→)" onClick={() => stepSetup(1)}>›</button>
+                  <button className="btn small icon ghost" title="Previous setup (←)" onClick={() => stepSetup(-1)}>
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M6.5 1.5L3 5l3.5 3.5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" /></svg>
+                  </button>
+                  <span className="steps-dots">
+                    {setups.map((s, i) => (
+                      <button key={s.idx} className={i === setupIdx ? "on" : ""} style={{ ["--c" as string]: setupColor(s.idx) }}
+                        title={`Setup ${i + 1} · ${s.axisLabel}`} onClick={() => { setSetupIdx(i); setSelected(`op:${s.ops[0].seq}`); }}>
+                        {i + 1}<span className="ax">{s.axisLabel}</span>
+                      </button>
+                    ))}
+                  </span>
+                  <button className="btn small icon ghost" title="Next setup (→)" onClick={() => stepSetup(1)}>
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 1.5L7 5 3.5 8.5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" /></svg>
+                  </button>
                   <button className="btn small" onClick={() => setSetupMode(false)} title="Back to the free view (Esc)">Done</button>
                 </>
               ) : (
                 <button className="btn small" onClick={() => { setSetupMode(true); stepSetup(0); }} title="Show each setup as the part sits on the machine (s)">
-                  Setups <span className="faint">{setups.length}</span>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v6M3.5 4.5L6 7l2.5-2.5M1.5 10.5h9" stroke="currentColor" strokeWidth="1.3" fill="none" strokeLinecap="round" /></svg>
+                  Step through setups <kbd>s</kbd>
                 </button>
               )}
             </div>
@@ -367,7 +464,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
               );
             })}
           </div>
-          {tab === "routing" && <RoutingTab {...tabProps} onPatch={patchOp} />}
+          {tab === "routing" && <RoutingTab {...tabProps} onPatch={patchOp} onHoverFeature={setHoverFeature} />}
           {tab === "inspection" && <InspectionTab {...tabProps} onPatch={patchChar} />}
           {tab === "drawing" && (
             <DrawingTab draft={draft} selectedCharId={sel?.kind === "char" ? sel.id : null}
