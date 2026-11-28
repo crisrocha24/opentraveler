@@ -66,12 +66,14 @@ def _history(cfg: dict):
     for the demo shop (computed once per worker process)."""
     if cfg.get("history") != "synthetic":
         return None
-    if "rows" not in _HISTORY:
+    if "cal" not in _HISTORY:
+        # fit the calibrator once per worker; routing accepts a fitted Calibrator as history
         from mfgr.pipeline import load_shop
+        from mfgr.routing.calibration import Calibrator
         from mfgr.routing.synthetic import synthetic_history
 
-        _HISTORY["rows"] = synthetic_history(load_shop(), n_parts=200, seed=0)
-    return _HISTORY["rows"]
+        _HISTORY["cal"] = Calibrator(synthetic_history(load_shop(), n_parts=200, seed=0))
+    return _HISTORY["cal"]
 
 
 def _load_json(p: Path):

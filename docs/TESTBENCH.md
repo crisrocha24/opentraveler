@@ -1,0 +1,167 @@
+# Testbench
+
+The testbench proves the whole chain end to end on synthetic parts whose right
+answer is known exactly, and shows the result as a static gallery anyone can open.
+
+```
+testbench/synth    seeded part generator: STEP + ground-truth JSON per part
+testbench/e2e.py   parts -> pipeline -> automated review -> release (Carbon mock) -> read back -> score
+testbench/report   static gallery: one index.html + assets/ (thumbnails, drawings)
+testbench/golden   NIST real-world data: fetch (jeranaias only, never committed) + scoring
+```
+
+Everything runs on **jeranaias**, never on the laptop.
+
+## Running it
+
+All commands run from a checkout on jeranaias. Two ways to get one:
+
+- **WSL** (preferred when it is up): `scripts/jtest.sh bench-<name> tests/test_testbench_*.py`
+  ships the tree to `~/mfgr-runs/bench-<name>` and runs the tests. For bigger runs:
+  ```
+  ssh -i ~/.ssh/id_ed25519_jeranaias Jesse@jeranaias
+  wsl -d Ubuntu-22.04 -- bash -lc 'cd ~/mfgr-runs/<run-name> && uptime && uv run python -m testbench.e2e ...'
+  ```
+- **Native Windows** (when WSL is down): the tree in `C:\Users\Jesse\mfgr-runs-win\<run-name>`,
+  then `uv run python -m testbench.e2e ...` from cmd.
+
+Check the load first (`uptime`, or Task Manager) and run one heavy job at a time.
+`--workers` defaults to 8 so the machine stays usable. Never touch `~/cfd*`.
+
+### 10 parts (smoke, about 30 s)
+
+```
+uv run python -m testbench.e2e --generate 10 --seed 1 --out runs/smoke-10
+```
+
+### 100 parts (about 3 min with 8 workers)
+
+```
+uv run python -m testbench.e2e --generate 100 --seed 1 --out runs/r100 --kill-mid-release --dup-webhooks
+```
+
+### 1,000 parts (about 25 min with 8 workers)
+
+```
+uv run python -m testbench.synth --n 1000 --seed 1 --out runs/r1000/synth --validate
+uv run python -m testbench.e2e --parts runs/r1000/synth --out runs/r1000 --kill-mid-release --dup-webhooks
+```
+
+Timings are from the first runs and grow as the drawing stage lands.
+
+### Where the gallery lands
+
+`<out>/gallery/index.html` (plus `<out>/gallery/assets/`). Copy the whole `gallery`
+folder to view it elsewhere: it is self-contained and needs no server. Per-part
+JSON results are in `<out>/results/`, stage outputs (geometry/routing/inspection/
+drawing JSON, GLB) in `<out>/parts/<part>/`, the run summary in `<out>/e2e_summary.json`.
+
+To rebuild only the gallery (for example after a code change to the report):
+
+```
+uv run python -m testbench.report --parts <synth dir> --run <run dir> [--golden testbench/golden/data]
+```
+
+With only `--parts`, it shows each part, its ground truth and "stage not merged"
+placeholders.
+
+### Options
+
+| flag | meaning |
+|---|---|
+| `--workers N` | parallel parts (default 8) |
+| `--backend mock\|none` | release to the in-process Carbon mock (default) or skip release |
+| `--kill-mid-release` | each release runs in a child process killed right after its k-th HTTP response (k from 1 to 25, seeded per part), then resumed from the queue |
+| `--dup-webhooks` | the same signed Carbon webhook is delivered 4 times (3 at once): the handler must run once |
+| `--history synthetic\|none` | shop history given to routing (the routing module's synthetic demo-shop history by default) |
+| `--carbon-url URL` | adds an "open in Carbon" link per card (`URL/x/part/<item id>`) once a real instance exists |
+| `--limit N` | first N parts only |
+
+## The generator
+
+`python -m testbench.synth --n 1000 --seed 1 --out <dir> [--validate]`
+
+Part `i` of seed `s` depends only on `(s, i)`, so any part can be regenerated and
+the truth JSON is identical across runs. Families rotate (`i mod 7`):
+
+| family | what varies |
+|---|---|
+| plate | size, thickness, hole grid or bolt circle, counterbores, central pocket, blind holes from the bottom |
+| l_bracket | leg sizes, thickness, holes in base (+Z) and leg (X) |
+| housing | pocketed block, corner blind holes, side ports from +X / -X |
+| shaft | 2-4 diameters, end and shoulder chamfers, keyway |
+| bushing | flange, body, bore, chamfers, optional flange bolt holes |
+| sheet_bracket | 1-3 bends of 90 degrees (either direction), thickness, holes per flange |
+| weldment | base + upright (L or T) + optional gusset, as separate bodies |
+
+Materials are demo-shop codes, except `5052-H32` on some sheet parts, which the
+shop does not stock, so the draft must ask. Some finishes (powder coat, zinc,
+paint) have no work center in the demo shop, so the draft must ask about those too.
+
+### Ground truth (`parts/<part>.json`)
+
+- `features`: kind, params (diameter, depth, cb_diameter/cb_depth, length/width,
+  corner_radius, size, inner_radius, angle...), `axis` (access direction: outward
+  normal of the face the tool enters from), `location`, removed volume.
+- `bbox`, `volume_mm3`, `bodies`, `stock` (kind and size), rotational and sheet flags.
+- `operations_expected`: the sequence for the demo shop (saw or laser, a mill setup
+  per distinct access axis, lathe, brake, weld, deburr, outside anodize when asked,
+  inspect, pack).
+- `characteristics_expected`: one per inspected dimension per feature instance, plus
+  the three overall dimensions (chamfers are covered by a general note).
+  `alternates` lists equally valid ways to dimension the same thing (a shoulder
+  position from either end).
+- `drawing_required_dims`: the distinct dimensions the drawing must show.
+- `expected_questions`: what the draft must ask (`material`, `finish`).
+
+The truth is computed from the generator's parameters (analytic volumes, exact
+bounding boxes), not measured from the model. `--validate` re-reads every STEP
+through OCCT and checks body count, bounding box (0.01 mm), volume (1e-5
+relative) and every cylindrical surface (radius and axis line: holes, bores,
+turned diameters, pocket corners, bends). The first 200-part run found and fixed
+two generator bugs this way.
+
+## Metrics (per part, `results/<part>.json`)
+
+| metric | definition |
+|---|---|
+| feature recall / precision | truth features matched by a geometry feature of a compatible kind, with diameter within 0.05 mm, a parallel axis and an axis line within 0.5 mm. Precision counts only scored kinds (holes, counterbores, pockets, slots, turned diameters, chamfers, bends); planar faces and outer profiles are descriptive |
+| operation sequence match | work-center kinds in order (mill_5ax counts as mill_3ax, cmm as inspect, wash/blast ignored). Deburr must appear the right number of times, but its position is not scored |
+| time error | drafted per-part minutes (setup / lot + run) vs an independent coarse reference model in `metrics.reference_minutes`. A sanity check for the spread, not a truth |
+| inspection coverage | expected characteristics with a drafted characteristic of the same unit within 0.01 mm / 0.5 degrees (or an alternate) |
+| drawing checks | required dimensions found in the drawing's dimension texts, plus the drawing's own `checks` |
+| **escaped errors** | a line marked `ready=True` that disagrees with the truth: an operation of a kind the part does not need, a characteristic whose nominal is not a dimension of the part, or a drawing marked ready while missing a required dimension. **Target 0** |
+| release ok | `release_via_queue` succeeded against the Carbon mock over real HTTP |
+| read-back diff empty | the queue's read-back diff is empty, and our own `read_back` has the same number of operations and characteristics as the draft |
+| no duplicates | a second release of the same draft returns the same item and method ids, and the mock holds exactly 1 item, 1 make method and 0 stray drafts for the part |
+
+Card status: **pass** (every check that ran passed), **fail** (something ran and
+was wrong), **incomplete** (a stage is not merged yet). First-pass yield counts
+parts that pass with zero reviewer flags. Flag rate is the share of drafted lines
+(operations, characteristics, drawing) not marked ready.
+
+## Real-world golden (NIST)
+
+Data comes from US government works and is downloaded only on jeranaias, into the
+gitignored `testbench/golden/data/`:
+
+```
+uv run python -m testbench.golden.fetch --dest C:\Users\Jesse\mfgr-runs-win\golden-data
+uv run python -m testbench.golden.score --data C:\Users\Jesse\mfgr-runs-win\golden-data
+```
+
+- NIST MTC box assembly TDP: CAD revisions A-D, PDF drawings, NC programs for 5
+  operations, MTConnect logs with real cycle times, inspection results. The bundled
+  commercial fastener models are skipped.
+- NIST MBE PMI test cases (CTC/FTC/STC/HTC): AP242 STEP with semantic PMI, plus the
+  definition PDFs.
+
+`score` writes `golden_results.json`. Pass `--golden <data dir>` to `e2e` or
+`report` to add the "Real-world golden" section to the gallery.
+
+## Tests
+
+`tests/test_testbench_*.py`: the generator matches its truth for every family, the
+truth is reproducible, the metrics catch planted errors, thumbnails render, and a
+7-part end-to-end run with kills mid-release and duplicate webhooks releases with
+no duplicates.

@@ -1,0 +1,5 @@
+# NIST golden data is downloaded on jeranaias by fetch.py and never committed
+data/
+*.zip
+*.part
+golden_results.json
