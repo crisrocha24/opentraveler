@@ -5,18 +5,18 @@ import { chromium } from "playwright";
 
 const base = process.argv[2] ?? "http://127.0.0.1:5180";
 const out = process.argv[3] ?? "shots";
-const draft = "d-20417b";
+const draft = "d-ot1001";
 
-const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const errors = [];
 const timings = [];
 
 async function session(scheme, fn) {
-  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, colorScheme: scheme });
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, colorScheme: scheme, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(`${scheme} pageerror: ${e.message}`));
   page.on("console", (m) => { if (m.type() === "error") errors.push(`${scheme} console: ${m.text()}`); });
-  await fn(page);
+  try { await fn(page); } catch (e) { errors.push(`${scheme} script: ${e.message.split("\n")[0]}`); }
   await ctx.close();
 }
 
@@ -28,8 +28,11 @@ const mk = (page, prefix) => ({
 await session("light", async (page) => {
   const { shot, key } = mk(page, "");
   await page.goto(`${base}/#/`);
-  await page.waitForSelector("table.grid tbody tr td a");
-  await shot("01-parts");
+  await shot("00-parts-skeleton", 80);
+  await page.waitForSelector("a.pcard");
+  await shot("01-parts", 1800);
+  await page.hover("a.pcard >> nth=0");
+  await shot("01b-parts-hover", 400);
   await page.click("text=Upload STEP…");
   await page.fill(".form label input >> nth=0", "BRK-30112");
   await shot("02-upload");
@@ -37,25 +40,32 @@ await session("light", async (page) => {
 
   await page.goto(`${base}/#/drafts/${draft}`);
   await shot("03-loading-skeleton", 60);
-  await page.waitForSelector(".viewcube");
-  await shot("04-review-routing", 900);
-  // hover a row: faces light up
-  await page.hover('tr[data-key="op:20"]');
-  await shot("05-hover-op20", 300);
+  await page.waitForSelector(".viewer-canvas canvas");
+  await shot("04-review-routing", 3200);
+  await page.hover('tr[data-key="op:30"]');
+  await shot("05-hover-op30", 500);
   await page.mouse.move(5, 5);
-  // interaction timing: j selects and expands a flagged row
   let t0 = Date.now(); await key("j"); timings.push(["j->select", Date.now() - t0 - 200]);
-  await shot("06-routing-flagged-selected", 600);
+  await shot("06-routing-flagged-selected", 1200);
+  await key("c");
+  await shot("06b-color-setups", 900);
+  await key("c");
+  await shot("06c-color-features", 900);
+  await key("c");
+  await key("2");
+  await shot("07-inspection", 2500);
   await key("j");
-  await shot("07-inspection-flagged-selected", 600);
+  await shot("07b-inspection-selected", 900);
   await key("Enter");
   await shot("08-inspection-editing");
   await key("Escape");
   await key("3");
   await page.waitForSelector(".drawing .sheet svg");
+  await shot("09a-drawing-drawin", 900);
+  await page.waitForTimeout(3000);
   await page.click('[data-balloon="5"]');
-  await shot("09-drawing", 500);
-  await page.hover('[data-balloon="7"]');
+  await shot("09-drawing", 600);
+  await page.hover('[data-balloon="9"]');
   await shot("10-drawing-hover", 300);
   await key("4");
   await shot("11-questions");
@@ -65,58 +75,64 @@ await session("light", async (page) => {
   await shot("13-shortcuts");
   await key("Escape");
   await key("1");
-  // setup view
   await key("s");
-  await shot("14-setup-1", 900);
-  await key("ArrowRight"); await key("ArrowRight");
-  await shot("15-setup-3", 900);
+  await shot("14-setup-1", 1400);
+  await key("ArrowRight");
+  await shot("14b-setup-flip-mid", 300);
+  await key("ArrowRight");
+  await shot("15-setup-3", 1400);
   await key("Escape");
-  await page.waitForTimeout(500);
-  // section + measure
+  await page.waitForTimeout(800);
   await page.click("text=Section");
-  await shot("16-section", 500);
+  await shot("16-section", 600);
   await page.click("text=Section");
   await page.click("text=Measure");
-  const box = await page.locator(".viewer canvas").boundingBox();
-  await page.mouse.click(box.x + box.width * 0.42, box.y + box.height * 0.45);
-  await page.mouse.click(box.x + box.width * 0.62, box.y + box.height * 0.55);
+  const box = await page.locator(".viewer-canvas canvas").boundingBox();
+  await page.mouse.click(box.x + box.width * 0.45, box.y + box.height * 0.48);
+  await page.mouse.click(box.x + box.width * 0.58, box.y + box.height * 0.55);
   await shot("17-measure", 400);
   await page.click("text=Measure");
-  await page.hover(".tip");
-  await shot("18-approve-tooltip");
-  // answer, accept flagged, approve, release
   await key("4");
   await page.fill(".q input", "40");
   await page.click(".q button.primary");
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(900);
+  await key("1");
+  await shot("18-after-lot-answer", 800);
   await page.click("text=Accept flagged…");
   await shot("19-accept-flagged-dialog");
   await page.check(".dialog input[type=checkbox]");
   await page.click(".dialog footer button.primary");
-  await shot("20-approved", 700);
+  await shot("20-approved", 900);
   await page.click("text=Release…");
   await shot("21-release-confirm");
   await page.click(".dialog footer button.primary");
   await shot("22-release-progress", 1500);
-  await page.waitForTimeout(3200);
-  await shot("23-released");
+  await page.waitForTimeout(3600);
+  await shot("23-released", 600);
 });
 
 await session("dark", async (page) => {
   const { shot, key } = mk(page, "dark-");
   await page.goto(`${base}/#/`);
-  await page.waitForSelector("table.grid tbody tr td a");
-  await shot("01-parts");
+  await page.waitForSelector("a.pcard");
+  await shot("01-parts", 1800);
   await page.goto(`${base}/#/drafts/${draft}`);
-  await page.waitForSelector(".viewcube");
-  await page.waitForTimeout(900);
+  await page.waitForSelector(".viewer-canvas canvas");
+  await page.waitForTimeout(3000);
   await key("j");
-  await shot("02-routing", 600);
+  await shot("02-routing", 1200);
+  await key("c");
+  await shot("02b-setups", 900);
   await key("3");
   await page.waitForSelector(".drawing .sheet svg");
-  await shot("03-drawing", 500);
+  await page.waitForTimeout(3400);
+  await page.hover('[data-balloon="5"]');
+  await shot("03-drawing", 400);
   await key("2");
-  await shot("04-inspection");
+  await shot("04-inspection", 1500);
+  await page.goto(`${base}/#/drafts/d-ot1004`);
+  await page.waitForSelector(".viewer-canvas canvas");
+  await shot("05-released-part", 3200);
 });
 
 console.log("TIMINGS", JSON.stringify(timings));
