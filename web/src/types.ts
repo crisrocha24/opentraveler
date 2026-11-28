@@ -123,6 +123,51 @@ export interface Draft {
   approved_by?: string | null;
   approved_at?: string | null;
   edits: Record<string, unknown>[];
+  /** From the API view: what needs the engineer, open re-draft merges, the signed approval. */
+  flags?: Flag[];
+  merges?: Merge[];
+  approval?: { approved_by: string; approved_at: string; content_sha256: string; accepted: (AcceptedLine | string)[] } | null;
+}
+
+/** One entry of GET /drafts/{id}/flags. */
+export interface Flag {
+  ref: string;
+  kind: "question" | "operation" | "characteristic" | "drawing";
+  label: string;
+  reasons: string[];
+  score?: number;
+  /** false for questions and lines with an open merge: they cannot be accepted as drafted */
+  acceptable: boolean;
+  /** critical or print-required lines and the drawing: own confirmation and own reason */
+  confirm_each: boolean;
+  merge?: { field: string; before: unknown; engineer: unknown; redrafted: unknown }[];
+  critical?: boolean;
+}
+
+/** A re-draft changed a value the engineer edited; resolved by keeping one value. */
+export interface Merge {
+  kind: "merge";
+  id?: string;
+  ref: string;
+  path?: string;
+  field: string;
+  before: unknown;
+  engineer: unknown;
+  redrafted: unknown;
+  at: string;
+  by: string;
+  resolved: null | { at: string; by: string; value: unknown; choice: string };
+}
+
+export interface AcceptItem { ref: string; reason?: string | null; confirm?: boolean }
+export interface AcceptedLine { ref: string; reason: string; confirmed: boolean }
+
+/** GET /me */
+export interface Me {
+  user: string | null;
+  roles: ("reviewer" | "approver")[];
+  mode: "local" | "proxy" | "custom";
+  label: string | null;
 }
 
 export interface ReleaseResult {
@@ -190,7 +235,7 @@ export interface JobState {
 }
 
 export type OperationPatch = Partial<Pick<Operation,
-  "work_center_id" | "description" | "setup_min" | "run_min_per_part" | "machine_min_per_part">> & { accept?: boolean };
+  "work_center_id" | "description" | "setup_min" | "run_min_per_part" | "machine_min_per_part">> & { reason?: string };
 
 export type CharacteristicPatch = Partial<Pick<Characteristic,
-  "description" | "nominal" | "plus" | "minus" | "gauge" | "sampling" | "operation_seq">> & { accept?: boolean };
+  "description" | "nominal" | "plus" | "minus" | "gauge" | "sampling" | "operation_seq" | "critical">> & { reason?: string };

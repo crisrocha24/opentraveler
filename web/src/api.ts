@@ -1,18 +1,23 @@
 // Client for the FastAPI app in src/mfgr/api/app.py.
 //
 // Contract notes (from the API):
-// - The acting user goes in the X-User header and the body's `user` field.
-// - Any PATCH to a line confirms it (ready=True, "engineer confirmed"); an
-//   empty PATCH just confirms the line as drafted.
+// - Identity: behind the sign-in proxy the API reads the proxy's header and
+//   ignores names sent here; in local mode it records the name sent in the
+//   X-User header and the body's `user` field. GET /me says which.
+// - Approval and release need the approver role; edits and answers need reviewer.
+// - Any PATCH to a line confirms it. A PATCH that changes nothing (confirm as
+//   drafted) needs a `reason`. Sending a field with an open merge resolves it.
 // - Answers set part fields: {answers: {material|quantity|finish|description|revision: value}}.
-// - Approve takes {user, accept: [flag refs]}, refs "op:<seq>", "char:<id>", "drawing".
-//   Open questions cannot be accepted; they must be answered.
+// - Approve takes {user, accept: [{ref, reason, confirm}], reason}, refs "op:<seq>",
+//   "char:<id>", "drawing". Each accepted line needs its own reason or the shared
+//   one; critical lines and the drawing need confirm=true and their own reason.
+//   Open questions and open merges cannot be accepted.
 // - Mutations return the draft view (Draft + flags + lineage + approval).
 // - POST /parts returns {draft_id, state: "pending"}; GET /drafts/{id} answers
 //   202 {id, state} until drafting finishes.
 
 import type {
-  AuditRow, CharacteristicPatch, Draft, DraftSummary, JobState, OperationPatch, ReleaseResult,
+  AcceptItem, AuditRow, CharacteristicPatch, Draft, DraftSummary, JobState, Me, OperationPatch, ReleaseResult,
 } from "./types";
 import { countFlags, type AnswerField } from "./flags";
 
@@ -33,7 +38,9 @@ export interface Api {
   patchOperation(id: string, seq: number, patch: OperationPatch): Promise<Draft>;
   patchCharacteristic(id: string, charId: string, patch: CharacteristicPatch): Promise<Draft>;
   answer(id: string, answers: Partial<Record<AnswerField, string | number>>): Promise<Draft>;
-  approve(id: string, accept: string[]): Promise<Draft>;
+  approve(id: string, accept: AcceptItem[], reason?: string): Promise<Draft>;
+  /** Who the API sees, their roles and the auth mode. */
+  me(): Promise<Me>;
   release(id: string): Promise<{ job_id: string }>;
   getJob(jobId: string): Promise<JobState>;
   getAudit(id: string): Promise<AuditRow[]>;
@@ -50,7 +57,7 @@ export function setUser(name: string) { currentUser = name.trim() || "engineer";
 export function getUser() { return currentUser; }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public detail: unknown = null) { super(message); }
 }
 
 export class DraftPending extends Error {
@@ -75,7 +82,8 @@ async function reqRaw(path: string, init?: RequestInit): Promise<{ status: numbe
     const detail = body && typeof body === "object" && "detail" in body
       ? detailText((body as { detail: unknown }).detail)
       : String(text || r.statusText);
-    throw new ApiError(r.status, `${r.status}: ${detail}`);
+    const raw = body && typeof body === "object" && "detail" in body ? (body as { detail: unknown }).detail : null;
+    throw new ApiError(r.status, `${r.status}: ${detail}`, raw);
   }
   return { status: r.status, body };
 }
@@ -213,13 +221,17 @@ const http: Api = {
     const b = await req(`/drafts/${enc(id)}/answers`, json("POST", { answers }));
     return isDraft(b) ? b : this.getDraft(id);
   },
-  async approve(id, accept) {
-    const b = await req(`/drafts/${enc(id)}/approve`, json("POST", { accept }));
+  async approve(id, accept, reason) {
+    const b = await req(`/drafts/${enc(id)}/approve`, json("POST", { accept, ...(reason ? { reason } : {}) }));
     return isDraft(b) ? b : this.getDraft(id);
   },
   async release(id) {
     const b = (await req(`/drafts/${enc(id)}/release`, json("POST", {}))) as { job_id: string };
     return { job_id: String(b.job_id) };
+  },
+  async me() {
+    const b = (await req("/me")) as Partial<Me>;
+    return { user: b.user ?? null, roles: (b.roles ?? []) as Me["roles"], mode: b.mode ?? "local", label: b.label ?? null };
   },
   async getJob(jobId) {
     return normalizeJob(jobId, (await req(`/jobs/${enc(jobId)}`)) as Record<string, unknown>);

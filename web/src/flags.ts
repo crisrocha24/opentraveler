@@ -1,4 +1,4 @@
-import type { Draft } from "./types";
+import type { Draft, Merge } from "./types";
 
 export type LineRef = { kind: "op"; seq: number } | { kind: "char"; id: string };
 
@@ -7,8 +7,11 @@ export const lineKey = (l: LineRef) => (l.kind === "op" ? `op:${l.seq}` : `char:
 /** Flagged review lines, in review order: routing first, then inspection. */
 export function flaggedLines(d: Draft): LineRef[] {
   const out: LineRef[] = [];
-  for (const op of d.routing.operations) if (!op.confidence.ready) out.push({ kind: "op", seq: op.seq });
-  for (const c of d.inspection.characteristics) if (!c.confidence.ready) out.push({ kind: "char", id: c.id });
+  const merged = new Set(pendingMerges(d).map((m) => m.ref));
+  for (const op of d.routing.operations)
+    if (!op.confidence.ready || merged.has(`op:${op.seq}`)) out.push({ kind: "op", seq: op.seq });
+  for (const c of d.inspection.characteristics)
+    if (!c.confidence.ready || merged.has(`char:${c.id}`)) out.push({ kind: "char", id: c.id });
   return out;
 }
 
@@ -39,12 +42,69 @@ export function questionField(q: string): AnswerField {
   return "material";
 }
 
-/** Flag refs the API accepts at approval: op:<seq>, char:<id>, drawing. */
+/** Re-draft merges still waiting for the engineer (the API's `merges`, else from edits). */
+export function pendingMerges(d: Draft): Merge[] {
+  if (d.merges) return d.merges;
+  return (d.edits as unknown as Merge[]).filter((e) => e && e.kind === "merge" && !e.resolved);
+}
+
+export function mergesFor(d: Draft, ref: string): Merge[] {
+  return pendingMerges(d).filter((m) => m.ref === ref);
+}
+
+/** Critical (or print-required) lines and the drawing cannot be bulk-accepted:
+ * each needs its own confirmation and reason. Mirrors needs_line_confirmation in service.py. */
+export function needsConfirm(d: Draft, ref: string): boolean {
+  const f = d.flags?.find((x) => x.ref === ref);
+  if (f) return f.confirm_each;
+  if (ref === "drawing") return true;
+  if (ref.startsWith("char:")) {
+    const c = d.inspection.characteristics.find((x) => `char:${x.id}` === ref);
+    return !!c?.critical || !!(c as unknown as { print_required?: boolean })?.print_required;
+  }
+  if (ref.startsWith("op:")) {
+    const o = d.routing.operations.find((x) => `op:${x.seq}` === ref);
+    return !!(o as unknown as { print_required?: boolean })?.print_required;
+  }
+  return false;
+}
+
+/** Flag refs the API accepts at approval: op:<seq>, char:<id>, drawing. Lines with an
+ * open merge are left out: the engineer keeps one value first. */
 export function acceptableRefs(d: Draft): string[] {
-  const refs = flaggedLines(d).map(lineKey);
+  const merged = new Set(pendingMerges(d).map((m) => m.ref));
+  const refs = flaggedLines(d).map(lineKey).filter((r) => !merged.has(r));
   if (!d.drawing.confidence.ready) refs.push("drawing");
   return refs;
 }
+
+/** A short label for a ref, for dialogs and lists. */
+export function refLabel(d: Draft, ref: string): string {
+  if (ref === "drawing") return "Drawing";
+  if (ref.startsWith("op:")) {
+    const o = d.routing.operations.find((x) => `op:${x.seq}` === ref);
+    return o ? `Op ${o.seq} ${o.description}` : ref;
+  }
+  const c = d.inspection.characteristics.find((x) => `char:${x.id}` === ref);
+  return c ? `${c.id} ${c.description}` : ref;
+}
+
+/** Reasons the engineer can pick with one key; the last reason typed comes first. */
+export const QUICK_REASONS = [
+  "Checked against the print",
+  "Matches shop standard",
+  "Verified with the programmer",
+  "First article will confirm",
+];
+let lastReason = "";
+try { lastReason = localStorage.getItem("mfgr.lastReason") ?? ""; } catch { /* storage blocked */ }
+export function rememberReason(r: string) {
+  lastReason = r.trim();
+  try { localStorage.setItem("mfgr.lastReason", lastReason); } catch { /* storage blocked */ }
+}
+export function recentReason(): string { return lastReason; }
+export const MIN_REASON = 3;
+export const reasonOk = (r: string | null | undefined) => (r ?? "").trim().length >= MIN_REASON;
 
 /** Face ids to highlight for a selected line. */
 export function facesFor(d: Draft, l: LineRef | null): number[] {
