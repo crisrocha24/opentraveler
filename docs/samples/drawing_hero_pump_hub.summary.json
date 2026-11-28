@@ -12,7 +12,7 @@
  "reasons": [],
  "scale": 1.0,
  "characteristics": 29,
- "dimensions": 29,
+ "dimensions": 30,
  "features": [
   "F001 through_hole {'diameter': 25.0, 'depth': 56.0, 'keyed': 1.0, 'through': 1.0}",
   "F002 through_hole {'diameter': 6.8, 'depth': 19.20305, 'tap_drill_for_M': 8.0}",

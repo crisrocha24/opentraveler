@@ -465,21 +465,13 @@
 <line x1="126.641" y1="150.200" x2="126.641" y2="156.000" stroke-width="0.25"/>
 <line x1="175.768" y1="161.000" x2="179.768" y2="161.000" stroke-width="0.25"/>
 <line x1="177.768" y1="163.000" x2="177.768" y2="159.000" stroke-width="0.25"/>
-<line x1="129.804" y1="322.861" x2="133.804" y2="322.861" stroke-width="0.25"/>
-<line x1="131.804" y1="324.861" x2="131.804" y2="320.861" stroke-width="0.25"/>
-<line x1="129.804" y1="322.861" x2="133.804" y2="322.861" stroke-width="0.25"/>
-<line x1="131.804" y1="324.861" x2="131.804" y2="320.861" stroke-width="0.25"/>
 <line x1="89.141" y1="266.750" x2="104.141" y2="266.750" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="89.141" y1="161.000" x2="104.141" y2="161.000" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
-<line x1="197.141" y1="351.750" x2="216.641" y2="351.750" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="197.141" y1="183.000" x2="216.641" y2="183.000" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
-<line x1="197.141" y1="351.750" x2="216.641" y2="351.750" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="197.141" y1="139.000" x2="216.641" y2="139.000" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="94.141" y1="281.107" x2="104.141" y2="281.107" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="94.141" y1="161.000" x2="104.141" y2="161.000" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
-<line x1="126.641" y1="359.250" x2="126.641" y2="344.250" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="310.065" y1="359.250" x2="310.065" y2="344.250" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
-<line x1="126.641" y1="359.250" x2="126.641" y2="344.250" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="336.065" y1="359.250" x2="336.065" y2="344.250" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="177.768" y1="349.250" x2="177.768" y2="264.250" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="323.065" y1="349.250" x2="323.065" y2="264.250" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
@@ -681,7 +673,7 @@
 <text x="460.000" y="407.940" font-size="1.80" xml:space="preserve">SHEET</text>
 <text x="460.000" y="411.950" font-size="3.50" xml:space="preserve">1 OF 1</text>
 <text x="505.000" y="407.940" font-size="1.80" xml:space="preserve">DATE</text>
-<text x="505.000" y="411.950" font-size="3.50" xml:space="preserve">2026-11-27</text>
+<text x="505.000" y="411.950" font-size="3.50" xml:space="preserve">2026-11-28</text>
 <text x="370.000" y="415.940" font-size="1.80" xml:space="preserve">DRAWN</text>
 <text x="430.000" y="415.940" font-size="1.80" xml:space="preserve">CHECKED</text>
 <text x="490.000" y="415.940" font-size="1.80" xml:space="preserve">APPROVED</text>

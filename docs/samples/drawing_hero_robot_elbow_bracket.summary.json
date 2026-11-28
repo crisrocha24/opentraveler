@@ -20,7 +20,7 @@
   "O19: '23.806' has more than 2 decimals; not a design value (construction point or bounding box)",
   "O21: '48.194' has more than 2 decimals; not a design value (construction point or bounding box)"
  ],
- "scale": 1.0,
+ "scale": 0.5,
  "characteristics": 68,
  "dimensions": 70,
  "features": [
