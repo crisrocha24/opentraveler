@@ -25,6 +25,11 @@ All commands run from a checkout on jeranaias. Two ways to get one:
 - **Native Windows** (when WSL is down): the tree in `C:\Users\Jesse\mfgr-runs-win\<run-name>`,
   then `uv run python -m testbench.e2e ...` from cmd.
 
+Start long runs **detached** (for example `Start-Process cmd -ArgumentList '/c', 'runs.cmd'
+-WindowStyle Hidden` with output redirected to a log). Do not wrap them in an ssh retry
+loop: when sshd drops the connection the remote job keeps running, and a retry starts a
+second copy writing into the same run directory.
+
 Check the load first (`uptime`, or Task Manager) and run one heavy job at a time.
 `--workers` defaults to 8 so the machine stays usable. Never touch `~/cfd*`.
 
@@ -55,6 +60,13 @@ Timings are from the first runs and grow as the drawing stage lands.
 folder to view it elsewhere: it is self-contained and needs no server. Per-part
 JSON results are in `<out>/results/`, stage outputs (geometry/routing/inspection/
 drawing JSON, GLB) in `<out>/parts/<part>/`, the run summary in `<out>/e2e_summary.json`.
+
+`<out>/testbench_status.json` holds the headline figures (parts, passed, failed,
+incomplete, escaped_errors, flagged, release counts, accuracy, timing). The latest
+1,000-part run's copy is committed as `docs/status/testbench.json` for the site.
+
+On jeranaias the reference runs are in `C:\Users\Jesse\mfgr-runs-win\bench-tb\gallery-200`
+and `...\gallery-1000`; open `gallery\index.html` in either.
 
 To rebuild only the gallery (for example after a code change to the report):
 
