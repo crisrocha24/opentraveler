@@ -98,7 +98,7 @@ export function sampleDraft(): Draft {
     },
     inspection: { part_number: "BRK-20417", revision: "B", characteristics },
     drawing: {
-      part_number: "BRK-20417", revision: "B", sheet: "A3", views: ["front", "top", "right", "iso"],
+      part_number: "BRK-20417", revision: "B", sheet: "A3", views: ["top", "front", "right"],
       dimensions: characteristics.map((c, i) => ({
         characteristic_id: c.id, view: i === 9 ? "right" : i < 2 || i === 4 || i === 5 || i === 7 || i === 8 ? "top" : "front",
         text: c.description, balloon: i + 1,

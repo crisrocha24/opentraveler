@@ -403,13 +403,13 @@ export function Viewer(props: {
     const box = new THREE.Box3();
     for (const f of props.frame) for (const m of c.faces.get(f) ?? []) box.expandByObject(m);
     if (box.isEmpty()) return;
-    // never zoom closer than a third of the part, so context stays visible
+    // never zoom closer than about half the part, so context stays visible
     const part = partBox();
-    const minR = part.getSize(new THREE.Vector3()).length() / 6;
+    const minR = part.getSize(new THREE.Vector3()).length() / 2.8;
     const s = box.getBoundingSphere(new THREE.Sphere());
     if (s.radius < minR) box.expandByScalar(minR - s.radius);
     const dir = c.camera.position.clone().sub(c.controls.target);
-    const f = fitBox(box, dir, 1.6);
+    const f = fitBox(box, dir, 1.3);
     flyTo(f.target, f.position);
   }, [fr, state]); // eslint-disable-line react-hooks/exhaustive-deps
 

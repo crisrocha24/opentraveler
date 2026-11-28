@@ -29,7 +29,7 @@ function axisName(a: Vec3): string {
 }
 
 /** Flag count that counts down (or up) to its new value and pulses on change. */
-function FlagCounter(props: { n: number }) {
+function FlagCounter(props: { n: number; accepted?: boolean }) {
   const [shown, setShown] = useState(props.n);
   const [pulse, setPulse] = useState(false);
   const from = useRef(props.n);
@@ -48,6 +48,9 @@ function FlagCounter(props: { n: number }) {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [props.n]);
+  if (props.accepted && props.n) {
+    return <span className="flagcount none" title="Flagged lines accepted as drafted at approval"><span className="n">{props.n}</span> accepted</span>;
+  }
   return (
     <span className={`flagcount ${props.n ? "has" : "none"}${pulse ? " pulse" : ""}`} title="Flagged lines (routing + inspection + drawing)"
       onAnimationEnd={() => setPulse(false)}>
@@ -305,7 +308,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
         <StatusChip s={draft.status} />
         {draft.approved_by && <span className="muted" style={{ fontSize: 12 }}>by {draft.approved_by} {fmtTime(draft.approved_at)}</span>}
         <div className="spacer" />
-        <FlagCounter n={flags.total} />
+        <FlagCounter n={flags.total} accepted={!!draft.approved_by} />
         {flags.questions > 0 && <span className="flagcount has" title="Open questions">{flags.questions} question{flags.questions > 1 ? "s" : ""}</span>}
         <button className="btn ghost" title="Keyboard shortcuts (?)" onClick={() => setDialog("keys")}><kbd>?</kbd></button>
         {(draft.status === "drafted" || draft.status === "in_review") && (
