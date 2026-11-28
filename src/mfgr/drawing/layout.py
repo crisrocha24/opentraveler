@@ -18,8 +18,8 @@ EXT_GAP = 1.5
 EXT_OVER = 2.0
 FIRST_ROW = 10.0
 ROW_GAP = 4.5
-BALLOON_R = 3.6
-BALLOON_TS = 3.2
+BALLOON_R = 3.8
+BALLOON_TS = 3.5  # cap height 2.5 mm
 LINE_H = 1.55 * TS
 
 

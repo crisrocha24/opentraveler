@@ -231,7 +231,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     lay.draw_view(iso, hidden=False)
     if True:  # every sheet names its pictorial view and its scale
         ir = iso.sheet_rect()
-        lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 3.0,
+        lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 3.5,
                       anchor="middle", owner="label", kind="label"))
     for vname, cx, cy, rr in b.centermarks:
         if vname in names:
@@ -257,7 +257,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         if views[vname].section:
             lay.section_label(views[vname], 6.0)
     # notes block: first free spot
-    nsz = 3.0
+    nsz = 3.5  # cap height 2.5 mm
     widths = [text_width("NOTES:", nsz, True)]
     for i, (sn, a) in enumerate(notes, 1):
         for k, sub in enumerate(sn.split("\n")):
