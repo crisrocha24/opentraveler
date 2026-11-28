@@ -14,6 +14,15 @@ function show(v: unknown): string {
   return String(v);
 }
 
+/** How the actor's identity was established: signed in through the proxy, or typed in local mode. */
+function authOf(e: AuditRow): { tag: string; title: string } | null {
+  const a = e.auth as { mode?: string; roles?: string[] } | null | undefined;
+  if (!a || !a.mode) return null;
+  const roles = (a.roles ?? []).join(", ") || "no roles";
+  if (a.mode === "local") return { tag: "local", title: `Local mode: name typed, not signed in (${roles})` };
+  return { tag: a.mode === "proxy" ? "signed in" : a.mode, title: `Identity from the sign-in proxy (${roles})` };
+}
+
 /** Audit trail from GET /drafts/{id}/audit, newest first. Falls back to draft.edits. */
 export function HistoryTab(props: { draft: Draft }) {
   const { draft } = props;
@@ -39,15 +48,18 @@ export function HistoryTab(props: { draft: Draft }) {
     <div className="tabbody">
       {err && <div className="warn-box" style={{ margin: 10 }}>Audit trail unavailable ({err}); showing draft edits.</div>}
       <table className="grid">
-        <colgroup><col style={{ width: 128 }} /><col style={{ width: 96 }} /><col style={{ width: 108 }} /><col style={{ width: "34%" }} /><col /></colgroup>
+        <colgroup><col style={{ width: 118 }} /><col style={{ width: 104 }} /><col style={{ width: 104 }} /><col style={{ width: "26%" }} /><col /><col style={{ width: "22%" }} /></colgroup>
         <thead>
-          <tr><th>Time</th><th>By</th><th>Action</th><th>Field</th><th>Change</th></tr>
+          <tr><th>Time</th><th>By</th><th>Action</th><th>Field</th><th>Change</th><th>Reason</th></tr>
         </thead>
         <tbody>
           {list.map((e, i) => (
             <tr key={e.seq ?? i}>
               <td className="num">{fmtTime(e.at)}</td>
-              <td>{show(e.actor ?? e.by)}</td>
+              <td>
+                {show(e.actor ?? e.by)}
+                {authOf(e) && <span className="auth-tag" title={authOf(e)!.title}>{authOf(e)!.tag}</span>}
+              </td>
               <td>{e.action}</td>
               <td className="num" style={{ wordBreak: "break-all" }}>{e.field ?? "—"}</td>
               <td>
@@ -55,10 +67,11 @@ export function HistoryTab(props: { draft: Draft }) {
                 {e.new != null && <span className={`num${e.old != null ? " diff-new" : ""}`}>{show(e.new)}</span>}
                 {e.detail != null && <span className="muted"> {show(e.detail)}</span>}
               </td>
+              <td className="why">{typeof e.reason === "string" && e.reason ? e.reason : <span className="faint">—</span>}</td>
             </tr>
           ))}
-          {rows && list.length === 0 && <tr><td colSpan={5} className="empty">No history yet.</td></tr>}
-          {!rows && <tr><td colSpan={5} className="empty">Loading…</td></tr>}
+          {rows && list.length === 0 && <tr><td colSpan={6} className="empty">No history yet.</td></tr>}
+          {!rows && <tr><td colSpan={6} className="empty">Loading…</td></tr>}
         </tbody>
       </table>
     </div>

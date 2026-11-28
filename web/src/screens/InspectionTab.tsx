@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { mergesFor } from "../flags";
+import { MergePanel } from "../components/Review";
 import type { Characteristic, CharacteristicPatch, Draft } from "../types";
 import { ConfidenceChip } from "../components/Chips";
 import { ReviewTable, type ColSpec } from "../components/ReviewTable";
@@ -38,6 +40,7 @@ export function InspectionTab(props: {
   onToggleExpand: (key: string) => void;
   onPatch: (id: string, patch: CharacteristicPatch) => Promise<void>;
   onAccept: (key: string) => void;
+  onResolve: (key: string, patch: Record<string, unknown>) => void;
   hoveredKey: string | null;
   onHover: (key: string | null) => void;
   locked: boolean;
@@ -134,14 +137,16 @@ export function InspectionTab(props: {
             if ("operation_seq" in p) p.operation_seq = p.operation_seq == null ? null : Number(p.operation_seq);
             return props.onPatch(c.id, p);
           }}
-          flagged={(c) => !c.confidence.ready}
+          flagged={(c) => !c.confidence.ready || mergesFor(draft, charKey(c)).length > 0}
           expanded={expanded}
           hoveredKey={props.hoveredKey}
           onHover={props.onHover}
           empty="No characteristics."
           detail={(c) => (
             <div className="detail-grid">
-              {!c.confidence.ready && c.confidence.reasons.length > 0 && (
+              <MergePanel merges={mergesFor(draft, charKey(c))} locked={locked}
+                onResolve={(patch) => props.onResolve(charKey(c), patch)} />
+              {!c.confidence.ready && c.confidence.reasons.length > 0 && !mergesFor(draft, charKey(c)).length && (
                 <div className="grow flagbox">
                   <div className="dh">Flagged because</div>
                   <ul className="reasons">{c.confidence.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
@@ -151,10 +156,10 @@ export function InspectionTab(props: {
               <div><div className="dh">Feature</div><div className="num">{c.feature_id ?? "—"}</div></div>
               <div><div className="dh">Limits</div><div className="num">{fmt(c.nominal - c.minus, 3)} – {fmt(c.nominal + c.plus, 3)}</div></div>
               <div><div className="dh">Score</div><div className="num">{c.confidence.score.toFixed(2)}</div></div>
-              {!c.confidence.ready && !locked && (
+              {!c.confidence.ready && !locked && !mergesFor(draft, charKey(c)).length && (
                 <div style={{ alignSelf: "center" }}>
                   <button className="btn small" onClick={(e) => { e.stopPropagation(); props.onAccept(charKey(c)); }}>
-                    Accept line <kbd>a</kbd>
+                    Confirm as drafted <kbd>a</kbd>
                   </button>
                 </div>
               )}

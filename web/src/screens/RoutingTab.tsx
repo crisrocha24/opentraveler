@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { mergesFor } from "../flags";
+import { MergePanel } from "../components/Review";
 import type { Draft, Operation, OperationPatch } from "../types";
 import { Breakdown, ConfidenceChip, Estimates, RangeBar, ScoreRing, estimateSet, physicsBreakdown } from "../components/Chips";
 import { ReviewTable, type ColSpec } from "../components/ReviewTable";
@@ -21,6 +23,7 @@ export function RoutingTab(props: {
   onToggleExpand: (key: string) => void;
   onPatch: (seq: number, patch: OperationPatch) => Promise<void>;
   onAccept: (key: string) => void;
+  onResolve: (key: string, patch: Record<string, unknown>) => void;
   hoveredKey: string | null;
   onHover: (key: string | null) => void;
   onHoverFeature?: (featureId: string | null) => void;
@@ -106,14 +109,16 @@ export function RoutingTab(props: {
           editingKey={props.editingKey}
           onEditingChange={props.onEditingChange}
           onCommit={(o, patch) => props.onPatch(o.seq, patch as OperationPatch)}
-          flagged={(o) => !o.confidence.ready}
+          flagged={(o) => !o.confidence.ready || mergesFor(draft, opKey(o)).length > 0}
           expanded={expanded}
           hoveredKey={props.hoveredKey}
           onHover={props.onHover}
           empty="No operations."
           detail={(o) => (
             <div className="detail-grid">
-              {!o.confidence.ready && o.confidence.reasons.length > 0 && (
+              <MergePanel merges={mergesFor(draft, opKey(o))} locked={locked}
+                onResolve={(patch) => props.onResolve(opKey(o), patch)} />
+              {!o.confidence.ready && o.confidence.reasons.length > 0 && !mergesFor(draft, opKey(o)).length && (
                 <div className="grow flagbox">
                   <div className="dh">Flagged because</div>
                   <ul className="reasons">{o.confidence.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
@@ -157,10 +162,10 @@ export function RoutingTab(props: {
                 <div className="dh">Score</div>
                 <ScoreRing score={o.confidence.score} ready={o.confidence.ready} />
               </div>
-              {!o.confidence.ready && !locked && (
+              {!o.confidence.ready && !locked && !mergesFor(draft, opKey(o)).length && (
                 <div style={{ alignSelf: "center" }}>
                   <button className="btn small" onClick={(e) => { e.stopPropagation(); props.onAccept(opKey(o)); }}>
-                    Accept line <kbd>a</kbd>
+                    Confirm as drafted <kbd>a</kbd>
                   </button>
                 </div>
               )}

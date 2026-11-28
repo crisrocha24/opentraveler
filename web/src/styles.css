@@ -558,4 +558,50 @@ table.grid { width: 100%; border-collapse: collapse; font-size: 12.5px; table-la
   .stats { width: 100%; overflow-x: auto; }
   .searchbox { width: 100%; }
 }
+
+/* ---------- approval integrity: reasons, per-line confirmation, merges, identity ---------- */
+.reason { display: flex; flex-direction: column; gap: 6px; }
+.reason-in { width: 100%; height: 30px; border: 1px solid var(--line-strong, var(--line)); border-radius: var(--r); padding: 0 9px; background: var(--panel); color: var(--text); font: inherit; }
+.reason-in:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
+.reason-in.short { border-color: var(--warn-line); }
+.reason-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.rchip { height: 22px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text-2); font: inherit; font-size: 11.5px; cursor: pointer; }
+.rchip:hover { border-color: var(--accent); color: var(--text); }
+.rchip.on { background: var(--accent-bg); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.reason.compact { gap: 4px; }
+.reason.compact .reason-in { height: 26px; font-size: 12.5px; }
+.reason.compact .rchip { height: 20px; font-size: 11px; }
+.signer { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.acc { margin-top: 14px; }
+.acc-h { font-weight: 650; font-size: 12.5px; margin-bottom: 8px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.acc-h .faint { font-weight: 400; }
+.acc-row { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: var(--r); padding: 8px 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+.acc-row.done { border-color: color-mix(in srgb, var(--ok) 45%, transparent); background: var(--ok-bg); }
+.acc-l { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.acc-l input { margin-top: 2px; }
+.acc-why { display: block; font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+.acc-list { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r); max-height: 260px; overflow: auto; }
+.acc-list li { padding: 6px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
+.acc-list li:last-child { border-bottom: 0; }
+.acc-li { display: flex; align-items: flex-start; gap: 8px; }
+.acc-name { flex: 1; min-width: 0; font-size: 12.5px; }
+.foot-note { margin-right: auto; align-self: center; font-size: 12px; }
+.detail-grid .mergebox { flex: 1 1 100%; max-width: 760px; }
+.mergebox { background: var(--accent-bg); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: var(--r); padding: 8px 10px; }
+.mergebox .dh { color: var(--accent); }
+table.merge { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.merge th { text-align: left; font-weight: 500; color: var(--text-3); font-size: 11px; padding: 2px 8px 4px 0; }
+table.merge td { padding: 3px 8px 3px 0; vertical-align: middle; white-space: nowrap; }
+table.merge td.acts { text-align: right; white-space: nowrap; }
+table.merge td.acts .btn + .btn { margin-left: 4px; }
+.flagcount.merge { cursor: pointer; font: inherit; font-weight: 600; background: var(--accent-bg); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.appbar .who .mode { margin-right: 4px; }
+.appbar .who.signed { color: var(--appbar-text); }
+.appbar .who .role { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); color: #c4ccd4; }
+.auth-tag { display: inline-block; margin-left: 5px; font-size: 10px; padding: 0 5px; border-radius: 3px; background: var(--panel-2); color: var(--text-3); border: 1px solid var(--line); vertical-align: 1px; }
+td.why { font-size: 12px; color: var(--text-2); }
+@media (max-width: 640px) {
+  .appbar .who .mode { display: none; }
+  table.merge td.acts { white-space: normal; }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

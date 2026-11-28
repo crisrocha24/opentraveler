@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MOCK, setUser } from "./api";
+import { MOCK, api, setUser } from "./api";
+import type { Me } from "./types";
 import { PartsList } from "./screens/PartsList";
 import { DraftReview } from "./screens/DraftReview";
 
@@ -47,6 +48,14 @@ export function App() {
   const draftId = m ? decodeURIComponent(m[1]) : null;
   const [reviewer, setReviewer] = useState(loadReviewer);
   setUser(reviewer); // sent as X-User and `user` on every API call
+  // who the API sees: behind the sign-in proxy the name and roles come from the proxy
+  const [me, setMe] = useState<Me | null>(null);
+  useEffect(() => {
+    let off = false;
+    (async () => { try { const m = await (await api()).me(); if (!off) setMe(m); } catch { /* older API without /me */ } })();
+    return () => { off = true; };
+  }, []);
+  const local = !me || me.mode === "local";
   const [toast, setToast] = useState<{ msg: string; err: boolean } | null>(null);
   const timer = useRef<number | undefined>(undefined);
 
@@ -90,16 +99,24 @@ export function App() {
           )}
           <span>{theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark"}</span>
         </button>
-        <label className="who">
-          Reviewer
-          <input value={reviewer} onChange={(e) => saveReviewer(e.target.value)}
-            onBlur={(e) => { if (!e.target.value.trim()) saveReviewer("engineer"); }}
-            onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" || e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
-        </label>
+        {local ? (
+          <label className="who" title={me?.label ?? "Local mode: no sign-in. Every action is recorded under the name you type."}>
+            <span className="mode">Local mode</span>
+            Name
+            <input value={reviewer} onChange={(e) => saveReviewer(e.target.value)}
+              onBlur={(e) => { if (!e.target.value.trim()) saveReviewer("engineer"); }}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" || e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
+          </label>
+        ) : (
+          <span className="who signed" title={`Signed in through the proxy. Roles: ${me?.roles.join(", ") || "none"}`}>
+            <b>{me?.user}</b>
+            {me?.roles.map((r) => <span key={r} className="role">{r}</span>)}
+          </span>
+        )}
       </div>
       <div className="main">
         {draftId
-          ? <DraftReview key={draftId} id={draftId} reviewer={reviewer.trim() || "engineer"} toast={show} />
+          ? <DraftReview key={draftId} id={draftId} reviewer={local ? reviewer.trim() || "engineer" : me?.user ?? ""} me={me} toast={show} />
           : <PartsList toast={show} />}
       </div>
       {toast && <div className={`toast${toast.err ? " err" : ""}`} role="status">{toast.msg}</div>}

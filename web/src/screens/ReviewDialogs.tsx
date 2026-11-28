@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { Draft, JobState } from "../types";
-import { acceptableRefs, type LineRef } from "../flags";
+import type { AcceptItem, Draft, JobState, Me } from "../types";
+import { acceptableRefs, needsConfirm, pendingMerges, reasonOk, recentReason, refLabel, rememberReason } from "../flags";
+import { ReasonField } from "../components/Review";
 import { Dialog } from "../components/Dialog";
 
 export function ShortcutsDialog(props: { onClose: () => void }) {
@@ -11,7 +12,7 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
     ["↓ / ↑", "Next / previous line in the current table"],
     ["Enter", "Edit the selected line (Enter again saves)"],
     ["Esc", "Cancel edit, clear selection, close dialog"],
-    ["a", "Accept the selected flagged line"],
+    ["a", "Confirm the selected flagged line (asks for a reason); on a merge, keep yours"],
     ["s", "Setup view: the part as it sits for each machining setup"],
     ["← / →", "Previous / next setup (in setup view)"],
     ["c", "Colour faces: material, setups, features"],
@@ -32,73 +33,140 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
   );
 }
 
-function describe(d: Draft, l: LineRef): { label: string; reasons: string[] } {
-  if (l.kind === "op") {
-    const o = d.routing.operations.find((x) => x.seq === l.seq)!;
-    return { label: `Op ${o.seq} ${o.work_center_id} — ${o.description}`, reasons: o.confidence.reasons };
-  }
-  const c = d.inspection.characteristics.find((x) => x.id === l.id)!;
-  return { label: `${c.id} — ${c.description}`, reasons: c.confidence.reasons };
+function reasonsFor(d: Draft, ref: string): string[] {
+  if (ref === "drawing") return d.drawing.confidence.reasons;
+  const l = ref.startsWith("op:") ? d.routing.operations.find((x) => `op:${x.seq}` === ref)
+    : d.inspection.characteristics.find((x) => `char:${x.id}` === ref);
+  return l?.confidence.reasons ?? [];
 }
 
+/** Approval: critical lines and the drawing are confirmed one by one with their own
+ * reason; the other flagged lines share one reason (any line can carry its own). */
 export function ApproveDialog(props: {
   draft: Draft;
-  flagged: LineRef[];
+  me: Me | null;
   reviewer: string;
   onClose: () => void;
-  onApprove: (accept: string[]) => Promise<void>;
+  /** returns an error message to show, or null */
+  onApprove: (accept: AcceptItem[], reason: string) => Promise<string | null>;
 }) {
-  const { draft, flagged } = props;
+  const { draft } = props;
   const questions = draft.routing.questions;
-  const drawingFlag = !draft.drawing.confidence.ready;
-  const needsAccept = flagged.length > 0 || drawingFlag;
-  const blocked = questions.length > 0; // questions cannot be accepted, only answered
-  const [ack, setAck] = useState(false);
+  const merges = pendingMerges(draft);
+  const refs = acceptableRefs(draft);
+  const each = refs.filter((r) => needsConfirm(draft, r));
+  const bulk = refs.filter((r) => !needsConfirm(draft, r));
+  const user = props.me?.mode === "local" || !props.me ? props.reviewer : props.me.user ?? "";
+  const approver = !props.me || props.me.roles.includes("approver");
+  const blocked = questions.length > 0 || merges.length > 0 || !approver;
+
+  const [shared, setShared] = useState(recentReason());
+  const [own, setOwn] = useState<Record<string, string>>({});
+  const [ownOpen, setOwnOpen] = useState<Set<string>>(new Set());
+  const [checked, setChecked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const sharedOk = reasonOk(shared);
+  const missingEach = each.filter((r) => !checked.has(r) || !reasonOk(own[r]));
+  const missingBulk = bulk.filter((r) => !reasonOk(own[r]) && !sharedOk);
+  const ready = !blocked && missingEach.length === 0 && missingBulk.length === 0;
+  const n = refs.length;
+
+  const submit = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    setErr(null);
+    const items: AcceptItem[] = refs.map((ref) => {
+      const r = reasonOk(own[ref]) ? own[ref].trim() : undefined;
+      return each.includes(ref) ? { ref, reason: r, confirm: true } : r ? { ref, reason: r } : { ref };
+    });
+    if (sharedOk) rememberReason(shared);
+    try { setErr(await props.onApprove(items, sharedOk ? shared.trim() : "")); } finally { setBusy(false); }
+  };
+
+  const toggle = (set: Set<string>, ref: string) => { const s = new Set(set); if (s.has(ref)) s.delete(ref); else s.add(ref); return s; };
 
   return (
     <Dialog
-      title={needsAccept ? "Approve with flagged lines" : "Approve draft"}
+      title={n ? `Approve with ${n} flagged line${n > 1 ? "s" : ""}` : "Approve draft"}
       onClose={props.onClose}
-      wide={needsAccept}
+      wide={n > 0}
       footer={<>
+        {!blocked && n > 0 && !ready && (
+          <span className="faint foot-note">
+            {[missingEach.length ? `${missingEach.length} to confirm` : "", missingBulk.length ? `${missingBulk.length} need a reason` : ""].filter(Boolean).join(" · ")}
+          </span>
+        )}
         <button className="btn" onClick={props.onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || blocked || (needsAccept && !ack)}
-          onClick={async () => { setBusy(true); try { await props.onApprove(acceptableRefs(draft)); } finally { setBusy(false); } }}>
-          {needsAccept ? "Accept flagged and approve" : "Approve"}
+        <button className="btn primary" disabled={busy || !ready} onClick={() => void submit()}>
+          {n ? `Accept ${n} line${n > 1 ? "s" : ""} and approve` : "Approve"}
         </button>
       </>}
     >
-      <p style={{ marginTop: 0 }}>
+      <div className="signer">
+        <span>Approving as <b>{user || "—"}</b></span>
+        {props.me && props.me.mode !== "local" && <span className="faint">{props.me.roles.join(", ")}</span>}
+        {props.me?.mode === "local" && <span className="chip neutral" title={props.me.label ?? undefined}>Local mode</span>}
+      </div>
+      <p style={{ marginTop: 0 }} className="muted">
         {draft.part.part_number} rev {draft.part.revision}: {draft.routing.operations.length} operations, {draft.inspection.characteristics.length} characteristics.
-        Approved by <b>{props.reviewer}</b>. The approval is signed with a hash of the draft; any later edit revokes it.
+        The approval is signed with a hash of the draft; any later edit revokes it.
       </p>
-      {blocked && (
+      {!approver && <div className="err-box">Approval needs the approver role. {props.me?.user} has: {props.me?.roles.join(", ") || "no roles"}.</div>}
+      {err && <div className="err-box">{err}</div>}
+      {questions.length > 0 && (
         <div className="err-box">
           Answer the open question{questions.length > 1 ? "s" : ""} on the Questions tab first. Questions cannot be accepted as drafted.
           <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{questions.map((q) => <li key={q}>{q}</li>)}</ul>
         </div>
       )}
-      {needsAccept && (
-        <>
-          <div className="warn-box">These items are still flagged. Approving records that you accept them as drafted.</div>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
-            {flagged.map((l, i) => {
-              const d = describe(draft, l);
-              return (
-                <li key={i} style={{ marginBottom: 6 }}>
-                  {d.label}
-                  {d.reasons.length > 0 && <ul className="reasons" style={{ fontSize: 12 }}>{d.reasons.map((r, j) => <li key={j}>{r}</li>)}</ul>}
-                </li>
-              );
-            })}
-            {drawingFlag && <li style={{ marginBottom: 6 }}>Drawing<ul className="reasons" style={{ fontSize: 12 }}>{draft.drawing.confidence.reasons.map((r, j) => <li key={j}>{r}</li>)}</ul></li>}
+      {merges.length > 0 && (
+        <div className="err-box">
+          A re-draft changed {merges.length} value{merges.length > 1 ? "s" : ""} you edited. Keep yours or take the re-draft on each line first.
+          <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{[...new Set(merges.map((m) => m.ref))].map((r) => <li key={r}>{refLabel(draft, r)}</li>)}</ul>
+        </div>
+      )}
+      {each.length > 0 && (
+        <section className="acc">
+          <div className="acc-h">Confirm each <span className="faint">critical lines and the drawing: own check, own reason</span></div>
+          {each.map((ref) => (
+            <div key={ref} className={`acc-row each${checked.has(ref) && reasonOk(own[ref]) ? " done" : ""}`}>
+              <label className="acc-l">
+                <input type="checkbox" checked={checked.has(ref)} onChange={() => setChecked((s) => toggle(s, ref))} />
+                <span><b>{refLabel(draft, ref)}</b>
+                  {reasonsFor(draft, ref).length > 0 && <span className="acc-why">{reasonsFor(draft, ref).join("; ")}</span>}
+                </span>
+              </label>
+              <ReasonField compact value={own[ref] ?? ""} placeholder="Reason for this line"
+                onChange={(v) => { setOwn((o) => ({ ...o, [ref]: v })); if (reasonOk(v)) setChecked((s) => new Set(s).add(ref)); }} />
+            </div>
+          ))}
+        </section>
+      )}
+      {bulk.length > 0 && (
+        <section className="acc">
+          <div className="acc-h">Accept as drafted <span className="faint">{bulk.length} line{bulk.length > 1 ? "s" : ""}, one shared reason</span></div>
+          <ReasonField value={shared} onChange={setShared} onSubmit={() => void submit()} placeholder="Shared reason for these lines" />
+          <ul className="acc-list">
+            {bulk.map((ref) => (
+              <li key={ref}>
+                <div className="acc-li">
+                  <span className="acc-name">{refLabel(draft, ref)}
+                    {reasonsFor(draft, ref).length > 0 && <span className="acc-why">{reasonsFor(draft, ref).join("; ")}</span>}
+                  </span>
+                  <button className="btn small ghost" onClick={() => setOwnOpen((s) => toggle(s, ref))}>
+                    {ownOpen.has(ref) ? "Use shared" : "Own reason"}
+                  </button>
+                </div>
+                {ownOpen.has(ref) && (
+                  <ReasonField compact value={own[ref] ?? ""} placeholder="Reason for this line"
+                    onChange={(v) => setOwn((o) => ({ ...o, [ref]: v }))} />
+                )}
+              </li>
+            ))}
           </ul>
-          <label className="check">
-            <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-            <span>I reviewed the flagged items and accept them as drafted.</span>
-          </label>
-        </>
+        </section>
       )}
     </Dialog>
   );

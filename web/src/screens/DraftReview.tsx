@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DraftPending, api, fileName } from "../api";
-import type { CharacteristicPatch, Draft, OperationPatch, Vec3 } from "../types";
-import { countFlags, facesFor, flaggedLines, lineKey, type LineRef } from "../flags";
+import { ApiError, DraftPending, api, fileName } from "../api";
+import type { CharacteristicPatch, Draft, Me, OperationPatch, Vec3 } from "../types";
+import { countFlags, facesFor, flaggedLines, lineKey, mergesFor, pendingMerges, type AnswerField, type LineRef } from "../flags";
+import { ConfirmLineDialog } from "../components/Review";
 import { Viewer, type ColorGroup, type ColorMode } from "../components/Viewer";
 import { KIND_LABEL, kindColor, machiningSetups, setupColor } from "../setups";
 import { StatusChip } from "../components/Chips";
@@ -97,7 +98,7 @@ function parseKey(k: string | null): LineRef | null {
   return null;
 }
 
-export function DraftReview(props: { id: string; reviewer: string; toast: (msg: string, err?: boolean) => void }) {
+export function DraftReview(props: { id: string; reviewer: string; me: Me | null; toast: (msg: string, err?: boolean) => void }) {
   const { id, toast } = props;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -106,6 +107,8 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const [editing, setEditing] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<null | "approve" | "release" | "keys">(null);
+  /** the flagged line being confirmed as drafted (asks for a reason) */
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
 
   const [pending, setPending] = useState<{ state: string; error: string | null } | null>(null);
   const load = useCallback(async () => {
@@ -129,6 +132,12 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   }, [toast]);
 
   const flags = useMemo(() => (draft ? countFlags(draft) : null), [draft]);
+  const merges = useMemo(() => (draft ? pendingMerges(draft) : []), [draft]);
+  const mergeRefs = merges.map((m) => m.ref).join(",");
+  useEffect(() => {
+    if (!mergeRefs) return;
+    setExpanded((s) => { const n = new Set(s); for (const r of mergeRefs.split(",")) n.add(r); return n; });
+  }, [mergeRefs]);
   const flagged = useMemo(() => (draft ? flaggedLines(draft) : []), [draft]);
   const sel = parseKey(selected);
   const faces = useMemo(() => (draft ? facesFor(draft, sel) : []), [draft, selected]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -186,20 +195,49 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
     await run(async () => (await api()).patchCharacteristic(id, cid, patch));
   }, [id, run]);
 
-  const accept = useCallback(async (key: string) => {
+  /** Confirm a line (PATCH with a reason) and move on to the next flagged line. */
+  const confirmLine = useCallback(async (key: string, patch: Record<string, unknown>, advance = true) => {
     const l = parseKey(key);
-    if (!l || !draft || locked) return;
+    if (!l || !draft || locked) return false;
     const idx = flagged.findIndex((f) => lineKey(f) === key);
-    if (idx < 0) return;
-    const next = flagged[idx + 1] ?? flagged[idx - 1] ?? null;
+    const next = idx < 0 ? null : flagged[idx + 1] ?? flagged[idx - 1] ?? null;
     const ok = await run(async () => l.kind === "op"
-      ? (await api()).patchOperation(id, l.seq, { accept: true })
-      : (await api()).patchCharacteristic(id, l.id, { accept: true }));
-    if (ok) {
+      ? (await api()).patchOperation(id, l.seq, patch as OperationPatch)
+      : (await api()).patchCharacteristic(id, l.id, patch as CharacteristicPatch));
+    if (ok && advance) {
       setExpanded((s) => { const n = new Set(s); n.delete(key); return n; });
       if (next) goto(next);
     }
+    return ok;
   }, [draft, flagged, goto, id, locked, run]);
+
+  /** `a` / Accept line: a line with an open merge keeps the engineer's values;
+   * any other flagged line asks for a reason first. */
+  const accept = useCallback(async (key: string) => {
+    if (!draft || locked || !flagged.some((f) => lineKey(f) === key)) return;
+    if (mergesFor(draft, key).length) { await confirmLine(key, {}); return; }
+    setConfirmKey(key);
+  }, [draft, flagged, locked, confirmLine]);
+
+  /** Keep one value of a merge; stay on the line while it has other merges open. */
+  const resolveMerge = useCallback(async (key: string, patch: Record<string, unknown>) => {
+    const last = !draft || Object.keys(patch).length === 0 || mergesFor(draft, key).length <= 1;
+    await confirmLine(key, patch, last);
+  }, [draft, confirmLine]);
+
+  const answer = useCallback(async (field: AnswerField, value: string | number) => {
+    const before = draft ? pendingMerges(draft).length : 0;
+    let after = 0;
+    const ok = await run(async () => {
+      const d = await (await api()).answer(id, { [field]: value });
+      after = pendingMerges(d).length;
+      return d;
+    });
+    if (ok && after > before) {
+      toast(`Re-draft changed ${after} value${after > 1 ? "s" : ""} you edited: keep yours or take the re-draft`);
+    }
+    return ok;
+  }, [draft, id, run, toast]);
 
   // keyboard shortcuts
   useEffect(() => {
@@ -292,10 +330,13 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
 
   const p = draft.part;
   const blockers = flags.total + flags.questions;
+  const approver = !props.me || props.me.roles.includes("approver");
+  const firstMerge = merges[0] ? parseKey(merges[0].ref) : null;
   const approveTip = blockers
     ? [flags.ops + flags.chars ? `${flags.ops + flags.chars} flagged line${flags.ops + flags.chars > 1 ? "s" : ""}` : "",
       flags.drawing ? "drawing flagged" : "",
-      flags.questions ? `${flags.questions} open question${flags.questions > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ")
+      flags.questions ? `${flags.questions} open question${flags.questions > 1 ? "s" : ""}` : "",
+      merges.length ? `${merges.length} re-draft merge${merges.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ")
     : "";
 
   const selLabel = (() => {
@@ -370,6 +411,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const tabProps = {
     draft, selectedKey: selected, onSelect: select, editingKey: editing, onEditingChange: setEditing,
     expanded, onToggleExpand: toggleExpand, onAccept: (k: string) => void accept(k), locked,
+    onResolve: (k: string, patch: Record<string, unknown>) => void resolveMerge(k, patch),
     hoveredKey: hovered, onHover: setHovered,
   };
 
@@ -393,19 +435,29 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
         <ReviewProgress draft={draft} />
         <FlagCounter n={flags.total} accepted={!!draft.approved_by} />
         {flags.questions > 0 && <span className="flagcount has" title="Open questions">{flags.questions} question{flags.questions > 1 ? "s" : ""}</span>}
+        {firstMerge && (
+          <button className="flagcount has merge" title="A re-draft changed values you edited: keep yours or take the re-draft"
+            onClick={() => goto(firstMerge)}>
+            <span className="n">{merges.length}</span> to merge
+          </button>
+        )}
         <button className="btn ghost" title="Keyboard shortcuts (?)" onClick={() => setDialog("keys")}><kbd>?</kbd></button>
         {(draft.status === "drafted" || draft.status === "in_review") && (
           <>
             {flags.total > 0 && (
-              <button className="btn warn" onClick={() => setDialog("approve")}>Accept flagged…</button>
+              <span className="tip" data-tip={!approver ? "Approval needs the approver role" : undefined}>
+                <button className="btn warn" disabled={!approver} onClick={() => setDialog("approve")}>Accept flagged…</button>
+              </span>
             )}
-            <span className="tip" data-tip={blockers ? `Resolve first: ${approveTip}` : undefined}>
-              <button className="btn primary" disabled={blockers > 0} onClick={() => setDialog("approve")}>Approve</button>
+            <span className="tip" data-tip={!approver ? "Approval needs the approver role" : blockers ? `Resolve first: ${approveTip}` : undefined}>
+              <button className="btn primary" disabled={blockers > 0 || !approver} onClick={() => setDialog("approve")}>Approve</button>
             </span>
           </>
         )}
         {(draft.status === "approved" || draft.status === "releasing" || (draft.status === "failed" && !!draft.approved_by)) && (
-          <button className="btn primary" onClick={() => setDialog("release")}>Release…</button>
+          <span className="tip" data-tip={!approver ? "Release needs the approver role" : undefined}>
+            <button className="btn primary" disabled={!approver} onClick={() => setDialog("release")}>Release…</button>
+          </span>
         )}
       </div>
 
@@ -478,7 +530,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           )}
           {tab === "questions" && (
             <QuestionsTab draft={draft} locked={locked}
-              onAnswer={async (field, value) => run(async () => (await api()).answer(id, { [field]: value }))} />
+              onAnswer={answer} />
           )}
           {tab === "history" && <HistoryTab draft={draft} />}
         </div>
@@ -488,14 +540,23 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
       {dialog === "approve" && (
         <ApproveDialog
           draft={draft}
-          flagged={flagged}
+          me={props.me}
           reviewer={props.reviewer}
           onClose={() => setDialog(null)}
-          onApprove={async (accept) => {
-            const ok = await run(async () => (await api()).approve(id, accept));
-            if (ok) { setDialog(null); setSelected(null); toast("Draft approved"); }
+          onApprove={async (items, reason) => {
+            try {
+              setDraft(await (await api()).approve(id, items, reason || undefined));
+            } catch (e) {
+              return e instanceof ApiError ? e.message : String((e as Error).message ?? e);
+            }
+            setDialog(null); setSelected(null); toast("Draft approved");
+            return null;
           }}
         />
+      )}
+      {confirmKey && (
+        <ConfirmLineDialog draft={draft} refKey={confirmKey} onClose={() => setConfirmKey(null)}
+          onConfirm={async (reason) => { const key = confirmKey; setConfirmKey(null); await confirmLine(key, { reason }); }} />
       )}
       {dialog === "release" && (
         <ReleaseDialog draft={draft} onClose={() => { setDialog(null); void load(); }} onDone={() => void load()} />
