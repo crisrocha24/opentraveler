@@ -36,6 +36,20 @@ visual findings: the linter cannot see everything.
 Each rule below is marked **[L]** when the linter checks it, **[L~]** when the
 linter checks part of it, or **[V]** when only the visual review can check it.
 
+### Running the linter
+
+```
+python -m mfgr.drawing_lint SHEET.svg --meta examples/hero/<part>.meta.json \
+    --plan plan.json --drawing drawing.json --geometry geometry.json [--json]
+```
+
+All inputs other than the SVG are optional. The exit status is 0 when the
+linter's share of the gate passes. `scripts/review_drawings.py` regenerates
+every hero and test sheet, lints each one, and renders full-sheet and quadrant
+PNGs for the visual review. The linter reads only what the printed sheet shows:
+line weights and dash patterns (ISO 128 line types), text, arrowheads and
+balloons. It does not trust the generator's own self-checks.
+
 ---
 
 ## 1. Completeness (CMP)
@@ -84,9 +98,9 @@ linter checks part of it, or **[V]** when only the visual review can check it.
 | LAY-01 | Text height on the printed sheet is at least 3.5 mm for dimensions, notes, balloons and view labels. Text height here means the font size as set. The capital height must also be at least 2.5 mm. Title block field labels may be smaller, but not below 1.8 mm. | major | [L] |
 | LAY-02 | No text overlaps other text, a balloon, or view geometry. | major | [L] |
 | LAY-03 | No line runs through text. Dimension lines break for their value. | major | [L] |
-| LAY-04 | Leaders do not cross each other. Leaders and dimension lines cross extension lines only where it cannot be avoided. | major | [L] |
-| LAY-05 | Leaders are inclined (not horizontal or vertical), start from the beginning or end of the text, and end with an arrow on an outline or a dot inside a surface. | minor | [L] |
-| LAY-06 | Balloons do not touch each other, the geometry, or text, and sit close to the dimension or feature they identify. | major | [L] |
+| LAY-04 | Leaders do not cross each other (major). Leaders and dimension lines cross extension lines only where it cannot be avoided (minor). | major / minor | [L] |
+| LAY-05 | Every arrowhead ends on something: an outline, an extension line, or (for a leader to a surface) a dot inside it. An arrow that touches nothing is major. Leaders are inclined (not horizontal or vertical) and start from the beginning or end of the text (minor). | major / minor | [L~] |
+| LAY-06 | Balloons do not touch each other, the geometry, text, or any dimension, extension or centre line, and sit close to the dimension or feature they identify. | major | [L] |
 | LAY-07 | Sheet use: the views, with their dimensions and notes, fill 40 to 75% of the drawing area (the frame less the title block). Below 40% the scale is too small or the sheet too big. Above 75% the sheet is crowded. | major | [L] |
 | LAY-08 | The scale is from the standard series (1:1, 1:2, 1:5, 1:10, 1:20, 1:50, 1:100, 2:1, 5:1, 10:1, 20:1) and is the largest that gives a clear sheet. Every view at a scale other than the sheet scale states its own scale. | minor | [L] |
 | LAY-09 | Spacing: the first row of dimensions sits about 10 mm from the outline. Later rows sit 6 to 8 mm apart. Smaller dimensions sit inside larger ones, so that extension lines do not cross dimension lines. | minor | [V] |

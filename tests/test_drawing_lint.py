@@ -390,6 +390,11 @@ def test_balloon_overlaps(tmp_path):
     assert sum(1 for v in found if v.rule == "LAY-06") == 2
 
 
+def test_balloon_on_an_extension_line(tmp_path):
+    sh = Sheet().plate().balloon("1", ["C001"], 300, 215)  # the 260 extension line runs through it
+    assert any(v.rule == "LAY-06" and "crossed" in v.message for v in run(sh, tmp_path))
+
+
 def test_sheet_fill(tmp_path):
     low = run(Sheet().plate(40, 40, 120, 100), tmp_path)
     assert any(v.rule == "LAY-07" and "below" in v.message for v in low)

@@ -553,6 +553,9 @@ def _section_required(ctx: Ctx) -> str | None:
             return f"{f.get('id')}: a {pr['depth']:g} mm deep cavity"
         if k in ("groove", "internal_groove", "keyway"):
             return f"{f.get('id')}: {k.replace('_', ' ')}"
+        for flag, what in (("groove", "a groove"), ("keyed", "a keyed bore"), ("keyway", "a keyway")):
+            if pr.get(flag):
+                return f"{f.get('id')}: {what}, which only a section can dimension properly"
     if not geo and not meta.get("tolerances"):
         for v in ctx.principal_views():
             hid, vis = v.length("hidden"), v.length("visible")
@@ -826,11 +829,22 @@ def rule_lay06_balloons(ctx: Ctx) -> list[Violation]:
                 out.append(Violation("LAY-06", Severity.major, f"balloons {a.label} and {b.label} overlap",
                                      (a.cx, a.cy)))
     geo = [s for s in sm.segs if s.cls in ("visible", "hidden")]
+    ann = [s for s in sm.segs if s.cls in ("thin", "center")]
     for b in bs:
         inner = inflate(b.box, -0.3)
+        round_ = abs((b.box[2] - b.box[0]) - (b.box[3] - b.box[1])) < 0.2
+
+        def enters(s: Seg) -> bool:
+            if round_:
+                return point_seg_dist(b.cx, b.cy, s) < b.r - 0.4
+            return seg_hits_rect(s.x1, s.y1, s.x2, s.y2, inflate(b.box, -0.4))
+
         if any(seg_hits_rect(s.x1, s.y1, s.x2, s.y2, inner) for s in geo):
             out.append(Violation("LAY-06", Severity.major, f"balloon {b.label} sits on the part geometry",
                                  (b.cx, b.cy)))
+        elif any(enters(s) for s in ann):
+            out.append(Violation("LAY-06", Severity.major, f"balloon {b.label} is crossed by a dimension, extension "
+                                                           "or centre line", (b.cx, b.cy)))
     return out
 
 
