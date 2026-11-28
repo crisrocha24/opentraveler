@@ -204,15 +204,17 @@ def assert_ready(dwg, plan):
 
 
 def assert_one_balloon_per_dimension(dwg):
-    """A dimension text carries one balloon, however many characteristics it covers."""
-    by_text: dict[tuple[str, str], set[int]] = {}
+    """Every characteristic has its own number; the characteristics of one plain
+    dimension are numbered consecutively, so they read as one range balloon."""
+    by_text: dict[tuple[str, str], list[int]] = {}
     for d in dwg.dimensions:
         if d.characteristic_id and d.balloon:
-            by_text.setdefault((d.view, d.text), set()).add(d.balloon)
+            by_text.setdefault((d.view, d.text), []).append(d.balloon)
+    seen = [d.balloon for d in dwg.dimensions if d.characteristic_id and d.balloon]
+    assert len(seen) == len(set(seen)), "a balloon number is shared by two characteristics"
     for k, nums in by_text.items():
-        # a callout line may hold several values (each its own balloon); a plain value one
         if not any(ch in k[1] for ch in " X"):
-            assert len(nums) == 1, (k, nums)
+            assert sorted(nums) == list(range(min(nums), max(nums) + 1)), (k, nums)
 
 
 def texts(dwg):

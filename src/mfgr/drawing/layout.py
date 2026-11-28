@@ -671,6 +671,19 @@ class Layout:
                 a = t.to_sheet(u0 + us[0] + c, base + v)
                 b = t.to_sheet(u0 + us[-1] + c, base + v)
                 self.sheet.add(Line(a[0], a[1], b[0], b[1], layer=DIMS, style="thin", owner=own))
+            cells = [p.strip() for p in t.s.split("│")[1:-1]]
+            if t.rot == 0 and len(cells) == len(us) - 1 and t in self.sheet.prims:
+                # one text per compartment between real wall lines (as a CAD frame is
+                # exported): a reader finds the symbol, the zone and each datum letter
+                self.sheet.prims.remove(t)
+                for i, u in enumerate(us):
+                    a = t.to_sheet(u0 + u + c, base - 0.45 * t.size)
+                    b = t.to_sheet(u0 + u + c, base + 1.05 * t.size)
+                    self.sheet.add(Line(a[0], a[1], b[0], b[1], layer=DIMS, style="thin", owner=own))
+                for i, cell in enumerate(cells):
+                    xm = t.to_sheet(u0 + (us[i] + us[i + 1]) / 2 + c, 0)[0]
+                    self.sheet.add(Text(xm, t.y, cell, t.size, layer=t.layer, anchor="middle", owner=t.owner,
+                                        kind=t.kind, tag=t.tag))
             if len(us) == 2 and k >= 2 and not texts[k - 1].s.strip():
                 above = texts[k - 2]
                 xm = t.to_sheet(u0 + (us[0] + us[-1]) / 2 + c, 0)[0]

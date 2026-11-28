@@ -17,7 +17,7 @@ from .engineer import engineer_dims
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
 from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
-from .sheet import Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
+from .sheet import SYMBOLS, Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
 from .gdt import apply_gdt
 from .section import apply_section, plan_section
@@ -230,7 +230,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     lay.draw_view(iso, hidden=False)
     if True:  # every sheet names its pictorial view and its scale
         ir = iso.sheet_rect()
-        lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 2.5,
+        lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 3.0,
                       anchor="middle", owner="label", kind="label"))
     for vname, cx, cy, rr in b.centermarks:
         if vname in names:
@@ -321,8 +321,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
 def number_balloons(anns: list[Ann], plan: InspectionPlan, names: list[str]) -> dict[str, int]:
     """Balloon numbers follow the drawing (view by view, reading order) so that the
     characteristics of one callout get consecutive numbers and collapse into a
-    single range balloon. One displayed value gets one number, shared by every
-    characteristic it stands for."""
+    single range balloon. Every characteristic has its own number (AS9102)."""
     order = {n: i for i, n in enumerate(names)}
     plan_idx = {c.id: i for i, c in enumerate(plan.characteristics)}
 
@@ -343,12 +342,12 @@ def number_balloons(anns: list[Ann], plan: InspectionPlan, names: list[str]) -> 
         units = [sorted((c.id for c in v.chars), key=lambda c: plan_idx.get(c, 0)) for v in a.values()]
         units = [u for u in units if u] + [[c.id] for c in a.extra_chars]
         for u in units:
-            new = [c for c in u if c not in out]
-            if not new:
-                continue
-            n += 1
-            for c in new:
-                out[c] = n
+            # every characteristic its own number; one value's characteristics are
+            # consecutive, so they read as one range balloon
+            for c in u:
+                if c not in out:
+                    n += 1
+                    out[c] = n
     for c in plan.characteristics:  # anything not placed keeps a number too
         if c.id not in out:
             n += 1
@@ -605,6 +604,13 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
             if pl is None:
                 continue
             for t in pl.texts:
+                if "│" in t.s:  # a frame: one text per compartment
+                    miss = [p.strip() for p in t.s.split("│")[1:-1] if p.strip() and p.strip() not in dxf_texts
+                            and not all(ch in SYMBOLS or ch == " " for ch in p)]  # symbols are strokes
+                    if miss:
+                        out_ok = False
+                        reasons.append(f"DXF is missing frame cell(s) {miss}")
+                    continue
                 if t.s.strip() and t.s not in dxf_texts:
                     out_ok = False
                     reasons.append(f"DXF is missing text '{t.s}'")
