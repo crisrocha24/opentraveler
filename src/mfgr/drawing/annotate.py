@@ -886,6 +886,11 @@ class Builder:
                     L = None
                     if len(g) == 1 and self._step_dims(g0):
                         continue  # two linear dimensions where the step is seen edge-on
+                    if P(pp, "length") and W is not None:
+                        # floor not edge-on anywhere: called out as the recess it is, by its
+                        # floor size and depth (a 'WIDE STEP' names no feature)
+                        L = P(pp, "length")
+                        word = "RECESS"
                 if L is not None and W is not None:
                     first += [Val(L, feature_ids=fid), " X ", Val(W, feature_ids=fid), f" {word}"]
                 elif W is not None:
