@@ -83,6 +83,8 @@ def frame_for(name: str, A, V) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         x, y = A, F
     elif name == "left":  # left of the front view, front face to the right
         x, y = F, V
+    elif name == "rear":  # right of the right view
+        x, y = -A, V
     elif name == "iso":
         z = _n(F + A + V)  # viewer front-right-top
         x = _n(np.cross(V, z))

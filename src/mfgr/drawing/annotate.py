@@ -174,7 +174,7 @@ def _vec(v) -> np.ndarray | None:
     return None if v is None else np.array([v.x, v.y, v.z])
 
 
-VIEW_PREF = ("top", "front", "right", "bottom", "left")
+VIEW_PREF = ("top", "front", "right", "bottom", "left", "rear")
 
 
 def hole_visible(view: View, ft: Feature) -> bool:

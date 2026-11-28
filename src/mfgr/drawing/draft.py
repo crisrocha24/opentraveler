@@ -6,10 +6,12 @@ import datetime as _dt
 import os
 from fractions import Fraction
 
+from mfgr.model import FeatureKind
 from mfgr.model import Confidence, Drawing, DrawingDimension, InspectionPlan, PartGeometry, PartInput
 
 from .annotate import (HOLE_KINDS, Ann, Builder, Val, _vec, bind, choose_orientation, hole_visible,
                        is_note_characteristic, view_for_axis)
+from .annotate import P
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
 from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
@@ -57,11 +59,11 @@ def _extra_views(shape, geo: PartGeometry, views: dict[str, View], orient, names
         v = view_for_axis(main, _vec(ft.axis), ft)
         if v is None or hole_visible(v, ft):
             continue
-        opp = {"top": "bottom", "right": "left"}.get(v.name)
+        opp = {"top": "bottom", "right": "left", "front": "rear"}.get(v.name)
         if opp:
             want.setdefault(opp, []).append(ft)
     out = []
-    for name in ("bottom", "left"):
+    for name in ("bottom", "left", "rear"):
         if name not in want:
             continue
         v = project_view(shape, name, orient.A, orient.V)
@@ -108,11 +110,12 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         return out
 
     zero = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
-    has_bottom, has_left = "bottom" in names, "left" in names
+    has_bottom, has_left, has_rear = "bottom" in names, "left" in names, "rear" in names
     bf, br = bands_for("front"), bands_for("right")
     bt = bands_for("top") if has_top else zero
     bb = bands_for("bottom") if has_bottom else zero
     bl = bands_for("left") if has_left else zero
+    bq = bands_for("rear") if has_rear else zero
     f, r, iso = views["front"], views["right"], views["iso"]
     t = views["top"]
     wf, hf = f.size
@@ -133,7 +136,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             yf = max(yf, yb + hb * s + bb["top"] + bf["bottom"] + VIEW_GAP)
         xr = xf + wf * s + bf["right"] + br["left"] + VIEW_GAP
         yt = yf + hf * s + bf["top"] + bt["bottom"] + VIEW_GAP
-        pos = {"front": (xf, yf), "right": (xr, yf), "top": (xf, yt), "bottom": (xf, yb), "left": (xl, yf)}
+        xq = xr + wr * s + br["right"] + bq["left"] + VIEW_GAP
+        pos = {"front": (xf, yf), "right": (xr, yf), "top": (xf, yt), "bottom": (xf, yb), "left": (xl, yf),
+               "rear": (xq, yf)}
         env = {
             "front": (xf - bf["left"], yf - bf["bottom"], xf + wf * s + bf["right"], yf + hf * s + bf["top"]),
             "right": (xr - br["left"], yf - br["bottom"], xr + wr * s + br["right"], yf + hf * s + br["top"]),
@@ -142,6 +147,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             env["top"] = (xf - bt["left"], yt - bt["bottom"], xf + wf * s + bt["right"], yt + ht * s + bt["top"])
         if has_bottom:
             env["bottom"] = (xf - bb["left"], yb - bb["bottom"], xf + wf * s + bb["right"], yb + hb * s + bb["top"])
+        if has_rear:
+            env["rear"] = (xq - bq["left"], yf - bq["bottom"], xq + wf * s + bq["right"], yf + hf * s + bq["top"])
         if has_left:
             env["left"] = (xl - bl["left"], yf - bl["bottom"], xl + wl * s + bl["right"], yf + hf * s + bl["top"])
         return pos, env
@@ -182,9 +189,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     regions = []
     if has_top:
         regions.append((env["top"][2] + VIEW_GAP, max(env["right"][3], tb[3]) + VIEW_GAP, frame[2] - 8, frame[3] - 8))
-    regions.append((env["right"][0], max(env["right"][3], env["front"][3], tb[3]) + VIEW_GAP, frame[2] - 8,
+    regions.append((env["right"][0], max(env["right"][3], env["front"][3], env.get("rear", env["right"])[3], tb[3]) + VIEW_GAP, frame[2] - 8,
                     frame[3] - 8))
-    regions.append((env["right"][2] + VIEW_GAP, tb[3] + VIEW_GAP, frame[2] - 8, frame[3] - 8))
+    regions.append((env.get("rear", env["right"])[2] + VIEW_GAP, tb[3] + VIEW_GAP, frame[2] - 8, frame[3] - 8))
     iw, ih = iso.size
     iso_s, reg = None, None
     for cand in [c for c in SCALES if c <= s]:
@@ -403,6 +410,13 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     # over-dimensioning: a full chain plus the overall -> drop one unbound chain link,
     # or show the overall as reference.
     chain = [a for a in b.anns if a.omittable]
+    # a link that is only the width of a chamfer is already given by the chamfer note
+    cw = {round(P(f.params, "width", "size") or -1.0, 3) for f in geo.features if f.kind == FeatureKind.chamfer}
+    by_chamfer = [a for a in chain if not a.char_ids and len(a.values()) == 1 and round(a.values()[0].nominal, 3) in cw]
+    for a in by_chamfer:
+        b.anns.remove(a)
+    if by_chamfer:
+        chain = []  # the chain now has gaps: the overall is not redundant
     if chain:
         free = [a for a in chain if not a.char_ids]
         if free:
@@ -451,6 +465,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     ht = ht if "top" in names else 0.0
     hb = views["bottom"].size[1] if "bottom" in names else 0.0
     wl = views["left"].size[0] if "left" in names else 0.0
+    wl += wf if "rear" in names else 0.0
     gw = 40 + (20 if wl else 0)
     gh = 40 + (20 if hb else 0)
     attempts = []
