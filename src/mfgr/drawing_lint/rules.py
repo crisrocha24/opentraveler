@@ -110,7 +110,7 @@ def numbers(s: str) -> list[NumTok]:
         v = float(txt)
         if sign:
             kind = "tol"
-        elif nxt2 in ("X ", "x ") or (nxt in "Xx" and b + 1 == len(s)):
+        elif (nxt2 in ("X ", "x ") or (nxt in "Xx" and b + 1 == len(s))) and "." not in txt:
             kind = "count"
         elif nxt == "°":
             kind = "angle"
@@ -183,7 +183,10 @@ def rule_tol01(ctx: Ctx) -> list[Violation]:
         crit = bool(rq.get("critical"))
         sev = Severity.critical if crit else Severity.major
         fit = next((w for w in re.split(r"[\s,;()]+", note) if _FIT.match(w)), None)
-        thr = _THREAD.search(name + " " + note) if re.search(r"\bthread\b|\bM\d", name + " " + note, re.I) else None
+        # a thread requirement says so, or carries a pitch or class; "M5 counterbore" is a clearance hole
+        thr = _THREAD.search(name + " " + note) if re.search(
+            r"\bthread|\btapped\b|\bM\d+(?:\.\d+)?\s*[x×X]\s*\d|\bM\d+(?:\.\d+)?\s*-\s*\d[A-Za-z]", name + " " + note,
+            re.I) else None
         gdt = nom == 0.0 or any(w in (name + " " + note).upper() for w in GDT_WORDS)
         want = f"{name} {_fmt(nom)}" + (f" {fit}" if fit else "") + (
             f" (+{_fmt(p)}/-{_fmt(m)})" if (p or m) else "")
@@ -202,7 +205,8 @@ def rule_tol01(ctx: Ctx) -> list[Violation]:
                 out.append(Violation("TOL-01", sev, f"geometric requirement '{name}' ({note or _fmt(p)}) has no "
                                                     "feature control frame or note on the sheet"))
             continue
-        cands = [t for t in pool if any(abs(n.value - nom) < 5e-4 and n.kind == "nominal" for n in numbers(t.s))]
+        kinds = ("nominal", "angle") if re.search(r"\bangle\b|°", name + " " + note, re.I) else ("nominal",)
+        cands = [t for t in pool if any(abs(n.value - nom) < 5e-4 and n.kind in kinds for n in numbers(t.s))]
         if not cands:
             out.append(Violation("TOL-01", sev, f"{want}: the value {_fmt(nom)} is not dimensioned anywhere"))
             continue
@@ -230,6 +234,9 @@ def rule_tol01(ctx: Ctx) -> list[Violation]:
                 good = True
             if good:
                 break
+        if not good and "angle" in kinds and p == m and any(
+                re.search(rf"ANGLES?\s*±\s*{re.escape(_fmt(p))}\s*°", t.s.upper()) for t in ctx.sheet.texts):
+            good = True  # the general angle tolerance is the requirement
         if not good:
             out.append(Violation("TOL-01", sev, f"{want}: shown without its tolerance (general tolerance would "
                                                 "apply)", _c(cands[0].box)))
@@ -255,21 +262,161 @@ def _gdt_present(ctx: Ctx, pool: list[Txt], tol: float, note: str) -> bool:
     return False
 
 
+def _diagonal(v: float, decimals: int) -> float | None:
+    """If v reads as a·√2 for a round a (a multiple of 0.5), return a."""
+    if decimals < 2:
+        return None
+    a = v / math.sqrt(2)
+    r = round(a * 2) / 2
+    if r > 0 and abs(a - r) <= 0.006 and abs(v - round(v * 4) / 4) > 1e-6:
+        return r
+    return None
+
+
 def rule_cmp04_decimals(ctx: Ctx) -> list[Violation]:
-    """CMP-04: a nominal with more than two decimals is a derived coordinate."""
+    """CMP-04: a nominal with more than two decimals, or one that is a round number
+    times √2, is a derived value (a tangent point, a diagonal, a chamfer hypotenuse)."""
     out = []
-    pool = ctx.texts("sheet")
+    pool = ctx.texts("sheet", "notes")
     for t in pool:
+        u = t.s.upper()
+        if t.region == "notes" and ("UNLESS" in u or "LINEAR" in u or "±" in u):
+            continue  # the general tolerance block
+        if any(w in u for w in GDT_WORDS):
+            continue  # a geometric tolerance value (0.003) is a zone, not a coordinate; TOL-08 covers the form
         grp = [n for g in _neighbours(t, pool) for n in numbers(g.s) if n.kind == "nominal"]
+        chamfer = "CHAMFER" in u
         for n in numbers(t.s):
+            if n.kind != "nominal":
+                continue
             limit_pair = any(o is not n and o.decimals >= 2 and 0 < abs(o.value - n.value) <= 1.0 for o in grp)
-            if n.kind == "nominal" and n.decimals > 2 and not limit_pair:
+            diag = _diagonal(n.value, n.decimals)
+            if chamfer and (diag is not None or n.decimals > 2):
+                leg = f"{_fmt(diag)} X 45°" if diag is not None else "the leg length X 45°"
+                out.append(Violation("CMP-04", Severity.major,
+                                     f"'{t.s}': {n.text} is the chamfer hypotenuse, not its leg; write {leg}",
+                                     _c(t.box)))
+                break
+            if n.decimals > 2 and not limit_pair:
                 out.append(Violation("CMP-04", Severity.major,
                                      f"'{t.s}': {n.text} has {n.decimals} decimals - a derived coordinate, not a "
                                      "design value; dimension the intent (bolt circle, angle, basic size)",
                                      _c(t.box)))
                 break
+            if diag is not None and not limit_pair and n.value >= 2:
+                out.append(Violation("CMP-04", Severity.major,
+                                     f"'{t.s}': {n.text} = {_fmt(diag)} x √2 - a diagonal derived from a square "
+                                     f"pattern or a 45° edge; dimension the design value ({_fmt(diag)})",
+                                     _c(t.box)))
+                break
     return out
+
+
+def rule_tol08_gdt_notes(ctx: Ctx) -> list[Violation]:
+    """TOL-08: geometric tolerances are feature control frames attached to the
+    feature, and datums are datum feature symbols - never notes."""
+    out = []
+    segs = ctx.sheet.segs
+    for t in ctx.texts("sheet", "notes"):
+        u = t.s.upper()
+        if "UNLESS" in u:
+            continue
+        word = next((w for w in GDT_WORDS if w in u), None)
+        if word and any(n.kind in ("nominal", "other") for n in numbers(t.s)) and not _boxed(t, segs):
+            out.append(Violation("TOL-08", Severity.major,
+                                 f"'{t.s}': {word.lower()} is written as text; draw a feature control frame "
+                                 "attached to the controlled feature, referencing datum feature symbols",
+                                 _c(t.box)))
+        m = re.search(r"\(\s*\d*\.?\d+\s*/\s*-\s*0(?:\.0+)?\s*\)", t.s)
+        if m:
+            out.append(Violation("TOL-08", Severity.major,
+                                 f"'{t.s}': '{m.group(0)}' gives a geometric tolerance a plus/minus suffix; a "
+                                 "geometric tolerance is a zone in its frame, with no limits after it", _c(t.box)))
+        if re.search(r"\bDATUMS?\s+[A-Z](\s*(AND|,|&)\s*[A-Z])*\s*(=|IS|ARE)", u):
+            out.append(Violation("TOL-08", Severity.major,
+                                 f"'{t.s}': a datum is defined in a note; attach a datum feature symbol to the "
+                                 "datum feature itself", _c(t.box)))
+    return out
+
+
+def _boxed(t: Txt, segs: list[Seg], pad: float = 3.0) -> bool:
+    """True if t sits in a frame: horizontal lines just above and below it that span
+    it, and vertical lines just left and right of it (a datum symbol or an FCF cell)."""
+    x0, y0, x1, y1 = t.box
+    hs = [s for s in segs if abs(s.y1 - s.y2) < 0.05 and min(s.x1, s.x2) <= x0 + 0.3 and max(s.x1, s.x2) >= x1 - 0.3]
+    vs = [s for s in segs if abs(s.x1 - s.x2) < 0.05 and min(s.y1, s.y2) <= y0 + 0.3 and max(s.y1, s.y2) >= y1 - 0.3]
+    above = any(y0 - pad <= s.y1 <= y0 + 0.2 for s in hs)
+    below = any(y1 - 0.2 <= s.y1 <= y1 + pad for s in hs)
+    left = any(x0 - pad <= s.x1 <= x0 + 0.2 for s in vs)
+    right = any(x1 - 0.2 <= s.x1 <= x1 + pad for s in vs)
+    return above and below and left and right
+
+
+def rule_con08_callouts(ctx: Ctx) -> list[Violation]:
+    """CON-08 / CMP-06: non-standard or misleading callout wording."""
+    out = []
+    for t in ctx.texts("sheet", "notes"):
+        u = t.s.upper()
+        if re.search(r"\bWIDE STEP\b", u):
+            out.append(Violation("CMP-06", Severity.major,
+                                 f"'{t.s}': 'WIDE STEP' is not a feature; a step is two located dimensions, and "
+                                 "this callout usually hides a misread feature (lug, slot, gusset, clamp slit)",
+                                 _c(t.box)))
+        if re.search(r"\bF\d{3}\b", t.s):
+            out.append(Violation("CON-08", Severity.major,
+                                 f"'{t.s}': an internal feature id is printed on the sheet; name the feature or "
+                                 "attach the requirement to it", _c(t.box)))
+        if "UNDERCUT" in u and "THREAD" in u and "DIN 509" in u:
+            out.append(Violation("CON-08", Severity.major,
+                                 f"'{t.s}': DIN 509 covers grinding undercuts, not thread undercuts; a thread "
+                                 "undercut is to DIN 76 (ISO 4755) and is dimensioned at the thread", _c(t.box)))
+        if re.search(r"\bDEEP FROM\b.*\bBORE WALL\b|\bFROM\b.*\bBORE WALL\b", u):
+            out.append(Violation("CMP-04", Severity.major,
+                                 f"'{t.s}': a hub keyway depth is given across the bore (bore + t2, e.g. 28.3), "
+                                 "measured from the opposite bore wall - not from the wall it is cut in",
+                                 _c(t.box)))
+    return out
+
+
+def rule_cmp01_turned_lengths(ctx: Ctx) -> list[Violation]:
+    """CMP-01 / CMP-02: on a turned part, the step lengths must cover the overall
+    length. Lengths measured between chamfers leave the chamfer widths undefined
+    and the chain no longer closes on the overall length."""
+    geo = ctx.geometry or {}
+    if not geo.get("is_rotational"):
+        return []
+    feats = geo.get("features") or []
+    turned = [f for f in feats if f.get("kind") == "turned_diameter" and f.get("location")
+              and (f.get("params") or {}).get("length")]
+    if len(turned) < 2:
+        return []
+    bb = geo.get("bbox") or {}
+    lo, hi = bb.get("min") or {}, bb.get("max") or {}
+    size = {k: (hi.get(k, 0) - lo.get(k, 0)) for k in "xyz"}
+    ax = "z"
+    a = turned[0].get("axis")
+    if a:
+        ax = max("xyz", key=lambda k: abs(a.get(k, 0)))
+    ivs = sorted((f["location"][ax] - f["params"]["length"] / 2, f["location"][ax] + f["params"]["length"] / 2)
+                 for f in turned)
+    z0, z1 = lo.get(ax, ivs[0][0]), hi.get(ax, ivs[-1][1])
+    gaps, cur = [], z0
+    for s, e in ivs:
+        if s - cur > 0.2:
+            gaps.append((cur, s))
+        cur = max(cur, e)
+    if z1 - cur > 0.2:
+        gaps.append((cur, z1))
+    total = sum(e - s for s, e in gaps)
+    if total <= 0.2:
+        return []
+    cham = [f for f in feats if f.get("kind") == "chamfer"]
+    why = " (each gap is a chamfer: the steps are measured between chamfers, not shoulder to shoulder)" \
+        if cham and len(cham) >= len(gaps) // 2 else ""
+    return [Violation("CMP-01", Severity.major,
+                      f"turned step lengths cover {size[ax] - total:g} of the {size[ax]:g} mm overall length; "
+                      f"{total:g} mm in {len(gaps)} gap(s) is undefined{why}. Dimension each step from the "
+                      "shoulder or end face so the chain closes on the overall length")]
 
 
 def rule_cmp07_operation(ctx: Ctx) -> list[Violation]:
@@ -385,7 +532,9 @@ def rule_tol04_datums(ctx: Ctx) -> list[Violation]:
     for m in re.finditer(r"\b([A-Z])-([A-Z])\b", src):
         want.update(m.groups())
     # letters used in frames drawn on the sheet: lone capital letters next to numbers
-    shown = {t.s for t in ctx.sheet.texts if t.region == "sheet" and re.fullmatch(r"[A-Z]", t.s)}
+    # a datum feature symbol is a boxed letter; a section or view letter is not
+    shown = {t.s for t in ctx.sheet.texts if t.region == "sheet" and re.fullmatch(r"[A-Z]", t.s)
+             and _boxed(t, ctx.sheet.segs)}
     out = []
     for L in sorted(want):
         if L not in shown:
@@ -398,9 +547,9 @@ def rule_tol06_finish(ctx: Ctx) -> list[Violation]:
     meta = ctx.meta or {}
     src = " ".join(meta.get("notes") or []) + " ; " + (meta.get("finish") or "")
     out = []
-    for m in re.finditer(r"Ra\s*(\d+(?:\.\d+)?)", src):
+    for m in re.finditer(r"Ra\s*(\d+(?:\.\d+)?)", src, re.I):
         v = m.group(1)
-        pat = re.compile(rf"(Ra\s*{re.escape(v)}\b)|(^{re.escape(v)}$)")
+        pat = re.compile(rf"(Ra\s*{re.escape(v)}\b)|(^{re.escape(v)}$)", re.I)
         in_sheet = any(pat.search(t.s) for t in ctx.sheet.texts if t.region in ("sheet", "notes"))
         in_tb = any(pat.search(t.s) for t in ctx.sheet.texts if t.region == "title")
         if in_sheet:
@@ -602,9 +751,35 @@ def rule_con06_section(ctx: Ctx) -> list[Violation]:
     if label and not hatch:
         out.append(Violation("CON-06", Severity.major, "a section is labelled but nothing is hatched",
                              _c(label[0].box)))
-    if label and not any(s.cls == "cutting" for s in sm.segs):
+    if label and not any(s.cls == "cutting" for s in sm.segs) and not _cut_arrows(sm):
         out.append(Violation("CON-06", Severity.major, "section has no cutting-plane line", _c(label[0].box)))
     return out
+
+
+def _cut_arrows(sm: SheetModel) -> set[int]:
+    """Indices of arrows that mark a cutting plane drawn ISO-style: a short thick
+    stroke at each end of the plane, a thin shaft from the stroke's end, an arrow
+    on the shaft and the section letter beside it."""
+    thick = [s for s in sm.segs if s.cls in ("border", "cutting") and 2.0 <= s.length <= 15.0
+             and not (sm.frame and _on_frame(s, sm.frame))]
+    letters = [t for t in sm.texts if re.fullmatch(r"[A-Z]", t.s)]
+    out = set()
+    for i, a in enumerate(sm.arrows):
+        x, y = a.tip
+        if not any(math.hypot(_c(t.box)[0] - x, _c(t.box)[1] - y) < 6.0 for t in letters):
+            continue
+        shaft = [s for s in sm.segs if s.cls == "thin" and point_seg_dist(x, y, s) < 0.1 and s.length < 15.0]
+        ends = [(s.x1, s.y1) for s in shaft] + [(s.x2, s.y2) for s in shaft]
+        if any(min(math.hypot(s.x1 - ex, s.y1 - ey), math.hypot(s.x2 - ex, s.y2 - ey)) < 0.3
+               for s in thick for ex, ey in ends):
+            out.add(i)
+    return out
+
+
+def _on_frame(s: Seg, frame: Rect) -> bool:
+    x0, y0, x1, y1 = frame
+    return (abs(s.x1 - s.x2) < 0.05 and min(abs(s.x1 - x0), abs(s.x1 - x1)) < 0.5) or \
+        (abs(s.y1 - s.y2) < 0.05 and min(abs(s.y1 - y0), abs(s.y1 - y1)) < 0.5)
 
 
 def rule_con07_pcd(ctx: Ctx) -> list[Violation]:
@@ -805,10 +980,13 @@ def rule_lay05_arrows(ctx: Ctx) -> list[Violation]:
     lines = [s for s in sm.segs if s.cls in ("visible", "hidden", "thin", "center", "medium")]
     circs = [c for c in sm.circles if c.cls in ("visible", "hidden", "center")]
     out = []
-    for a in sm.arrows:
+    cuts = _cut_arrows(sm)
+    for i, a in enumerate(sm.arrows):
         x, y = a.tip
         if sm.title and rect_contains(sm.title, x, y):
             continue
+        if i in cuts:
+            continue  # viewing-direction arrow of a cutting plane
         own = [s for s in lines if s.cls == "thin" and point_seg_dist(x, y, s) < 0.05
                and abs(((s.x2 - s.x1) * a.dir[1] - (s.y2 - s.y1) * a.dir[0])) / max(s.length, 1e-9) < 0.05]
         touch = any(point_seg_dist(x, y, s) <= 0.4 for s in lines if s not in own) or \
@@ -1095,7 +1273,8 @@ def rule_ins(ctx: Ctx) -> list[Violation]:
 
 ALL_RULES = [
     rule_tol01, rule_tol03_general, rule_tol04_datums, rule_tol06_finish,
-    rule_cmp03_hidden, rule_cmp04_decimals, rule_cmp07_operation,
+    rule_cmp03_hidden, rule_cmp04_decimals, rule_cmp07_operation, rule_tol08_gdt_notes, rule_con08_callouts,
+    rule_cmp01_turned_lengths,
     rule_con02_alignment, rule_con03_centremarks, rule_con04_overrun, rule_con06_section, rule_con07_pcd,
     rule_con09_direction,
     rule_lay01_text_height, rule_lay02_overlaps, rule_lay03_lines_through_text, rule_lay04_crossings,

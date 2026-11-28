@@ -75,6 +75,7 @@ balloons. It does not trust the generator's own self-checks.
 | TOL-05 | Plus and minus values are written consistently: both limits have the same number of decimals; a zero limit is written as `0` with no sign; a bilateral equal tolerance uses `±`. Units are not mixed. | minor | [V] |
 | TOL-06 | Surface texture requirements from the part requirements (for example, Ra 0.8 on a seal face, Ra 0.4 on ground journals) are on the sheet as symbols at the surface or as a note that names the surface. | major | [L~] |
 | TOL-07 | Threads carry the full designation with the tolerance class (M10x1.5-6H, M30x1.5-6g) and the thread depth for blind threads. | critical | [L~] |
+| TOL-08 | Geometric tolerances are feature control frames attached to the controlled feature, and datums are datum feature symbols on the datum features. A runout, flatness, position or perpendicularity requirement written as a note, a datum defined in a note ("DATUM A = BORE"), or a plus/minus suffix after a geometric tolerance ("0.02 (0.02/-0)") is a finding per occurrence. | major | [L] |
 
 ## 3. Conventions (CON)
 

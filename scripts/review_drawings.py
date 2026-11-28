@@ -28,17 +28,26 @@ HERO_PARTS = ["robot_elbow_bracket", "gearbox_housing", "quad_motor_mount", "spi
 TEST_PARTS = ["make_plate", "make_shaft", "make_bracket"]
 
 
-def chain(part, step: str, out: Path):
+def chain(part, step: str, out: Path, meta: dict | None = None):
+    """The same chain the pipeline runs, with the part requirements (tolerances,
+    notes) passed in wherever the generator accepts them."""
+    import inspect
+
     from mfgr.drawing import draft_drawing
     from mfgr.geometry import analyze
     from mfgr.inspection import draft_plan
     from mfgr.routing import draft_routing
     from mfgr.routing.shop import demo_shop
 
+    meta = meta or {}
     geo = analyze(step, str(out))
     routing = draft_routing(part, geo, demo_shop())
-    plan = draft_plan(part, geo, routing)
-    dwg = draft_drawing(part, step, geo, plan, str(out))
+    kw = {}
+    if "engineer_tolerances" in inspect.signature(draft_plan).parameters:
+        kw["engineer_tolerances"] = meta.get("tolerances")
+    plan = draft_plan(part, geo, routing, **kw)
+    kw = {"notes": meta.get("notes")} if "notes" in inspect.signature(draft_drawing).parameters else {}
+    dwg = draft_drawing(part, step, geo, plan, str(out), **kw)
     for name, obj in (("geometry", geo), ("plan", plan), ("drawing", dwg)):
         (out / f"{name}.json").write_text(obj.model_dump_json(indent=1), encoding="utf-8")
     return geo, plan, dwg
@@ -96,7 +105,7 @@ def main() -> int:
 
                 part, step, _, _ = getattr(tdp, name)(str(out))
                 meta = {"part_number": part.part_number, "revision": part.revision}
-            geo, plan, dwg = chain(part, step, out)
+            geo, plan, dwg = chain(part, step, out, meta)
             found = lint(dwg.svg_path, plan=plan, meta=meta, drawing=dwg, geometry=geo)
             ok, counts = verdict(found)
             (out / "lint.json").write_text(json.dumps({"pass": ok, "counts": counts,

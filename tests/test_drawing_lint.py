@@ -207,8 +207,9 @@ def test_runout_and_thread_requirements(tmp_path):
     assert ("TOL-01", "critical") in {(v.rule, v.severity.value) for v in bad}
     assert ("TOL-07", "major") in {(v.rule, v.severity.value) for v in bad}
     assert "TOL-04" in rules(bad)  # datum A has no symbol
-    good = run(_bore_sheet((320, 80, "M30x1.5-6g"), (320, 100, "0.02"), (330, 100, "A"), (320, 110, "A")),
-               tmp_path, meta=meta)
+    sh = _bore_sheet((320, 80, "M30x1.5-6g"), (320, 100, "0.02"), (330, 100, "A"), (320, 110, "A"))
+    sh.rect(318.5, 106.0, 324.5, 111.5, "thin")  # the datum feature symbol's box
+    good = run(sh, tmp_path, meta=meta)
     assert not {"TOL-01", "TOL-07", "TOL-04"} & rules(good), [str(v) for v in good]
 
 
@@ -450,3 +451,92 @@ def test_cli_exit_codes(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["pass"] is False and data["counts"]["critical"] >= 1
     assert cli_main([str(tmp_path / "missing.svg")]) == 2
+
+
+# ---------------------------------------------------------------- round-2 calibration
+
+def test_gdt_written_as_notes(tmp_path):
+    sh = Sheet().plate()
+    sh.text(20, 259, "4. DATUM A = 25 H7 BORE.")
+    sh.text(20, 265, "5. FLANGE FACE RUNOUT TO BORE (AXIAL RUNOUT 0.02 TO DATUM A) (0.02/-0)")
+    found = [v for v in run(sh, tmp_path) if v.rule == "TOL-08"]
+    msgs = " | ".join(v.message for v in found)
+    assert len(found) == 3 and all(v.severity.value == "major" for v in found), msgs
+    assert "datum is defined in a note" in msgs and "plus/minus suffix" in msgs and "runout" in msgs
+
+
+def test_datum_letter_must_be_a_boxed_symbol(tmp_path):
+    meta = {"part_number": "OT-9001", "notes": ["Datum A = bore"], "tolerances": []}
+    sh = Sheet().plate().text(320, 110, "A")  # a section or view letter
+    assert "TOL-04" in rules(run(sh, tmp_path, meta=meta))
+    sh.rect(318.5, 106.0, 324.5, 111.5, "thin")
+    assert "TOL-04" not in rules(run(sh, tmp_path, meta=meta))
+
+
+def test_chamfer_hypotenuse_and_diagonal_values(tmp_path):
+    sh = Sheet().plate()
+    sh.text(20, 259, "4. CHAMFER 2.121 X 45°")
+    sh.text(310, 60, "4X Ø3.4 THRU EQ SP ON Ø45.26 PCD")
+    sh.text(310, 80, "3X 40.687 X 26.434 POCKET")
+    found = [v for v in run(sh, tmp_path) if v.rule == "CMP-04"]
+    msgs = " | ".join(v.message for v in found)
+    assert len(found) == 3, msgs
+    assert "write 1.5 X 45°" in msgs and "32 x √2" in msgs and "40.687" in msgs
+    clean = Sheet().plate().text(20, 259, "4. CHAMFER 1.5 X 45°").text(310, 60, "4X Ø3.4 THRU ON Ø44.25 PCD")
+    assert "CMP-04" not in rules(run(clean, tmp_path))
+
+
+def test_misleading_callout_wording(tmp_path):
+    sh = Sheet().plate()
+    sh.text(310, 50, "2X 12 WIDE STEP")
+    sh.text(310, 60, "3.3 DEEP FROM Ø25 BORE WALL")
+    sh.text(20, 259, "4. THREAD UNDERCUT AND GRINDING RELIEFS PER DIN 509 FORM F.")
+    sh.text(20, 265, "5. F004 SLOT TRUE POSITION (COMPOUND AXIS) (0.25)")
+    found = run(sh, tmp_path)
+    got = sorted(v.rule for v in found if v.rule in ("CMP-06", "CON-08", "CMP-04"))
+    assert got == ["CMP-04", "CMP-06", "CON-08", "CON-08"], [str(v) for v in found]
+
+
+def _hub_geo(gap: bool) -> dict:
+    lands = [(60, 3.0, -1.5), (120, 12.0, 7.0), (70, 38.0, 34.0)] if gap else         [(60, 4.0, -2.0), (120, 14.0, 7.0), (70, 40.0, 34.0)]
+    feats = [{"kind": "turned_diameter", "axis": {"x": 0, "y": 0, "z": 1}, "params": {"diameter": d, "length": L},
+              "location": {"x": 0, "y": 0, "z": z}} for d, L, z in lands]
+    feats += [{"kind": "chamfer", "params": {"width": 1.0}, "location": {"x": 0, "y": 0, "z": z}}
+              for z in (-3.5, 0.5, 13.5, 14.5, 53.5)]
+    return {"is_rotational": True, "bbox": {"min": {"x": -60, "y": -60, "z": -4}, "max": {"x": 60, "y": 60, "z": 54}},
+            "features": feats}
+
+
+def test_turned_step_lengths_must_close_on_the_overall_length(tmp_path):
+    bad = [v for v in run(Sheet().plate(), tmp_path, geometry=_hub_geo(True)) if v.rule == "CMP-01"]
+    assert bad and "5 mm in 4 gap(s)" in bad[0].message and "between chamfers" in bad[0].message,         [v.message for v in bad]
+    assert not [v for v in run(Sheet().plate(), tmp_path, geometry=_hub_geo(False)) if v.rule == "CMP-01"]
+
+
+def test_iso_cutting_plane_with_thick_ends_and_arrows(tmp_path):
+    sh = Sheet().plate(40, 100, 340, 140)
+    sh.line(41, 128, 339, 128, "visible")
+    for k in range(8):
+        x = 60 + 10 * k
+        sh.line(x, 128, x + 12, 140, "thin")
+    sh.text(160, 150, "SECTION A-A")
+    for y, d in ((92, 1), (148, -1)):  # stroke, shaft and arrow at each end of the plane
+        sh.line(360, y, 360, y + 8 * d, "border").line(360, y, 367, y, "thin").arrow((367, y), (1, 0))
+        sh.text(369, y + 1.5, "A")
+    found = run(sh, tmp_path, geometry={"is_rotational": True, "features": []})
+    assert not [v for v in found if v.rule == "CON-06" and "cutting-plane" in v.message], [str(v) for v in found]
+    assert not [v for v in found if v.rule == "LAY-05" and v.where and v.where[0] > 360]
+
+
+def test_surface_finish_case_insensitive(tmp_path):
+    meta = {"part_number": "OT-9001", "notes": ["Groove surface finish Ra 0.8 for static face seal"]}
+    assert "TOL-06" not in rules(run(Sheet().plate().text(320, 60, "RA 0.8"), tmp_path, meta=meta))
+
+
+def test_clearance_hole_for_a_screw_is_not_a_thread_and_gdt_values_are_not_coordinates(tmp_path):
+    meta = {"part_number": "OT-9001", "tolerances": [
+        {"feature": "M5 counterbore bolt circle PCD", "nominal": 44.0, "plus": 0.1, "minus": 0.1, "critical": False}]}
+    sh = Sheet().plate().text(310, 60, "6X Ø5.5 THRU EQ SP ON Ø44 ±0.1 PCD")
+    sh.text(20, 259, "4. JOURNAL RUNOUT (TOTAL RUNOUT 0.003 A-B)")
+    found = run(sh, tmp_path, meta=meta)
+    assert not {"TOL-07", "CMP-04"} & rules(found), [str(v) for v in found]
