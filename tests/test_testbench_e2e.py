@@ -66,7 +66,8 @@ def test_e2e_mock_release_and_gallery(tmp_path):
     for i in range(len(FAMILY_ORDER)):
         generate_one(i, 5, synth)
     run = tmp_path / "run"
-    rc = main(["--parts", str(synth), "--out", str(run), "--workers", "2", "--kill-mid-release", "--dup-webhooks"])
+    rc = main(["--parts", str(synth), "--out", str(run), "--workers", "2", "--kill-mid-release", "--dup-webhooks",
+               "--history", "synthetic", "--history-parts", "20"])
     s = json.loads((run / "e2e_summary.json").read_text())
     assert s["n"] == len(FAMILY_ORDER)
     res = [json.loads(p.read_text()) for p in (run / "results").glob("*.json")]

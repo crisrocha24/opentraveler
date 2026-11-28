@@ -61,18 +61,34 @@ def _timed(name: str, fn, log: dict):
 _HISTORY: dict = {}
 
 
-def _history(cfg: dict):
-    """Shop history for routing calibration: none, or the routing module's synthetic history
-    for the demo shop (computed once per worker process)."""
+def fit_history(cfg: dict, run_dir: Path) -> str | None:
+    """Fit the routing calibrator once (main process) on the routing module's synthetic
+    demo-shop history and pickle it for the workers. Fitting takes minutes, so it must
+    not happen per part or per worker."""
     if cfg.get("history") != "synthetic":
         return None
-    if "cal" not in _HISTORY:
-        # fit the calibrator once per worker; routing accepts a fitted Calibrator as history
-        from mfgr.pipeline import load_shop
-        from mfgr.routing.calibration import Calibrator
-        from mfgr.routing.synthetic import synthetic_history
+    import pickle
 
-        _HISTORY["cal"] = Calibrator(synthetic_history(load_shop(), n_parts=200, seed=0))
+    from mfgr.pipeline import load_shop
+    from mfgr.routing.calibration import Calibrator
+    from mfgr.routing.synthetic import synthetic_history
+
+    path = run_dir / "calibrator.pkl"
+    if not path.exists():
+        cal = Calibrator(synthetic_history(load_shop(), n_parts=cfg.get("history_parts", 200), seed=0))
+        path.write_bytes(pickle.dumps(cal))
+    return str(path)
+
+
+def _history(cfg: dict):
+    """The fitted calibrator (routing accepts one as ``history``), loaded once per worker."""
+    path = cfg.get("calibrator")
+    if not path:
+        return None
+    if "cal" not in _HISTORY:
+        import pickle
+
+        _HISTORY["cal"] = pickle.loads(Path(path).read_bytes())
     return _HISTORY["cal"]
 
 
@@ -389,6 +405,7 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int)
     ap.add_argument("--history", choices=["synthetic", "none"], default="synthetic",
                     help="shop history passed to routing (synthetic demo-shop history by default)")
+    ap.add_argument("--history-parts", type=int, default=200, help="parts in the synthetic history")
     ap.add_argument("--carbon-url", help="base URL of a Carbon instance, for links in the gallery")
     ap.add_argument("--golden", help="testbench/golden dir with downloaded NIST data (optional)")
     ap.add_argument("--no-report", action="store_true")
@@ -406,9 +423,13 @@ def main(argv=None) -> int:
 
     truths = load_truths(parts_dir)[: a.limit] if a.limit else load_truths(parts_dir)
     cfg = {"backend": a.backend, "kill_mid_release": a.kill_mid_release, "dup_webhooks": a.dup_webhooks,
-           "workers": a.workers, "carbon_url": a.carbon_url, "history": a.history, "parts_dir": str(parts_dir), "seed": a.seed}
+           "workers": a.workers, "carbon_url": a.carbon_url, "history": a.history, "history_parts": a.history_parts, "parts_dir": str(parts_dir), "seed": a.seed}
     print(f"{len(truths)} parts, {a.workers} workers, backend={a.backend}", flush=True)
 
+    if a.history == "synthetic":
+        t_fit = time.time()
+        cfg["calibrator"] = fit_history(cfg, run_dir)
+        print(f"routing calibrator ready ({time.time() - t_fit:.0f} s)", flush=True)
     srv_cm = None
     srv = None
     if a.backend == "mock":
