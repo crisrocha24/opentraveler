@@ -262,6 +262,31 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
                                     filename=p.name if p.suffix.lower() in (".pdf", ".dxf") else None)
         raise HTTPException(404, f"{name} not found for draft {draft_id}")
 
+    # ---------- exports ----------
+
+    @r.get("/drafts/{draft_id}/exports/{kind}")
+    def get_export(draft_id: str, kind: str, units: str = "mm"):
+        """fai (AS9102 Forms 1-3 .xlsx), traveler (.pdf), qif (QIF 3 .qif), quote (.csv).
+        Unapproved drafts export with a NOT APPROVED stamp."""
+        from mfgr.exports import export_all
+
+        kinds = {"fai": "fai_xlsx", "traveler": "traveler", "qif": "qif", "quote": "quote"}
+        if kind not in kinds:
+            raise HTTPException(404, f"exports are {', '.join(kinds)}")
+        if units not in ("mm", "in"):
+            raise HTTPException(422, "units is mm or in")
+        d = svc.store.get_draft(draft_id)
+        appr = svc.store.get_approval(draft_id)
+        shop = svc._shop_or_none()
+        if kind == "quote" and shop is None:
+            raise HTTPException(409, "quote needs a shop config")
+        out = svc.draft_dir(draft_id) / "exports" / units
+        res = export_all(d, out, shop, units, appr["content_sha256"] if appr else None, kinds=(kinds[kind],))
+        p = res[kinds[kind]][0]
+        media = {".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                 ".pdf": "application/pdf", ".qif": "application/xml", ".csv": "text/csv"}
+        return FileResponse(p, media_type=media.get(p.suffix, "application/octet-stream"), filename=p.name)
+
     app.include_router(r)
     app.include_router(r, prefix="/api", include_in_schema=False)
 
