@@ -517,8 +517,18 @@ def rule_cmp03_hidden(ctx: Ctx) -> list[Violation]:
     # extension lines: thin axis-aligned lines with no arrowhead on them. An
     # extension line refers to the edge it is aligned with (or a vertex or circle
     # tangent at its coordinate); crossing an edge at right angles refers to nothing.
+    def centre_arm(s: Seg) -> bool:
+        """A centre-mark arm or centreline piece: on a line through a circle's centre, and
+        running into (or out of) that circle. It refers to the centre, not to an edge."""
+        sl = s.length
+        for c in sm.circles:
+            lat = abs((s.x2 - s.x1) * (c.cy - s.y1) - (s.y2 - s.y1) * (c.cx - s.x1)) / sl
+            if lat < 0.15 and point_seg_dist(c.cx, c.cy, s) <= c.r + 0.5 and sl <= 2 * c.r + 12:
+                return True
+        return False
+
     thin = [s for s in sm.segs if s.cls == "thin" and s.axis_aligned(0.5) and s.length > 2.0
-            and not (sm.title and rect_overlap(s.bbox(), sm.title))]
+            and not (sm.title and rect_overlap(s.bbox(), sm.title)) and not centre_arm(s)]
     for s in thin:
         sl = s.length
         if any(point_seg_dist(a.tip[0], a.tip[1], s) < 0.3
@@ -682,8 +692,14 @@ def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
         cl = [s for s in sm.segs if s.cls == "center"]
         main = max(ctx.principal_views(), key=lambda v: max(v.w, v.h), default=None)
         if main is not None:
-            L = max(main.w, main.h)
-            if not any(s.length >= 0.8 * L and rect_overlap(inflate(s.bbox(), 0.5), main.box) for s in cl):
+            # the axis runs along the part, which in a flanged hub is the short side of the
+            # view: judge each centreline against the view's extent in its own direction
+            def spans(s: Seg) -> bool:
+                if not rect_overlap(inflate(s.bbox(), 0.5), main.box):
+                    return False
+                horiz = abs(s.y2 - s.y1) <= abs(s.x2 - s.x1)
+                return s.length >= 0.8 * (main.w if horiz else main.h)
+            if not any(spans(s) for s in cl):
                 out.append(Violation("CON-03", Severity.major, "turned part: the axis has no centreline in the "
                                                                "main view", _c(main.box)))
     return out

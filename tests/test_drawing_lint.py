@@ -590,6 +590,40 @@ def test_din_76_for_the_thread_undercut_is_right(tmp_path):
     assert "CON-08" not in rules(run(sh, tmp_path))
 
 
+def _poly_circle(sh: Sheet, cx: float, cy: float, r: float, cls: str = "visible", n: int = 72) -> Sheet:
+    pts = [f"{cx + r * math.cos(2 * math.pi * k / n):.3f} {cy + r * math.sin(2 * math.pi * k / n):.3f}"
+           for k in range(n + 1)]
+    return sh.path("M " + " L ".join(pts), cls)
+
+
+def test_end_view_with_polyline_circles_is_not_a_pictorial():
+    sh = Sheet()
+    for r in (60, 35, 12.5):
+        _poly_circle(sh, 180, 120, r)
+    sh.line(115, 120, 245, 120, "center").line(180, 55, 180, 185, "center")
+    sm = read_svg(sh.svg())
+    v = max(sm.views, key=lambda v: v.w)
+    assert not v.pictorial and v.w == pytest.approx(120, abs=1)
+
+
+def test_centre_mark_arm_next_to_a_hidden_circle_is_not_an_extension_line(tmp_path):
+    sh = Sheet().plate(40, 40, 160, 160)
+    sh.circle(100, 100, 36.6, "hidden")
+    sh.circle(52.5, 100, 5.5)  # a bolt hole, its centre-mark arm ends 2.9 short of the hidden circle
+    sh.line(55.3, 100, 61.0, 100, "thin").line(44, 100, 49.7, 100, "thin")
+    sh.line(52.5, 91, 52.5, 109, "thin")
+    assert "CMP-03" not in rules(run(sh, tmp_path))
+
+
+def test_flanged_hub_axis_is_judged_along_the_axis(tmp_path):
+    sh = Sheet().plate(60, 40, 120, 160)  # 60 long, 120 across the flange
+    sh.line(55, 100, 125, 100, "center")
+    geo = {"is_rotational": True, "features": []}
+    assert not [v for v in run(sh, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
+    short = Sheet().plate(60, 40, 120, 160).line(80, 100, 100, 100, "center")
+    assert [v for v in run(short, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
+
+
 def test_face_to_face_step_lengths_close_the_chain(tmp_path):
     def chain(vals):
         sh = Sheet().plate()

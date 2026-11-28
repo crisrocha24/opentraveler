@@ -885,7 +885,10 @@ def _find_views(sm: SheetModel) -> list[View]:
         vis = [s for s in segs if s.cls == "visible"]
         tot = sum(s.length for s in vis) or 1.0
         oblique = sum(s.length for s in vis if not s.axis_aligned(2.0))
-        v.pictorial = oblique / tot > 0.45 and len(circles) == 0 or oblique / tot > 0.6
+        # a pictorial shows holes and turned diameters as ellipses, never as true circles;
+        # an end view's circles drawn as polylines put many short oblique strokes in segs
+        n_round = sum(1 for c in circles if c.cls == "visible")
+        v.pictorial = n_round == 0 and oblique / tot > 0.45
         views.append(v)
     # geometry inside another view's outline (holes, pockets) belongs to that view
     merged = True
