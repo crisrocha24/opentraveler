@@ -750,14 +750,7 @@ def balloon_groups(nums: list[int]) -> list[tuple[int, int]]:
             out[-1] = (out[-1][0], n)
         else:
             out.append((n, n))
-    # a range of two reads better as two balloons
-    res = []
-    for a, b in out:
-        if b == a + 1:
-            res += [(a, a), (b, b)]
-        else:
-            res.append((a, b))
-    return res
+    return out  # a range of two is a range balloon too: no single balloons stacked on one value
 
 
 def balloon_label(g: tuple[int, int]) -> str:
