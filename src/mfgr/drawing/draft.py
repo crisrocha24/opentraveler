@@ -10,6 +10,7 @@ from mfgr.model import Confidence, Drawing, DrawingDimension, InspectionPlan, Pa
 
 from .annotate import Ann, Builder, Val, bind, choose_orientation, is_note_characteristic
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
+from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
 from .sheet import Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
@@ -186,10 +187,12 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
                 lay.linear_side(v, side, lin, start=(e + 6.0) if e else 10.0)
     # notes block: first free spot
     nsz = 3.0
-    nw = max([text_width("NOTES:", nsz, True)] +
-             [text_width(f"{i}. {sn}", nsz) + (len(a.char_ids) * (2 * BALLOON_R + 1) + 1 if a else 0)
-              for i, (sn, a) in enumerate(notes, 1)]) + 2
-    nh = notes_height(len(notes), nsz)
+    widths = [text_width("NOTES:", nsz, True)]
+    for i, (sn, a) in enumerate(notes, 1):
+        for k, sub in enumerate(sn.split("\n")):
+            widths.append(text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
+    nw = max(widths) + 2
+    nh = notes_height(sum(1 + sn.count("\n") for sn, _ in notes), nsz)
     cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
              (tb[0] - nw - 6, frame[1] + 5), (frame[2] - nw - 5, frame[3] - 5 - nh)]
     placed = None
@@ -212,6 +215,36 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     at.layout = lay
     at.problems += lay.problems
     return at
+
+
+def number_balloons(anns: list[Ann], plan: InspectionPlan, names: list[str]) -> dict[str, int]:
+    """Balloon numbers follow the drawing (view by view, reading order) so that the
+    characteristics of one callout get consecutive numbers and collapse into a
+    single range balloon. Each characteristic still has its own number."""
+    order = {n: i for i, n in enumerate(names)}
+    plan_idx = {c.id: i for i, c in enumerate(plan.characteristics)}
+
+    def key(a: Ann):
+        vi = order.get(a.view, len(order)) if a.kind != "note" else len(order) + 1
+        if a.kind == "callout":
+            x, y = a.target
+        else:
+            x, y = a.p1
+        kind_rank = {"linear": 0, "ordinate": 0, "callout": 1, "note": 2}[a.kind]
+        return (vi, kind_rank, -round(y, 1), round(x, 1))
+
+    out: dict[str, int] = {}
+    n = 0
+    for a in sorted(anns, key=key):
+        for cid in sorted(a.char_ids, key=lambda c: plan_idx.get(c, 0)):
+            if cid not in out:
+                n += 1
+                out[cid] = n
+    for c in plan.characteristics:  # anything not placed keeps a number too
+        if c.id not in out:
+            n += 1
+            out[c.id] = n
+    return out
 
 
 def _check_overlaps(sheet: Sheet, frame, tb) -> list[str]:
@@ -307,7 +340,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     # notes: general, feature notes, then characteristics that are notes by nature
     notes: list[tuple[str, Ann | None]] = [
         ("DIMENSIONS ARE IN MILLIMETERS. INTERPRET PER ASME Y14.5-2018.", None),
-        ("UNLESS OTHERWISE SPECIFIED, GENERAL TOLERANCES ISO 2768-m.", None),
+        ("\n".join(general_block_lines()), None),
     ]
     if not part.material:
         notes.append(("MATERIAL NOT SPECIFIED - ENGINEER TO CONFIRM.", None))
@@ -328,7 +361,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
             reasons.append(f"{c.id} '{c.description}' ({c.nominal:g} {c.unit}) matches no dimension on the drawing; "
                            "shown as a note")
 
-    balloon_no = {c.id: i + 1 for i, c in enumerate(plan.characteristics)}
+    balloon_no = number_balloons(b.anns + note_anns, plan, names)
 
     best: Attempt | None = None
     best_score = None
@@ -396,7 +429,12 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     try:
         dx = read_dxf_texts(dxf)
         dxf_texts = {t[1] for t in dx}
-        balloons = {t[1] for t in dx if t[3] == "balloon"}
+        balloons = set()
+        for t in dx:
+            if t[3] == "balloon":
+                lo, _, hi = t[1].partition("-")
+                if lo.isdigit():
+                    balloons.update(str(n) for n in range(int(lo), int(hi or lo) + 1))
         for a in b.anns + note_anns:
             pl = lay.placed.get(a.id)
             if pl is None:

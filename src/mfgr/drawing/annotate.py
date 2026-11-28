@@ -37,12 +37,13 @@ class Val:
     chars: list = field(default_factory=list)  # bound Characteristic objects
     no_tol: bool = False  # thread sizes etc.: the class, not a +/- tolerance, applies
     ref: bool = False
+    kind: str = "linear"  # linear | edge | bend: which general-tolerance row covers it
 
     def render(self) -> str:
         t = self.prefix + value_text(self.nominal, self.unit)
         if self.chars and not self.no_tol and not self.ref:
             c = self.chars[0]
-            t += tol_suffix(self.nominal, c.plus, c.minus, self.unit)
+            t += tol_suffix(self.nominal, c.plus, c.minus, self.unit, self.kind)
         return t
 
 
@@ -361,10 +362,10 @@ class Builder:
             rad = P(ft.params, "radius", "inner_radius", "bend_radius")
             line = []
             if ang is not None:
-                line.append(Val(ang, unit="deg", feature_ids=(ft.id,)))
+                line.append(Val(ang, unit="deg", feature_ids=(ft.id,), kind="bend"))
                 line.append(" BEND")
             if rad is not None:
-                line += [" R", Val(rad, feature_ids=(ft.id,))]
+                line += [" R", Val(rad, feature_ids=(ft.id,), kind="edge")]
             if not line:
                 continue
             if ft.location is None:
@@ -387,7 +388,7 @@ class Builder:
     # ----- holes / pockets -----
     def holes_and_pockets(self) -> None:
         feats = [f for f in self.geo.features if f.axis is not None and
-                 (f.kind in HOLE_KINDS or f.kind in (FeatureKind.pocket, FeatureKind.slot))]
+                 (f.kind in HOLE_KINDS or f.kind in (FeatureKind.pocket, FeatureKind.slot, FeatureKind.step))]
         by_view: dict[str, list[Feature]] = {}
         for ft in feats:
             v = view_for_axis(self.views, _vec(ft.axis))
@@ -499,12 +500,15 @@ class Builder:
                 pp = g0.params
                 L = P(pp, "length")
                 W = P(pp, "width")
-                dep = P(pp, "depth")
+                dep = P(pp, "depth") if g0.kind != FeatureKind.step else P(pp, "height", "depth")
                 rad = P(pp, "corner_radius", "radius")
                 fid = tuple(ft.id for ft in g)
                 pre = f"{len(g)}X " if len(g) > 1 else ""
-                word = "POCKET" if g0.kind == FeatureKind.pocket else "SLOT"
+                word = {FeatureKind.pocket: "POCKET", FeatureKind.slot: "SLOT"}.get(g0.kind, "STEP")
                 first = [pre]
+                if g0.kind == FeatureKind.step:
+                    # a step is checked by its height and width (inspection plan)
+                    L = None
                 if L is not None and W is not None:
                     first += [Val(L, feature_ids=fid), " X ", Val(W, feature_ids=fid), f" {word}"]
                 elif W is not None:
@@ -516,7 +520,7 @@ class Builder:
                 if dep is not None:
                     second += [DEPTH, Val(dep, feature_ids=fid)]
                 if rad is not None:
-                    second += ([" "] if second else []) + ["R", Val(rad, feature_ids=fid)]
+                    second += ([" "] if second else []) + ["R", Val(rad, feature_ids=fid, kind="edge")]
                 if second:
                     lines.append(second)
             self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2],
@@ -617,10 +621,10 @@ class Builder:
             fids = tuple(f.id for f in fs)
             pre = f"{len(fs)}X " if len(fs) > 1 else ""
             if key[0] == "C":
-                line = [pre + "CHAMFER ", Val(key[1], feature_ids=fids), " X ",
+                line = [pre + "CHAMFER ", Val(key[1], feature_ids=fids, kind="edge"), " X ",
                         Val(key[2], unit="deg", feature_ids=fids, no_tol=True)]
             else:
-                line = [pre + "FILLET R", Val(key[1], feature_ids=fids)]
+                line = [pre + "FILLET R", Val(key[1], feature_ids=fids, kind="edge")]
             self.add(Ann(self.nid("N"), "note", None, [line]))
 
 

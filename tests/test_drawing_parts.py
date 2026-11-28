@@ -192,9 +192,13 @@ def assert_ready(dwg, plan):
     assert all(dwg.checks.values()), (dwg.checks, dwg.confidence.reasons)
     assert dwg.confidence.ready, dwg.confidence.reasons
     by_c = {d.characteristic_id: d for d in dwg.dimensions if d.characteristic_id}
-    for i, c in enumerate(plan.characteristics, start=1):
+    for c in plan.characteristics:
         assert c.id in by_c, c.id
-        assert by_c[c.id].balloon == i
+    # each characteristic has its own balloon number, 1..N
+    assert sorted(d.balloon for d in by_c.values()) == list(range(1, len(plan.characteristics) + 1))
+    svg = Path(dwg.svg_path).read_text(encoding="utf-8")
+    for c in plan.characteristics:
+        assert re.search(r'data-characteristic-id="[^"]*\b' + c.id + r'\b', svg), c.id
 
 
 def texts(dwg):
@@ -266,7 +270,7 @@ def test_unmatched_characteristic_blocks_ready(tmp_path):
     assert not dwg.confidence.ready
     assert any("C013" in r for r in dwg.confidence.reasons)
     # it is still shown (as a ballooned note) so the reviewer sees it
-    assert any(d.characteristic_id == "C013" and d.balloon == 13 for d in dwg.dimensions)
+    assert any(d.characteristic_id == "C013" and d.balloon for d in dwg.dimensions)
 
 
 def test_feature_missing_from_geometry_blocks_ready(tmp_path):

@@ -176,7 +176,27 @@ def project_view(shape, name: str, A, V, hidden: bool = True) -> View:
         xs = [p[0] for p in allpts]
         ys = [p[1] for p in allpts]
         view.bbox = (min(xs), min(ys), max(xs), max(ys))
+    if name != "iso":
+        # exact extents: discretized arcs fall short of the true silhouette
+        ex = exact_bbox(shape)
+        if ex is not None:
+            corners = [(a, b, c) for a in (ex[0], ex[3]) for b in (ex[1], ex[4]) for c in (ex[2], ex[5])]
+            pr = [view.project(q) for q in corners]
+            view.bbox = (min(p[0] for p in pr), min(p[1] for p in pr), max(p[0] for p in pr), max(p[1] for p in pr))
     return view
+
+
+def exact_bbox(shape):
+    try:
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+
+        box = Bnd_Box()
+        f = getattr(BRepBndLib, "AddOptimal_s", None) or BRepBndLib.AddOptimal
+        f(shape, box, False, False)
+        return box.Get()
+    except Exception:
+        return None
 
 
 def find_circle(view: View, cx: float, cy: float, r: float, tol: float = 0.05) -> ViewCircle | None:

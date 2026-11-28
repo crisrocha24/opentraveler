@@ -49,8 +49,9 @@ def assert_complete(dwg, plan):
     assert dwg.checks["views_present"], dwg.confidence.reasons
     assert dwg.checks["outputs_valid"], dwg.confidence.reasons
     shown = {d.characteristic_id: d.balloon for d in dwg.dimensions if d.characteristic_id}
-    for i, c in enumerate(plan.characteristics, start=1):
-        assert shown.get(c.id) == i, c.id  # every characteristic is on the sheet with its balloon
+    for c in plan.characteristics:
+        assert shown.get(c.id), c.id  # every characteristic is on the sheet with its balloon
+    assert sorted(shown.values()) == list(range(1, len(plan.characteristics) + 1))
     if not dwg.confidence.ready:
         assert dwg.confidence.reasons  # never not-ready without saying why
 

@@ -1,26 +1,40 @@
-"""Number and tolerance formatting (ASME metric style: no trailing zeros)."""
+"""Number and tolerance formatting (ASME metric style: no trailing zeros).
+
+The general-tolerance block printed on the sheet is the same table the
+inspection plan uses for its default tolerances (mfgr.inspection.tolerances),
+so a dimension shows an explicit tolerance exactly when its characteristic's
+tolerance differs from what the block already says.
+"""
 
 from __future__ import annotations
 
-GENERAL_TOL_NAME = "ISO 2768-m"
+try:  # the shop's general-tolerance class, shared with the inspection plan
+    from mfgr.inspection import tolerances as _shop
 
-# ISO 2768 class m (medium), linear dimensions: (upper bound of nominal range mm, +/- mm)
-_ISO2768_M = [(0.5, None), (3, 0.1), (6, 0.1), (30, 0.2), (120, 0.3), (400, 0.5),
-              (1000, 0.8), (2000, 1.2), (4000, 2.0)]
+    LINEAR_STEPS = tuple(_shop.LINEAR_STEPS)
+    EDGE_STEPS = tuple(_shop.EDGE_STEPS)
+    BEND_DEG = float(_shop.SHEET_BEND_DEG)
+except Exception:  # pragma: no cover - inspection module absent
+    LINEAR_STEPS = ((6.0, 0.10), (30.0, 0.15), (120.0, 0.25), (400.0, 0.40), (1000.0, 0.70), (2000.0, 1.10),
+                    (float("inf"), 1.80))
+    EDGE_STEPS = ((3.0, 0.20), (6.0, 0.50), (float("inf"), 1.00))
+    BEND_DEG = 1.0
 
 
-def general_tol(nominal: float, unit: str) -> float | None:
-    """+/- of the general tolerance for this nominal, or None if the general
-    note does not cover it (angles are always toleranced explicitly)."""
-    if unit != "mm":
-        return None
-    n = abs(nominal)
-    if n < 0.5:
-        return None
-    for upper, tol in _ISO2768_M:
-        if n <= upper:
-            return tol
-    return None
+def _lookup(steps, x: float) -> float:
+    for upper, dev in steps:
+        if abs(x) <= upper:
+            return dev
+    return steps[-1][1]
+
+
+def general_tol(nominal: float, unit: str, kind: str = "linear") -> float | None:
+    """+/- the general block gives this value, or None if it does not cover it."""
+    if unit == "deg":
+        return BEND_DEG if kind == "bend" else None
+    if kind == "edge":
+        return _lookup(EDGE_STEPS, nominal)
+    return _lookup(LINEAR_STEPS, nominal)
 
 
 def num(v: float) -> str:
@@ -28,9 +42,9 @@ def num(v: float) -> str:
     return "0" if s in ("-0", "") else s
 
 
-def tol_suffix(nominal: float, plus: float, minus: float, unit: str) -> str:
+def tol_suffix(nominal: float, plus: float, minus: float, unit: str, kind: str = "linear") -> str:
     """'' when the general tolerance applies exactly, else the explicit tolerance."""
-    g = general_tol(nominal, unit)
+    g = general_tol(nominal, unit, kind)
     if g is not None and abs(plus - g) < 1e-9 and abs(minus - g) < 1e-9:
         return ""
     deg = "°" if unit == "deg" else ""
@@ -43,3 +57,27 @@ def tol_suffix(nominal: float, plus: float, minus: float, unit: str) -> str:
 
 def value_text(nominal: float, unit: str) -> str:
     return num(nominal) + ("°" if unit == "deg" else "")
+
+
+def _steps_text(steps, lo: float = 0.0) -> str:
+    parts = []
+    for upper, dev in steps:
+        if upper == float("inf"):
+            parts.append(f">{num(lo)} ±{num(dev)}")
+        else:
+            parts.append(f"{num(lo)}-{num(upper)} ±{num(dev)}")
+        lo = upper
+    return ", ".join(parts)
+
+
+def general_block_lines() -> list[str]:
+    """The general-tolerance note, in our own words."""
+    return [
+        "UNLESS OTHERWISE SPECIFIED, TOLERANCES:",
+        "  LINEAR " + _steps_text(LINEAR_STEPS[:4]) + ",",
+        "    " + _steps_text(LINEAR_STEPS[4:], LINEAR_STEPS[3][0]) + ".",
+        "  RADII AND CHAMFERS " + _steps_text(EDGE_STEPS) + ". FORMED ANGLES ±" + num(BEND_DEG) + "°.",
+    ]
+
+
+GENERAL_TOL_NAME = "SEE NOTE 2"

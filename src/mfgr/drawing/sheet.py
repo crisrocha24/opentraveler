@@ -56,6 +56,7 @@ class Poly:
     closed: bool = False
     fill: bool = False
     owner: str | None = None
+    tag: dict | None = None
 
 
 @dataclass

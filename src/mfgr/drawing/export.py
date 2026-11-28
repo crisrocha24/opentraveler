@@ -46,7 +46,7 @@ def write_svg(sheet: Sheet, path: str) -> None:
         if isinstance(p, Line):
             out.append(f'<line x1="{p.x1:.3f}" y1="{Y(p.y1):.3f}" x2="{p.x2:.3f}" y2="{Y(p.y2):.3f}" '
                        f'{stroke_attrs(p.style)}/>')
-        elif isinstance(p, Poly):
+        elif isinstance(p, Poly) and not p.tag:
             pts = " ".join(f"{x:.3f},{Y(y):.3f}" for x, y in p.pts)
             tag = "polygon" if p.closed else "polyline"
             fill = f' fill="{INK}"' if p.fill else ""
@@ -58,12 +58,21 @@ def write_svg(sheet: Sheet, path: str) -> None:
     btexts = {(t.tag["balloon"], t.tag["characteristic-id"], round(t.x, 3), round(t.y, 3)): t
               for t in sheet.texts() if t.tag}
     for p in sheet.prims:
-        if isinstance(p, Circle) and p.tag:
+        if isinstance(p, (Circle, Poly)) and p.tag:
             no, cid = p.tag["balloon"], p.tag["characteristic-id"]
-            t = btexts.get((no, cid, round(p.cx, 3), round(p.cy, 3)))
+            if isinstance(p, Circle):
+                cx, cy = p.cx, p.cy
+                shape = (f'<circle cx="{p.cx:.3f}" cy="{Y(p.cy):.3f}" r="{p.r:.3f}" fill="#ffffff" stroke="{INK}" '
+                         f'{stroke_attrs(p.style)}/>')
+            else:
+                xs = [q[0] for q in p.pts]
+                ys = [q[1] for q in p.pts]
+                cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+                pts = " ".join(f"{x:.3f},{Y(y):.3f}" for x, y in p.pts)
+                shape = f'<polygon points="{pts}" fill="#ffffff" stroke="{INK}" {stroke_attrs(p.style)}/>'
+            t = btexts.get((no, cid, round(cx, 3), round(cy, 3)))
             out.append(f'<g class="balloon" data-balloon="{no}" data-characteristic-id="{html.escape(str(cid))}">'
-                       f'<circle cx="{p.cx:.3f}" cy="{Y(p.cy):.3f}" r="{p.r:.3f}" fill="#ffffff" stroke="{INK}" '
-                       f'{stroke_attrs(p.style)}/>')
+                       + shape)
             if t is not None:
                 for piece in _text_pieces(t):
                     if piece[0] == "run":

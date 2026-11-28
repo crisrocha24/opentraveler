@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass, field
 
 from .annotate import Ann
-from .sheet import (CENTER, DIMS, HIDDEN, TEXT, VISIBLE, Circle, Line, Poly, Rect, Sheet, Text, arrowhead,
+from .sheet import (CENTER, DIMS, HIDDEN, TEXT, VISIBLE, Circle, Line, Poly, Rect, Sheet, Text, arrowhead,  # noqa
                     rect_inflate, rects_overlap, seg_hits_rect, text_width)
 from .views import View
 
@@ -164,7 +164,7 @@ class Layout:
             txt = a.text_lines()[0]
             w = text_width(txt, TS)
             nb = len(a.char_ids)
-            bw = nb * (2 * BALLOON_R + 1.0) if nb else 0.0
+            bw = self.ann_bw(a)
             along_len = w if horiz else TS
             if hi - lo >= along_len + 2 * ARROW + 2.0:
                 t_mid = (lo + hi) / 2
@@ -275,6 +275,7 @@ class Layout:
         items.sort(key=lambda i: i["x"])
         sp = TS + 1.8
         nb_max = max(len(i["a"].char_ids) for i in items)
+        bw_max = max(self.ann_bw(i["a"]) for i in items)
         if nb_max:
             sp = max(sp, 2 * BALLOON_R + 1.0)
         place = [i["x"] for i in items]
@@ -316,31 +317,41 @@ class Layout:
             maxw = max(maxw, it["w"])
             out = (0, sign) if horiz else (sign, 0)
             self.balloons_for(a, t.bbox(), prefer=[out])
-        return j3 + 1.0 + maxw + (nb_max * (2 * BALLOON_R + 1.0) if nb_max else 0.0)
+        return j3 + 1.0 + maxw + bw_max
 
     # ---------- balloons ----------
-    def balloon_candidates(self, box: Rect, n: int, direction) -> Rect:
+    def balloon_candidates(self, box: Rect, n, direction) -> Rect:
+        """n: list of characteristic ids (or a count) to balloon."""
         d = 2 * BALLOON_R
         gap = 1.0
         dx, dy = direction
         cx = (box[0] + box[2]) / 2
         cy = (box[1] + box[3]) / 2
+        w = self._bw(n)
         if dx > 0:
             x0 = box[2] + gap
-            return (x0, cy - BALLOON_R, x0 + n * (d + gap) - gap, cy + BALLOON_R)
+            return (x0, cy - BALLOON_R, x0 + w, cy + BALLOON_R)
         if dx < 0:
             x1 = box[0] - gap
-            return (x1 - n * (d + gap) + gap, cy - BALLOON_R, x1, cy + BALLOON_R)
-        w = n * (d + gap) - gap
+            return (x1 - w, cy - BALLOON_R, x1, cy + BALLOON_R)
         if dy > 0:
             return (cx - w / 2, box[3] + gap, cx + w / 2, box[3] + gap + d)
         return (cx - w / 2, box[1] - gap - d, cx + w / 2, box[1] - gap)
+
+    def _bw(self, n) -> float:
+        if isinstance(n, int):
+            return n * (2 * BALLOON_R + 1.0) - 1.0
+        return balloons_extent([self.balloon_no[c] for c in n])
+
+    def ann_bw(self, a: Ann) -> float:
+        ids = a.char_ids
+        return (self._bw(ids) + 1.0) if ids else 0.0
 
     def balloons_for(self, a: Ann, box: Rect, prefer) -> None:
         ids = a.char_ids
         if not ids:
             return
-        n = len(ids)
+        n = ids
         dirs = list(prefer) + [(1, 0), (-1, 0), (0, 1), (0, -1)]
         chosen = None
         for d in dirs:
@@ -354,19 +365,34 @@ class Layout:
         self.draw_balloons(a, ids, chosen)
 
     def draw_balloons(self, a: Ann, ids: list[str], r: Rect) -> None:
-        d = 2 * BALLOON_R
         pl = self.placed.setdefault(a.id, Placed(a))
-        for k, cid in enumerate(ids):
-            cx = r[0] + BALLOON_R + k * (d + 1.0)
-            cy = (r[1] + r[3]) / 2
-            no = self.balloon_no[cid]
-            own = f"{a.id}:b"
-            tag = {"balloon": no, "characteristic-id": cid}
-            self.sheet.add(Circle(cx, cy, BALLOON_R, layer=TEXT, style="medium", owner=own, tag=tag))
-            t = Text(cx, cy, str(no), BALLOON_TS, layer=TEXT, anchor="middle", owner=own, kind="balloon", tag=tag)
+        by_no = {self.balloon_no[c]: c for c in ids}
+        x = r[0]
+        cy = (r[1] + r[3]) / 2
+        own = f"{a.id}:b"
+        for g in balloon_groups(list(by_no)):
+            w = balloon_width(g)
+            cx = x + w / 2
+            cids = [by_no[n] for n in range(g[0], g[1] + 1)]
+            tag = {"balloon": balloon_label(g), "characteristic-id": " ".join(cids)}
+            if g[0] == g[1]:
+                self.sheet.add(Circle(cx, cy, BALLOON_R, layer=TEXT, style="medium", owner=own, tag=tag))
+            else:  # stadium-shaped range balloon
+                import math as _m
+                R = BALLOON_R
+                half = w / 2 - R
+                pts = [(cx + half + R * _m.cos(t), cy + R * _m.sin(t))
+                       for t in [(-_m.pi / 2 + _m.pi * k / 12) for k in range(13)]]
+                pts += [(cx - half + R * _m.cos(t), cy + R * _m.sin(t))
+                        for t in [(_m.pi / 2 + _m.pi * k / 12) for k in range(13)]]
+                self.sheet.add(Poly(pts, layer=TEXT, style="medium", closed=True, owner=own, tag=tag))
+            t = Text(cx, cy, balloon_label(g), BALLOON_TS, layer=TEXT, anchor="middle", owner=own, kind="balloon",
+                     tag=tag)
             self.sheet.add(t)
-            self.rects.append(((cx - BALLOON_R, cy - BALLOON_R, cx + BALLOON_R, cy + BALLOON_R), own))
-            pl.balloons.append((no, cx, cy))
+            self.rects.append(((x, cy - BALLOON_R, x + w, cy + BALLOON_R), own))
+            for n in range(g[0], g[1] + 1):
+                pl.balloons.append((n, cx, cy))
+            x += w + 1.0
 
     # ---------- leader callouts ----------
     ANGLES = [45, 135, -45, -135, 30, 150, -30, -150, 60, 120, -60, -120, 15, 165, -15, -165, 75, 105, -75, -105]
@@ -377,7 +403,7 @@ class Layout:
         w = max(widths)
         n = len(lines)
         nb = len(a.char_ids)
-        bw = nb * (2 * BALLOON_R + 1.0) + (1.0 if nb else 0.0)
+        bw = self.ann_bw(a)
         cx, cy = v.s(*a.target)
         r = a.target_r * v.scale
         vr = v.sheet_rect()
@@ -486,10 +512,17 @@ class Layout:
         t = Text(x, y, "NOTES:", size, layer=TEXT, anchor="start", bold=True, owner="notes", kind="note")
         self.sheet.add(t)
         for i, (s, a) in enumerate(lines, start=1):
-            y -= size * 1.75
             own = a.id if a else "notes"
-            t = Text(x, y, f"{i}. {s}", size, layer=TEXT, anchor="start", owner=own, kind="note")
-            self.sheet.add(t)
+            parts = s.split("\n")
+            for k, sub in enumerate(parts):
+                y -= size * 1.75
+                prefix = f"{i}. " if k == 0 else "     "
+                t = Text(x, y, prefix + sub.strip() if k else prefix + sub, size, layer=TEXT, anchor="start",
+                         owner=own, kind="note")
+                self.sheet.add(t)
+                if k == 0:
+                    first = t
+            t = first
             if a is not None:
                 pl = self.placed.setdefault(a.id, Placed(a))
                 pl.texts.append(t)
@@ -502,3 +535,36 @@ class Layout:
 
 def notes_height(n_lines: int, size: float = 3.0) -> float:
     return size * 1.75 * (n_lines + 1) + 2 * BALLOON_R
+
+
+def balloon_groups(nums: list[int]) -> list[tuple[int, int]]:
+    """Consecutive numbers collapse into ranges: [3,4,5,9] -> [(3,5),(9,9)]."""
+    out: list[tuple[int, int]] = []
+    for n in sorted(nums):
+        if out and n == out[-1][1] + 1:
+            out[-1] = (out[-1][0], n)
+        else:
+            out.append((n, n))
+    # a range of two reads better as two balloons
+    res = []
+    for a, b in out:
+        if b == a + 1:
+            res += [(a, a), (b, b)]
+        else:
+            res.append((a, b))
+    return res
+
+
+def balloon_label(g: tuple[int, int]) -> str:
+    return str(g[0]) if g[0] == g[1] else f"{g[0]}-{g[1]}"
+
+
+def balloon_width(g: tuple[int, int]) -> float:
+    if g[0] == g[1]:
+        return 2 * BALLOON_R
+    return max(2 * BALLOON_R, text_width(balloon_label(g), BALLOON_TS) + 2 * BALLOON_R * 0.75)
+
+
+def balloons_extent(nums: list[int]) -> float:
+    gs = balloon_groups(nums)
+    return sum(balloon_width(g) for g in gs) + 1.0 * (len(gs) - 1)
