@@ -20,8 +20,15 @@ export MFGR_CARBON_MAIL_PORT="${MFGR_CARBON_MAIL_PORT:-54324}"
 export ERP_URL="http://${MFGR_CARBON_HOST}:${MFGR_CARBON_ERP_PORT}"
 export SUPABASE_URL="http://${MFGR_CARBON_HOST}:${MFGR_CARBON_API_PORT}"
 export ADMIN_EMAIL="${ADMIN_EMAIL:-admin@test.invalid}"
-export CARBON_IMAGE_ERP="${CARBON_IMAGE_ERP:-mfgr-carbon/erp:local}"
-export CARBON_IMAGE_BOOTSTRAP="${CARBON_IMAGE_BOOTSTRAP:-mfgr-carbon/bootstrap:local}"
+# Pinned Carbon version. 78c72afe1 (2026-11-24) is the commit before Carbon's page-level
+# permissions change (11b0839da, #1958). From that change on, a signed-in user with no
+# company role (the first admin, mid-onboarding) is refused by routes the onboarding
+# screens call (e.g. /api/countries uses authorize(request) without allowPortalAccounts),
+# and the refusal destroys the session, so onboarding cannot finish. Move the pin forward
+# once upstream fixes that; changing it needs `down.sh --wipe` (the DB holds newer migrations).
+CARBON_REF="${CARBON_REF:-78c72afe133b845521ba83bb53d4e9156b65cd53}"
+export CARBON_IMAGE_ERP="${CARBON_IMAGE_ERP:-mfgr-carbon/erp:${CARBON_REF:0:9}}"
+export CARBON_IMAGE_BOOTSTRAP="${CARBON_IMAGE_BOOTSTRAP:-mfgr-carbon/bootstrap:${CARBON_REF:0:9}}"
 CARBON_GIT="${CARBON_GIT:-https://github.com/crbnos/carbon.git}"
 DC=(docker compose -p mfgr-carbon -f "$HERE/compose.yml")
 # Our own docker client config: anonymous public pulls, no Windows credential helper
@@ -50,8 +57,19 @@ if [ ! -d "$CARBON_REPO/.git" ]; then
   log "cloning Carbon into $CARBON_REPO"
   git clone --depth 1 "$CARBON_GIT" "$CARBON_REPO"
 fi
-log "Carbon commit $(git -C "$CARBON_REPO" rev-parse --short HEAD)"
-[ -z "$(git -c core.fileMode=false -C "$CARBON_REPO" status --porcelain)" ] || die "$CARBON_REPO has local changes; it must stay pristine"
+G=(git -c core.fileMode=false -C "$CARBON_REPO")
+[ -z "$("${G[@]}" status --porcelain)" ] || die "$CARBON_REPO has local changes; it must stay pristine"
+if [ "$("${G[@]}" rev-parse HEAD)" != "$("${G[@]}" rev-parse -q --verify "$CARBON_REF^{commit}" 2>/dev/null || echo none)" ]; then
+  log "checking out pinned Carbon $CARBON_REF"
+  "${G[@]}" fetch -q --depth 1 origin "$CARBON_REF"
+  "${G[@]}" checkout -q --detach FETCH_HEAD
+fi
+log "Carbon commit $("${G[@]}" rev-parse --short HEAD)"
+# The database must have been migrated by this same Carbon version (or be empty).
+DB_REF_FILE="$MFGR_CARBON_STATE/db-ref"
+if [ -s "$DB_REF_FILE" ] && [ "$(cat "$DB_REF_FILE")" != "$CARBON_REF" ]; then
+  die "database was migrated by Carbon $(cat "$DB_REF_FILE"), not $CARBON_REF: run down.sh --wipe first"
+fi
 SD="$CARBON_REPO/contrib/deploying/simple-docker-caddy"
 # The bind-mounted scripts must be executable; that is a file mode, not a content change.
 for f in "$SD/bin/secrets-entrypoint.sh" "$SD"/postgres/*.sh "$SD/envoy/docker-entrypoint.sh"; do
@@ -109,6 +127,7 @@ done
   || die "realtime.messages never appeared; see: docker logs mfgr-carbon-realtime-1"
 [ "$TIER" = full ] && "${DC[@]}" "${profiles[@]}" up -d inbucket redis inngest
 log "applying Carbon migrations + seed (admin $ADMIN_EMAIL)"
+printf '%s' "$CARBON_REF" > "$DB_REF_FILE"  # before: a half-applied run is still this version's
 "${DC[@]}" "${profiles[@]}" --profile tools run --rm migrate
 [ "$TIER" = full ] && "${DC[@]}" "${profiles[@]}" up -d --wait erp
 

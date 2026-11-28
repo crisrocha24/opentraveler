@@ -12,7 +12,7 @@ export DOCKER_CONFIG="$MFGR_CARBON_STATE/docker"
 DC=(docker compose -p mfgr-carbon -f "$HERE/compose.yml" --profile full --profile tools)
 if [ "${1:-}" = "--wipe" ]; then
   "${DC[@]}" down --volumes --remove-orphans
-  rm -f "$MFGR_CARBON_STATE/.env"
+  rm -f "$MFGR_CARBON_STATE/.env" "$MFGR_CARBON_STATE/db-ref"
   echo "mfgr-carbon stopped, volumes removed (secrets kept in $MFGR_CARBON_STATE/secrets)"
 else
   "${DC[@]}" down --remove-orphans
