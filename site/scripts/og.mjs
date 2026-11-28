@@ -17,8 +17,8 @@ mkdirSync(out, { recursive: true });
 
 const pages = {
   index: ['OpenTraveler', 'STEP in. Routing, inspection plan, drawing out. Reviewed, then released to Carbon ERP.'],
-  parts: ['Example parts', 'Eight parts with STEP models, metadata and drawing sheets.'],
-  drawings: ['Drawings', 'Every generated drawing sheet, full size.'],
+  parts: ['Example parts', 'Eight parts with STEP models, metadata and critical tolerances.'],
+  drawings: ['Drawings', 'Sheets publish after a hostile checker passes them: 0 critical, 0 major, at most 2 minor.'],
   results: ['Testbench results', 'Releases, escaped errors and first-pass yield over parts with known answers.'],
   demo: ['Demo', 'The review UI in mock mode.'],
 };
