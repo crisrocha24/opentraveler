@@ -205,7 +205,9 @@ services:
       TZ: UTC
       CARBON_EDITION: community
       AUTH_PROVIDERS: email
-      DOMAIN: ${MFGR_CARBON_HOST:-jeranaias}
+      # Empty on purpose: a DOMAIN makes Carbon set Secure, domain-scoped auth cookies,
+      # which a browser drops over plain http on the tailnet. Unset = host-only, not Secure.
+      DOMAIN: ""
       ERP_URL: ${ERP_URL}
       MES_URL: ${ERP_URL}
       SUPABASE_URL: ${SUPABASE_URL}
