@@ -30,13 +30,16 @@ class StepLoadError(RuntimeError):
 class PmiItem:
     """One semantic PMI entity mapped onto face ids."""
 
-    kind: str  # "dimension" or "geom_tolerance"
+    kind: str  # "dimension", "geom_tolerance" or "datum"
     value: float | None
     plus: float | None = None
     minus: float | None = None
     type_name: str = ""
     name: str = ""
     face_ids: list[int] = field(default_factory=list)
+    unit: str = "mm"  # "deg" for angular dimensions (XCAF gives mm and degrees)
+    zone: str | None = None  # "diameter" for a cylindrical tolerance zone
+    datums: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -170,9 +173,33 @@ def _enum_name(v) -> str:
         return str(v)
 
 
+def _short(enum_name: str, prefix: str) -> str:
+    """'XCAFDimTolObjects_DimensionType_Size_Diameter' -> 'Size_Diameter'."""
+    n = enum_name.rsplit(".", 1)[-1]
+    return n[len(prefix):] if n.startswith(prefix) else n
+
+
+def _attr(cls, label):
+    """The XCAF attribute on a label. `Set_s` returns the existing attribute (it only
+    creates one when the label has none); `FindAttribute` cannot rebind a Python handle."""
+    if not label.IsAttribute(cls.GetID_s()):
+        return None
+    return cls.Set_s(label)
+
+
+def _hstr(h) -> str:
+    try:
+        return h.ToCString() if h is not None else ""
+    except Exception:
+        return ""
+
+
 def _read_pmi(doc, stool, shape) -> list[PmiItem]:
+    """Semantic PMI through XCAF (XCAFDoc_DimTolTool): dimensions with their +/- or
+    limit tolerances, geometric tolerances with their datum letters, and datums.
+    STEPCAFControl gives values in the document unit (mm) and angles in degrees."""
     TDF_LabelSequence = _label_sequence()
-    from OCP.XCAFDoc import XCAFDoc_DimTolTool, XCAFDoc_Dimension, XCAFDoc_DocumentTool, XCAFDoc_GeomTolerance
+    from OCP.XCAFDoc import XCAFDoc_Datum, XCAFDoc_Dimension, XCAFDoc_DocumentTool, XCAFDoc_GeomTolerance
 
     faces = face_list(shape)
 
@@ -196,26 +223,31 @@ def _read_pmi(doc, stool, shape) -> list[PmiItem]:
     dtool.GetDimensionLabels(dims)
     for i in range(1, dims.Length() + 1):
         lab = dims.Value(i)
-        attr = XCAFDoc_Dimension()
-        if not lab.FindAttribute(XCAFDoc_Dimension.GetID_s(), attr):
+        attr = _attr(XCAFDoc_Dimension, lab)
+        if attr is None:
             continue
         obj = attr.GetObject()
         item = PmiItem(kind="dimension", value=None, name=_label_name(lab))
         try:
-            item.value = float(obj.GetValue())
+            item.type_name = _short(_enum_name(obj.GetType()), "XCAFDimTolObjects_DimensionType_")
         except Exception:
             pass
+        if "Angular" in item.type_name:
+            item.unit = "deg"
         try:
-            item.type_name = _enum_name(obj.GetType())
+            item.value = float(obj.GetValue())
         except Exception:
             pass
         try:
             if obj.IsDimWithPlusMinusTolerance():
                 item.plus = abs(float(obj.GetUpperTolValue()))
                 item.minus = abs(float(obj.GetLowerTolValue()))
-            elif obj.IsDimWithRange() and item.value is not None:
-                item.plus = float(obj.GetUpperBound()) - item.value
-                item.minus = item.value - float(obj.GetLowerBound())
+            elif obj.IsDimWithRange():
+                lo, hi = float(obj.GetLowerBound()), float(obj.GetUpperBound())
+                if item.value is None or not (lo < item.value < hi):
+                    item.value = (lo + hi) / 2.0  # limits only: nominal is the mid-limit
+                item.plus = hi - item.value
+                item.minus = item.value - lo
         except Exception:
             pass
         try:
@@ -228,8 +260,8 @@ def _read_pmi(doc, stool, shape) -> list[PmiItem]:
     dtool.GetGeomToleranceLabels(gts)
     for i in range(1, gts.Length() + 1):
         lab = gts.Value(i)
-        attr = XCAFDoc_GeomTolerance()
-        if not lab.FindAttribute(XCAFDoc_GeomTolerance.GetID_s(), attr):
+        attr = _attr(XCAFDoc_GeomTolerance, lab)
+        if attr is None:
             continue
         obj = attr.GetObject()
         item = PmiItem(kind="geom_tolerance", value=None, name=_label_name(lab))
@@ -238,7 +270,22 @@ def _read_pmi(doc, stool, shape) -> list[PmiItem]:
         except Exception:
             pass
         try:
-            item.type_name = _enum_name(obj.GetType())
+            item.type_name = _short(_enum_name(obj.GetType()), "XCAFDimTolObjects_GeomToleranceType_")
+        except Exception:
+            pass
+        try:
+            if "Diameter" in _enum_name(obj.GetTypeOfValue()):
+                item.zone = "diameter"
+        except Exception:
+            pass
+        try:
+            dl = TDF_LabelSequence()
+            dtool.GetDatumOfTolerLabels(lab, dl)
+            for k in range(1, dl.Length() + 1):
+                da = _attr(XCAFDoc_Datum, dl.Value(k))
+                letter = _hstr(da.GetObject().GetName()) if da is not None else ""
+                if letter and letter not in item.datums:
+                    item.datums.append(letter)
         except Exception:
             pass
         try:
@@ -246,6 +293,22 @@ def _read_pmi(doc, stool, shape) -> list[PmiItem]:
         except Exception:
             pass
         items.append(item)
+
+    dts = TDF_LabelSequence()
+    dtool.GetDatumLabels(dts)
+    for i in range(1, dts.Length() + 1):
+        lab = dts.Value(i)
+        attr = _attr(XCAFDoc_Datum, lab)
+        if attr is None:
+            continue
+        item = PmiItem(kind="datum", value=None, name=_hstr(attr.GetObject().GetName()))
+        try:
+            item.face_ids = _ref_faces(dtool, stool, lab, index_of)
+        except Exception:
+            pass
+        if item.name and not any(d.kind == "datum" and d.name == item.name and d.face_ids == item.face_ids
+                                 for d in items):
+            items.append(item)
     return items
 
 

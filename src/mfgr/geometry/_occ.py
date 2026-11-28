@@ -137,7 +137,50 @@ def bbox(shape) -> tuple[np.ndarray, np.ndarray]:
         BRepBndLib.AddOptimal_s(shape, box, False, False)
     except Exception:  # older OCP
         BRepBndLib.Add_s(shape, box)
+    if box.IsVoid():  # mesh-only faces have no surface: bound the triangulation instead
+        box = Bnd_Box()
+        BRepBndLib.Add_s(shape, box, True)
+    if box.IsVoid():
+        raise ValueError("the model has no measurable geometry (empty bounding box)")
     return vec(box.CornerMin()), vec(box.CornerMax())
+
+
+def mesh_only_share(shape) -> float:
+    """Share of faces that carry only a triangulation (no exact surface), as in the
+    tessellated ('-tg') AP242 variants."""
+    faces = face_list(shape)
+    if not faces:
+        return 0.0
+    bare = 0
+    for f in faces:
+        try:
+            if BRep_Tool.Surface_s(f) is None:
+                bare += 1
+        except Exception:
+            bare += 1
+    return bare / len(faces)
+
+
+def mesh_volume(shape) -> float:
+    """Enclosed volume from the triangulation (divergence theorem); 0 if there is none."""
+    from OCP.TopLoc import TopLoc_Location
+
+    total = 0.0
+    for f in face_list(shape):
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(f, loc)
+        if tri is None:
+            continue
+        trsf = loc.Transformation()
+        pts = [vec(tri.Node(i).Transformed(trsf)) for i in range(1, tri.NbNodes() + 1)]
+        rev = f.Orientation() == TopAbs_REVERSED
+        for k in range(1, tri.NbTriangles() + 1):
+            t = tri.Triangle(k)
+            a, b, c = t.Value(1), t.Value(2), t.Value(3)
+            p, q, r = pts[a - 1], pts[b - 1], pts[c - 1]
+            v = float(np.dot(p, np.cross(q, r))) / 6.0
+            total += -v if rev else v
+    return abs(total)
 
 
 def volume(shape) -> float:

@@ -60,6 +60,23 @@ class Feature(BaseModel):
     tolerance: Tolerance | None = None
 
 
+class PmiAnnotation(BaseModel):
+    """One semantic PMI entity read from the model (AP242 / XCAF): a dimension, a
+    geometric tolerance or a datum. Values in mm or degrees."""
+
+    kind: Literal["dimension", "geometric_tolerance", "datum"]
+    type: str = ""  # XCAF type without prefix: "Size_Diameter", "Location_LinearDistance", "Position", ...
+    name: str = ""  # datum letter, or the PMI label name
+    value: float | None = None  # nominal (dimension) or tolerance zone (geometric tolerance)
+    plus: float | None = None  # dimension upper deviation (positive)
+    minus: float | None = None  # dimension lower deviation (positive, applied as value - minus)
+    unit: Literal["mm", "deg"] = "mm"
+    zone: str | None = None  # "diameter" for a cylindrical tolerance zone
+    datums: list[str] = Field(default_factory=list)  # datum letters a geometric tolerance refers to
+    face_ids: list[int] = Field(default_factory=list)
+    feature_ids: list[str] = Field(default_factory=list)  # features whose faces the PMI references
+
+
 class StockKind(str, Enum):
     plate = "plate"
     bar_round = "bar_round"
@@ -83,6 +100,9 @@ class PartGeometry(BaseModel):
     features: list[Feature]
     has_pmi: bool = False
     glb_path: str | None = None  # tessellation for the viewer
+    pmi: list[PmiAnnotation] = Field(default_factory=list)  # semantic PMI, when the model carries it
+    bodies: int = 1  # solid bodies in the file (more than one: a weldment or an assembly)
+    warnings: list[str] = Field(default_factory=list)  # geometry problems every downstream line must flag
 
 
 # ---------- part / shop ----------
@@ -177,6 +197,8 @@ class Characteristic(BaseModel):
     operation_seq: int | None = None
     critical: bool = False
     confidence: Confidence
+    feature_ids: list[str] = Field(default_factory=list)  # every feature it covers (a 4X pattern lists all 4)
+    source: Literal["pmi", "drawing", "default", "engineer"] | None = None  # where the tolerance came from
 
 
 class InspectionPlan(BaseModel):
