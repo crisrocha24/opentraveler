@@ -230,7 +230,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     for name in names:
         # bottom/left/rear views are there to show features face-on: no hidden lines
         # a section shows what the plane cuts and what lies beyond it: no hidden lines (Y14.3)
-        lay.draw_view(views[name], hidden=name in ("front", "top", "right") and not views[name].hatch)
+        # nor does the end view of a turned part: its hidden circles only repeat the profile
+        lay.draw_view(views[name], hidden=name in ("front", "top", "right") and not views[name].hatch
+                      and not (b.o.family == "rotational" and name == "right"))
         if views[name].hatch:
             lay.hatch(views[name])
     lay.draw_view(iso, hidden=False)
