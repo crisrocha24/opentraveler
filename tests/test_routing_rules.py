@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from test_routing_parts import bracket, compound_block, oversize_block, shaft, sheet_bracket
+from test_routing_parts import bracket, compound_block, oversize_block, shaft, sheet_bracket, v
+
+from mfgr.model import Feature, FeatureKind
 
 from mfgr.routing import draft_routing
 from mfgr.routing.rules import fits, parse_finish
@@ -57,17 +59,17 @@ def test_bracket_routing_sequence():
     assert [o.seq for o in r.operations] == [10 * (i + 1) for i in range(len(r.operations))]
     ks = kinds(r, shop)
     assert ks[0] == "saw"
-    mills = [o for o in r.operations if o.work_center_id.startswith("VMC")]
-    # one setup per distinct access axis: +Z, +X, -Z
-    assert len(mills) == 3
-    assert "features from +Z" in mills[0].description
-    assert set(mills[0].feature_ids) >= {"F001", "F002", "F003", "F004", "F005"}
-    assert "F006" in mills[1].feature_ids or "F006" in mills[2].feature_ids
-    assert "F007" in mills[1].feature_ids or "F007" in mills[2].feature_ids
-    # chamfer without axis lands in setup 1, not dropped
+    mills = [o for o in r.operations if o.work_center_id.startswith(("VMC", "5AX"))]
+    # the fewest setups: op 1 on the 5-axis takes +Z and the +X side hole in one clamping,
+    # op 2 flips to -Z and faces the back to thickness
+    assert len(mills) == 2
+    assert mills[0].work_center_id == "5AX-01" and "+Z side and +X" in mills[0].description
+    assert set(mills[0].feature_ids) >= {"F001", "F002", "F003", "F004", "F005", "F006"}
+    assert any("workholding assumed" in x for x in mills[0].confidence.reasons)
+    assert mills[1].work_center_id == "VMC-01" and "flip" in mills[1].description
+    assert "F007" in mills[1].feature_ids and "face to thickness" in mills[1].description
+    # chamfer without axis lands in op 1, not dropped
     assert "F008" in mills[0].feature_ids
-    # the cheapest VMC that fits
-    assert all(o.work_center_id == "VMC-01" for o in mills)
     # in-process inspection right after the setup with the +/-0.02 pocket
     i1 = r.operations.index(mills[0])
     assert ks[i1 + 1] == "inspect" and "F005" in r.operations[i1 + 1].feature_ids
@@ -80,6 +82,41 @@ def test_bracket_routing_sequence():
     # every feature is made by some operation
     made = {fid for o in r.operations for fid in o.feature_ids}
     assert {f.id for f in geo.features} <= made
+
+
+def test_three_axis_shop_uses_one_setup_per_side():
+    shop = demo_shop()
+    shop = shop.model_copy(update={"work_centers": [w for w in shop.work_centers if w.kind != "mill_5ax"]})
+    part, geo = bracket()
+    r = draft_routing(part, geo, shop)
+    mills = [o for o in r.operations if o.work_center_id.startswith("VMC")]
+    assert len(mills) == 3  # +Z, +X side, -Z flip
+    assert "F006" in mills[1].feature_ids and "+X side" in mills[1].description
+    assert "flip" in mills[2].description and "F007" in mills[2].feature_ids
+    assert all(o.work_center_id == "VMC-01" for o in mills)  # the cheapest VMC that fits
+
+
+def test_consolidation_can_be_switched_off():
+    shop = demo_shop()
+    shop = shop.model_copy(update={"rules": [x for x in shop.rules if x != "five_axis_consolidate"]})
+    part, geo = bracket()
+    r = draft_routing(part, geo, shop)
+    assert not any(o.work_center_id == "5AX-01" for o in r.operations)
+    assert len([o for o in r.operations if o.work_center_id.startswith("VMC")]) == 3
+
+
+def test_edge_breaks_never_open_a_setup():
+    shop = demo_shop()
+    part, geo = bracket()
+    extra = [Feature(id="F009", kind=FeatureKind.chamfer, axis=v(0, -1, 0),
+                     params={"size": 0.5, "length": 20, "nx": 0.0, "ny": -1.0, "nz": 0.0}),
+             Feature(id="F010", kind=FeatureKind.fillet, axis=v(1, 0, 0),
+                     params={"radius": 1.0, "length": 20, "nx": 0.0, "ny": 0.0, "nz": 1.0})]
+    r = draft_routing(part, geo.model_copy(update={"features": list(geo.features) + extra}), shop)
+    mills = [o for o in r.operations if o.work_center_id.startswith(("VMC", "5AX"))]
+    assert len(mills) == 2
+    assert "F009" in mills[0].feature_ids  # vertical edge: cut with the profile in op 1
+    assert "F010" in mills[0].feature_ids  # faces +Z: op 1 reaches it
 
 
 def test_only_existing_fitting_work_centers():
@@ -136,7 +173,8 @@ def test_compound_axis_goes_to_five_axis():
     part, geo = compound_block()
     r = draft_routing(part, geo, shop)
     five = [o for o in r.operations if o.work_center_id == "5AX-01"]
-    assert len(five) == 1 and five[0].feature_ids == ["F009"]
+    assert len(five) == 1 and {"F009", "F006", "F002"} <= set(five[0].feature_ids)
+    assert five[0].description.startswith("5-axis op 1")
 
 
 def test_oversize_part_is_flagged():
@@ -203,7 +241,7 @@ def test_feature_without_axis_blocks_its_setup():
     part, geo = bracket()
     feats = [f.model_copy(update={"axis": None}) if f.id == "F004" else f for f in geo.features]
     r = draft_routing(part, geo.model_copy(update={"features": feats}), shop)
-    s1 = next(o for o in r.operations if "setup 1" in o.description)
+    s1 = next(o for o in r.operations if "op 1" in o.description)
     assert "F004" in s1.feature_ids
     assert any("F004" in x and "no access axis" in x for x in s1.confidence.reasons)
 

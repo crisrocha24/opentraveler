@@ -116,7 +116,7 @@ _WC: list[tuple[WorkCenter, WorkCenterData]] = [
                    machine_rate_per_hr=machine_rate_per_hr(150_000, tooling_per_yr=8_000, power_kw=10.5,
                                                            floor_ft2=150),
                    default_setup_min=30.0),
-        WorkCenterData(spindle_kw=15.0, rapid_mm_min=25400.0, tool_change_min=0.07, load_unload_min=1.0,
+        WorkCenterData(spindle_kw=15.0, rapid_mm_min=25400.0, tool_change_min=0.12, load_unload_min=1.0,
                        fixture_min=15.0, mrr_factor=1.0),
     ),
     (
@@ -126,7 +126,7 @@ _WC: list[tuple[WorkCenter, WorkCenterData]] = [
                    machine_rate_per_hr=machine_rate_per_hr(220_000, tooling_per_yr=10_000, power_kw=15,
                                                            floor_ft2=200),
                    default_setup_min=35.0),
-        WorkCenterData(spindle_kw=22.0, rapid_mm_min=25400.0, tool_change_min=0.07, load_unload_min=1.5,
+        WorkCenterData(spindle_kw=22.0, rapid_mm_min=25400.0, tool_change_min=0.12, load_unload_min=1.5,
                        fixture_min=20.0, mrr_factor=1.1),
     ),
     (
@@ -136,7 +136,7 @@ _WC: list[tuple[WorkCenter, WorkCenterData]] = [
                    machine_rate_per_hr=machine_rate_per_hr(450_000, tooling_per_yr=15_000, power_kw=15,
                                                            floor_ft2=200),
                    default_setup_min=45.0),
-        WorkCenterData(spindle_kw=22.0, rapid_mm_min=30000.0, tool_change_min=0.05, load_unload_min=1.5,
+        WorkCenterData(spindle_kw=22.0, rapid_mm_min=30000.0, tool_change_min=0.10, load_unload_min=1.5,
                        fixture_min=25.0, mrr_factor=0.9),
     ),
     (
@@ -308,7 +308,7 @@ def demo_shop() -> ShopConfig:
         work_centers=[wc.model_copy(deep=True) for wc, _ in _WC],
         materials=[m.model_copy(deep=True) for m, _ in _MATERIALS],
         rules=[
-            "stock_prep", "turn_rotational", "mill_setup_per_axis", "five_axis_compound",
+            "stock_prep", "turn_rotational", "mill_setup_per_axis", "five_axis_compound", "five_axis_consolidate",
             "sheet_laser_brake", "deburr_after_cut", "wash", "outside_finish",
             "inspect_after_critical", "cmm_tight_tolerance", "final_inspect", "pack",
         ],
@@ -319,20 +319,45 @@ def _norm(s: str) -> str:
     return "".join(ch for ch in s.upper() if ch.isalnum())
 
 
+# spelling variants and abbreviations that name the same thing
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "ALUMINIUM": ("ALUMINUM",), "ALU": ("ALUMINUM",), "AL": ("ALUMINUM",),
+    "SS": ("STAINLESS", "STEEL"), "INOX": ("STAINLESS", "STEEL"),
+}
+_FILLER = {"ALLOY", "GRADE"}
+
+
+def _tokens(s: str) -> tuple[str, ...]:
+    """Order-free token key: upper case, split at every non-alphanumeric and at each
+    letter/digit boundary, synonyms expanded, filler words dropped. "6061-T6 aluminium",
+    "Aluminum 6061-T6" and "AL6061-T6" all give the same key; "6061" alone does not."""
+    import re
+
+    out: list[str] = []
+    for word in re.findall(r"[A-Z]+|[0-9]+", s.upper()):
+        if word in _FILLER:
+            continue
+        out += list(_SYNONYMS.get(word, (word,)))
+    return tuple(sorted(out))
+
+
 def resolve_material(name: str | None, shop: ShopConfig) -> Material | None:
     """Match a free-text material name against the shop's materials by code,
-    name or alias. Returns None if nothing matches exactly (never guesses)."""
-    if not name:
+    name or alias. Matching ignores case, spacing, punctuation, word order and
+    aluminium/aluminum spelling, but every token must match: it returns None
+    rather than guess ("6061" never matches 7075; a name that fits two materials matches none)."""
+    if not name or not name.strip():
         return None
-    key = _norm(name)
+    key, toks = _norm(name), _tokens(name)
+    hits: list[Material] = []
     for m in shop.materials:
-        cands = {_norm(m.code), _norm(m.name)}
+        texts = [m.code, m.name]
         cd = CUTTING_DATA.get(m.code)
         if cd:
-            cands |= {_norm(a) for a in cd.aliases}
-        if key in cands:
-            return m
-    return None
+            texts += list(cd.aliases)
+        if key in {_norm(t) for t in texts} or toks in {_tokens(t) for t in texts}:
+            hits.append(m)
+    return hits[0] if len(hits) == 1 else None
 
 
 def cutting_data(material: Material) -> CuttingData:

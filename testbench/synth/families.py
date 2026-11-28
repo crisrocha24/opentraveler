@@ -66,16 +66,31 @@ def _ops(*steps) -> list[dict]:
     return out
 
 
-def _mill_setups(fl: FeatureList, order=("+Z", "-Z", "+X", "-X", "+Y", "-Y")) -> list[tuple]:
-    """One mill_3ax setup per distinct access axis, in a fixed order."""
+def _mill_setups(fl: FeatureList, back_face: bool = False, top: str = "+Z") -> list[tuple]:
+    """The fewest setups a shop with a 5-axis would use: op 1 from the top, with any
+    side features in the same clamping on the 5-axis (3+2); op 2 flips to the bottom
+    when features sit there or the stock is thicker than the part (face to size)."""
     from .truth import axis_label
 
     by: dict[str, list[str]] = {}
     for f in fl.items:
         if f["kind"] in ("through_hole", "blind_hole", "counterbore", "pocket", "slot") and f["axis"]:
             a = f["axis"]
-            by.setdefault(axis_label((a["x"], a["y"], a["z"])), []).append(f["id"])
-    return [("mill_3ax", f"Mill setup {ax}", ax, by[ax]) for ax in order if ax in by]
+            key = axis_label((a["x"], a["y"], a["z"]))
+            if f["kind"] == "through_hole" and key == "-" + top[1]:
+                key = top  # a through hole is drilled from either side: from op 1
+            by.setdefault(key, []).append(f["id"])
+    bottom = ("-" if top[0] == "+" else "+") + top[1]
+    sides = [k for k in ("+X", "-X", "+Y", "-Y", "+Z", "-Z") if k in by and k not in (top, bottom)]
+    out = []
+    if sides:
+        out.append(("mill_5ax", f"5-axis op 1: {top} side and {', '.join(sides)}", top,
+                    by.get(top, []) + [x for k in sides for x in by[k]]))
+    else:
+        out.append(("mill_3ax", f"Mill op 1: {top} side", top, by.get(top, [])))
+    if bottom in by or back_face:
+        out.append(("mill_3ax", f"Mill op 2 (flip): {bottom} side", bottom, by.get(bottom, [])))
+    return out
 
 
 def _hole_tool(d: float, length: float, at, axis: str):
@@ -231,7 +246,7 @@ def gen_l_bracket(rng: random.Random):
         features=fl, bbox=_bbox((0, 0, 0), (L, W, H)), volume_mm3=vol, bodies=1,
         stock={"kind": "bar_rect", "size_mm": [L + 3, W + 3, H + 3]},
         is_rotational=False, is_sheet_metal=False, sheet_thickness_mm=None,
-        operations=_ops(("saw", "Saw block"), *_mill_setups(fl, ("+Z", "-X", "+X")), ("deburr", "Deburr"),
+        operations=_ops(("saw", "Saw block"), *_mill_setups(fl, back_face=True), ("deburr", "Deburr"),
                         ("inspect", "Final inspection"), ("pack", "Pack")),
         cyl=cyl_checks([(d / 2, nbase + nleg)]), description=f"L-bracket {L:g}x{W:g}x{H:g} t{T:g}",
     )
@@ -288,7 +303,7 @@ def gen_housing(rng: random.Random):
         features=fl, bbox=_bbox((0, 0, 0), (L, W, H)), volume_mm3=vol, bodies=1,
         stock={"kind": "bar_rect", "size_mm": [L + 3, W + 3, H + 3]},
         is_rotational=False, is_sheet_metal=False, sheet_thickness_mm=None,
-        operations=_ops(("saw", "Saw block"), *_mill_setups(fl), ("deburr", "Deburr"),
+        operations=_ops(("saw", "Saw block"), *_mill_setups(fl, back_face=True), ("deburr", "Deburr"),
                         ("inspect", "Final inspection"), ("pack", "Pack")),
         cyl=cyl_checks(cyl), description=f"Housing {L:g}x{W:g}x{H:g}",
     )

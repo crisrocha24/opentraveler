@@ -10,6 +10,7 @@ Rule ids match `ShopConfig.rules`; a rule that the shop has disabled is skipped.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 from mfgr.model import Feature, FeatureKind, Material, PartGeometry, PartInput, ShopConfig, Vec3, WorkCenter
@@ -149,27 +150,294 @@ def _on_axis(geo: PartGeometry, axis: tuple[float, float, float], loc: Vec3 | No
 
 _NO_FINISH = ("none", "as machined", "as-machined", "break edges", "deburr", "n/a", "na", "raw")
 
+# a clause that only qualifies the process before it: a spec number, type / class /
+# grade, a colour or a thickness ("MIL-A-8625 Type II Class 1", "clear", "0.0004 in")
+_SPEC_RE = re.compile(r"^(?:(?:MIL|AMS|ASTM|ISO|SAE|DIN|EN|BS|JIS|QQ|DTL|PRF|A|STD)[- ]?[A-Z0-9-]*\d[\w./-]*"
+                      r"|TYPE\s+[IVX0-9]+[A-Z]?|CLASS\s+[0-9A-Z]+|GRADE\s+[0-9A-Z]+|METHOD\s+[0-9A-Z]+"
+                      r"|CLEAR|BLACK|RED|BLUE|GOLD|GREEN|NATURAL|UNDYED|UNSEALED|SEALED|DYED"
+                      r"|[0-9.]+\s*(?:MM|UM|IN|MILS?|\"|MICRONS?)(?:\s+(?:THK|THICK|MIN|MAX))?"
+                      r"|PER\s+.+)$")
+_SPEC_IMPLIES = (("MIL-A-8625", "anodize"), ("AMS 2469", "anodize"), ("AMS2469", "anodize"),
+                 ("AMS-A-8625", "anodize"), ("AMS 2471", "anodize"), ("AMS2471", "anodize"))
+
+
+def _qualifier_only(t: str) -> bool:
+    """Every word group of the clause is a spec / type / class / colour qualifier."""
+    words = t.upper().replace(",", " ").split()
+    if not words:
+        return True
+    # greedy: consume qualifiers left to right (two-word ones first)
+    i = 0
+    while i < len(words):
+        if i + 1 < len(words) and _SPEC_RE.match(words[i] + " " + words[i + 1]):
+            i += 2
+        elif _SPEC_RE.match(words[i]):
+            i += 1
+        else:
+            return False
+    return True
+
 
 def parse_finish(finish: str | None) -> dict:
-    """-> {"anodize": bool, "heat_treat": bool, "bead_blast": bool, "unknown": [tokens]}"""
-    out = {"anodize": False, "heat_treat": False, "bead_blast": False, "unknown": []}
+    """-> {"anodize": bool, "heat_treat": bool, "bead_blast": bool, "unknown": [tokens],
+    "specs": [qualifier clauses]}. A clause that is only a specification, type, class or
+    colour ("MIL-A-8625 Type II Class 1") qualifies the process before it instead of
+    becoming an unknown finish; a spec that names the process (MIL-A-8625 = anodize) counts
+    as that process even on its own."""
+    out = {"anodize": False, "heat_treat": False, "bead_blast": False, "unknown": [], "specs": []}
     if not finish:
         return out
+    last: str | None = None
     for raw in finish.replace(";", ",").replace("+", ",").replace("/", ",").split(","):
         t = raw.strip().lower()
         if not t:
             continue
+        implied = next((proc for spec, proc in _SPEC_IMPLIES if spec.lower() in t), None)
         if "anod" in t:
             out["anodize"] = True
+            last = "anodize"
         elif "heat treat" in t or "harden" in t or t.startswith("ht") or "temper" in t or "quench" in t:
             out["heat_treat"] = True
+            last = "heat_treat"
         elif "bead" in t or "blast" in t:
             out["bead_blast"] = True
+            last = "bead_blast"
         elif t in _NO_FINISH:
             pass
+        elif implied is not None and _qualifier_only(t):
+            out[implied] = True
+            out["specs"].append(raw.strip())
+            last = implied
+        elif last is not None and _qualifier_only(t):
+            out["specs"].append(raw.strip())
         else:
             out["unknown"].append(raw.strip())
     return out
+
+
+# ---------------------------------------------------------------------------
+# setup planning
+# ---------------------------------------------------------------------------
+
+EDGE_BREAKS = {K.chamfer, K.fillet}
+_NAMES_AX = ("X", "Y", "Z")
+_KEY_VEC = {sgn + n: tuple((1.0 if sgn == "+" else -1.0) if k == i else 0.0 for k in range(3))
+            for i, n in enumerate(_NAMES_AX) for sgn in "+-"}
+REACH_MIN = 0.2  # cos of the angle between an edge break's normal and a setup direction
+
+
+def opposite(key: str) -> str:
+    return ("-" if key[0] == "+" else "+") + key[1:]
+
+
+def _vec(key: str) -> tuple[float, float, float] | None:
+    return _KEY_VEC.get(key)
+
+
+def break_normal(f: Feature) -> tuple[float, float, float] | None:
+    """Outward normal of an edge break (geometry writes nx/ny/nz); for a planar chamfer
+    without it the axis is the face normal."""
+    if all(k in f.params for k in ("nx", "ny", "nz")):
+        return unit(Vec3(x=f.params["nx"], y=f.params["ny"], z=f.params["nz"]))
+    if f.kind == K.chamfer and f.axis is not None and "diameter" not in f.params:
+        return unit(f.axis)
+    return None
+
+
+def _primary_key(geo: PartGeometry, groups: dict[str, list[Feature]]) -> str:
+    """The op-1 direction: where most of the machining is, else the plate face."""
+    size = part_dims(geo)
+    thin = min(range(3), key=lambda k: size[k])
+    default = "+" + _NAMES_AX[thin]
+    score = {k: sum(0.2 if f.kind in (K.planar_face, K.outer_profile) else 1.0 for f in fs)
+             for k, fs in groups.items() if is_principal(k)}
+    if not score:
+        return default
+    best = max(score.values())
+    tops = sorted(k for k, v in score.items() if v >= best - 1e-9)
+    return default if default in tops else tops[0]
+
+
+def _back_facing_needed(geo: PartGeometry, key: str) -> bool:
+    """Stock is thicker than the part along the op-1 direction: the back must be faced
+    to size in a second clamping (op 2), whether or not features sit there."""
+    if geo.stock.value not in ("plate", "bar_rect"):
+        return False
+    i = _NAMES_AX.index(key[1])
+    part_t = part_dims(geo)[i]
+    stock = sorted(stock_dims(geo))
+    # stock_size is (length, width, thickness) sorted largest-first; match by rank
+    rank = sorted(range(3), key=lambda k: part_dims(geo)[k]).index(i)
+    return stock[rank] > part_t + 0.1
+
+
+def _has_clamp_flats(geo: PartGeometry) -> bool | None:
+    prof = next((f for f in geo.features if f.kind == K.outer_profile), None)
+    if prof is None or "clamp_flats" not in prof.params:
+        return None
+    return prof.params["clamp_flats"] > 0.5
+
+
+def plan_setups(geo: PartGeometry, shop: ShopConfig, mill_feats: list[Feature], prismatic: bool, on, need,
+                questions: list[str], gblock: list[str], env_dims) -> tuple[list[PlannedOp], list[str]]:
+    """Group features into the fewest setups a shop would use.
+
+    * Features reachable from the same side share a setup; edge breaks (chamfers,
+      fillets) never open a setup: each goes to a setup whose direction reaches its
+      outward normal, vertical ones to the profile (op 1), the rest to hand deburr.
+    * A prismatic part from saw stock gets op 1 (main side) and op 2 (flip: face the
+      back to thickness, back features), the usual op1 / op2.
+    * Side and compound-angle features go into one 5-axis (3+2) setup with the main
+      side when the shop has a 5-axis that fits; otherwise one 3-axis setup per side.
+    * Workholding the draft cannot know (fixture plate, soft jaws) is flagged.
+    Returns (milling ops, edge-break feature ids left to the deburr op)."""
+    leaders = [f for f in mill_feats if f.kind not in EDGE_BREAKS]
+    breaks = [f for f in mill_feats if f.kind in EDGE_BREAKS]
+    groups: dict[str, list[Feature]] = {}
+    no_axis: list[Feature] = []
+    for f in leaders:
+        key = axis_key(f.axis) if f.axis is not None else None
+        if key is None:
+            no_axis.append(f)
+        else:
+            groups.setdefault(key, []).append(f)
+    need_bulk = prismatic and geo.removed_volume_mm3 > 0
+    if not groups and not no_axis and not need_bulk:
+        return [], [f.id for f in breaks]  # edge breaks alone never open a setup
+    P = _primary_key(geo, groups)
+    B = opposite(P)
+    # a through hole is drilled from either side: from op 1
+    if B in groups:
+        thru = [f for f in groups[B] if f.kind == K.through_hole]
+        if thru:
+            groups.setdefault(P, []).extend(thru)
+            groups[B] = [f for f in groups[B] if f.kind != K.through_hole]
+            if not groups[B]:
+                del groups[B]
+    back = need_bulk and _back_facing_needed(geo, P)
+    sides = sorted(k for k in groups if is_principal(k) and k not in (P, B))
+    if not prismatic and B in groups:
+        sides = sorted(sides + [B])  # a turned part indexes round on the 5-axis: no flip needed
+    compound = sorted(k for k in groups if not is_principal(k))
+
+    five = None
+    if on("five_axis_compound") and (compound or (sides and on("five_axis_consolidate"))):
+        if compound:
+            five = need("mill_5ax", env_dims, "compound-angle features (5-axis)")
+        else:
+            five, _why = pick_wc(shop, "mill_5ax", env_dims)  # optional: 3-axis side setups otherwise
+    vmc = None
+    if on("mill_setup_per_axis") and (five is None or back or (B in groups and B not in sides)):
+        vmc = need("mill_3ax", env_dims, "3-axis milling")
+
+    unassigned: list[Feature] = []
+    ops: list[PlannedOp] = []
+    # op 1: the main side (on the 5-axis when sides / compound angles ride along)
+    op1 = op2 = None
+    if five is not None:
+        keys = [P] + sides + compound
+        extra = ", ".join(sides + compound)
+        op1 = PlannedOp("mill5", five, "", [f.id for k in keys for f in groups.get(k, [])])
+        op1.ctx["tail"] = f"{P} side and {extra} in one clamping (3+2 indexing)"
+        op1.ctx["orientations"] = len(keys)
+        op1.blockers.append("workholding assumed: part on a fixture plate or dovetail with clearance for the "
+                            f"{extra} faces; confirm the fixture")
+    elif vmc is not None:
+        op1 = PlannedOp("mill", vmc, "", [f.id for f in groups.get(P, [])])
+        op1.ctx["tail"] = f"{P} side" + (", face, profile" if prismatic else "")
+    if op1 is not None:
+        op1.ctx["axis_key"] = P
+        ops.append(op1)
+    else:
+        unassigned += groups.get(P, [])
+    # side setups on the 3-axis when there is no 5-axis
+    for k in sides:
+        if five is not None or k == B:
+            continue
+        if vmc is None:
+            unassigned += groups[k]
+            continue
+        o = PlannedOp("mill", vmc, "", [f.id for f in groups[k]])
+        o.ctx["tail"] = f"{k} side"
+        o.ctx["axis_key"] = k
+        ops.append(o)
+    if five is None:
+        unassigned += [f for k in compound for f in groups[k]]
+    # op 2: flip to the back
+    if back or (B in groups and not (five is not None and B in sides)):
+        fs = groups.get(B, [])
+        if vmc is None:
+            unassigned += fs
+        else:
+            what = ["face to thickness"] if back else []
+            if any(f.kind != K.planar_face for f in fs):
+                what.append("back features")
+            op2 = PlannedOp("mill", vmc, "", [f.id for f in fs])
+            op2.ctx["tail"] = f"{B} side" + ("".join(", " + w for w in what))
+            op2.ctx["axis_key"] = B
+            op2.ctx["flip"] = True
+            if back:
+                i = _NAMES_AX.index(P[1])
+                rank = sorted(range(3), key=lambda k: part_dims(geo)[k]).index(i)
+                op2.ctx["back_skin_mm"] = max((sorted(stock_dims(geo))[rank] - part_dims(geo)[i]) / 2.0, 0.0)
+            if prismatic and _has_clamp_flats(geo) is False:
+                op2.blockers.append("op 2 holds the part on its machined profile (no parallel flats): soft jaws or "
+                                    "a pin fixture through the bores assumed; confirm workholding")
+                op2.ctx["soft_jaws"] = True
+            ops.append(op2)
+    for n, o in enumerate(ops, start=1):
+        o.ctx["setup_index"] = n
+        head = f"5-axis op {n}" if o.tag == "mill5" else f"Mill op {n}" + (" (flip)" if o.ctx.get("flip") else "")
+        o.description = f"{head}: {o.ctx['tail']}"
+    if unassigned:
+        ids = ", ".join(f.id for f in unassigned)
+        questions.append(f"Features {ids} have no machining operation.")
+        gblock.append(f"routing incomplete: {ids} not assigned to any operation")
+    if not ops:
+        if no_axis or breaks:
+            ids = ", ".join(f.id for f in no_axis + breaks)
+            questions.append(f"Features {ids} have no machining operation.")
+            gblock.append(f"routing incomplete: {ids} not assigned to any operation")
+        return [], []
+
+    # features with no access axis: setup 1, flagged when the axis matters
+    if no_axis:
+        for f in no_axis:
+            ops[0].feature_ids.append(f.id)
+            if f.kind in AXIS_REQUIRED:
+                ops[0].blockers.append(f"{f.id} ({f.kind.value}) has no access axis; assumed op 1 ({P})")
+    # edge breaks follow the setup that reaches them
+    dirs = [(o, _vec(o.ctx.get("axis_key", ""))) for o in ops]
+    pvec = _vec(P)
+    hand: list[str] = []
+    for f in breaks:
+        n = break_normal(f)
+        if n is None:
+            ops[0].feature_ids.append(f.id)  # no normal known: made with op 1's tools
+            continue
+        if pvec is not None and abs(sum(a * b for a, b in zip(n, pvec))) < REACH_MIN:
+            ops[0].feature_ids.append(f.id)  # vertical edge: cut with the profile
+            continue
+        best, score = None, REACH_MIN
+        for o, d in dirs:
+            cands = [d] if d is not None else []
+            if o.tag == "mill5":  # every orientation of the 5-axis setup reaches
+                cands += [_vec(k) for k in sides if _vec(k)]
+            for dv in cands:
+                c = sum(a * b for a, b in zip(n, dv))
+                if c > score + 1e-9:
+                    best, score = o, c
+        if best is None:
+            hand.append(f.id)
+        else:
+            best.feature_ids.append(f.id)
+
+    # bulk removal: op 1 clears the stock, op 2 only faces the back skin
+    if need_bulk:
+        for o in ops:
+            o.ctx["bulk_share"] = 0.0
+        ops[0].ctx["bulk_share"] = 1.0
+    return ops, hand
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +461,13 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
         # not a global blocker: draft.py marks only the material-dependent lines
         material = next((m for m in shop.materials if m.code == "AL6061-T6"), None) or (
             shop.materials[0] if shop.materials else None)
+    for w in geo.warnings:
+        questions.append(f"Geometry: {w}.")
+        gblock.append(f"geometry: {w}")
+    if geo.bodies > 1:
+        questions.append(f"The model has {geo.bodies} solid bodies (a weldment or an assembly?): the draft routes "
+                         "them as one part; split into a cut list + weld routing or confirm.")
+        gblock.append(f"model has {geo.bodies} solid bodies; routed as one part")
     if part.quantity is None:
         questions.append("Lot quantity not given: enter the typical order quantity.")
         gblock.append("lot quantity unknown; setup/fixture plan and history match depend on it")
@@ -270,63 +545,12 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
             machining.append(op)
             used |= {f.id for f in tf}
 
-    # ---- milling: one setup per access axis ------------------------------
+    # ---- milling: the fewest setups a shop would use ----------------------
     mill_feats = [f for f in feats if f.id not in used and f.kind != K.bend
                   and not (geo.is_sheet_metal and f.kind == K.chamfer)]
-    groups: dict[str, list[Feature]] = {}
-    no_axis: list[Feature] = []
-    for f in mill_feats:
-        key = axis_key(f.axis) if f.axis is not None else None
-        if key is None:
-            no_axis.append(f)
-        else:
-            groups.setdefault(key, []).append(f)
-    principal = {k: v for k, v in groups.items() if is_principal(k)}
-    compound = {k: v for k, v in groups.items() if not is_principal(k)}
-    if not principal and not compound and no_axis:
-        principal["+Z"] = []
-    need_mill_bulk = not geo.is_sheet_metal and not machining  # prismatic: bulk removal on the mill
-    if not principal and not compound and need_mill_bulk and geo.removed_volume_mm3 > 0:
-        principal["+Z"] = []
-
-    mill_ops: list[PlannedOp] = []
-    if principal and on("mill_setup_per_axis"):
-        order = sorted(principal, key=lambda k: (-len(principal[k]), k))
-        wc = need("mill_3ax", stock_dims(geo) if not machining else pdims, "3-axis milling")
-        if wc is not None:
-            for i, key in enumerate(order, start=1):
-                fs = principal[key]
-                op = PlannedOp("mill", wc, f"Mill setup {i}: features from {key}", [f.id for f in fs])
-                op.ctx["axis_key"] = key
-                op.ctx["setup_index"] = i
-                if i == 1 and no_axis:
-                    for f in no_axis:
-                        op.feature_ids.append(f.id)
-                        if f.kind in AXIS_REQUIRED:
-                            op.blockers.append(f"{f.id} ({f.kind.value}) has no access axis; assumed setup 1 ({key})")
-                    no_axis = []
-                mill_ops.append(op)
-    if compound and on("five_axis_compound"):
-        wc = need("mill_5ax", stock_dims(geo) if not machining else pdims, "compound-angle features (5-axis)")
-        if wc is not None:
-            fs = [f for k in sorted(compound) for f in compound[k]]
-            op = PlannedOp("mill5", wc, f"5-axis: {len(compound)} compound-angle orientation(s)", [f.id for f in fs])
-            op.ctx["orientations"] = len(compound)
-            if no_axis:
-                for f in no_axis:
-                    op.feature_ids.append(f.id)
-                    if f.kind in AXIS_REQUIRED:
-                        op.blockers.append(f"{f.id} ({f.kind.value}) has no access axis")
-                no_axis = []
-            mill_ops.append(op)
-    if no_axis:  # nothing took them
-        ids = ", ".join(f.id for f in no_axis)
-        questions.append(f"Features {ids} have no machining operation.")
-        gblock.append(f"routing incomplete: {ids} not assigned to any operation")
-    if need_mill_bulk and mill_ops:
-        principal_ops = [o for o in mill_ops if o.tag == "mill"] or mill_ops
-        for o in principal_ops:
-            o.ctx["bulk_share"] = 1.0 / len(principal_ops)
+    prismatic = not geo.is_sheet_metal and not machining
+    mill_ops, deburr_feats = plan_setups(geo, shop, mill_feats, prismatic, on, need, questions, gblock,
+                                         pdims if machining else stock_dims(geo))
     machining += mill_ops
     ops += machining
 
@@ -349,8 +573,9 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
         wc = need("deburr", pdims, "deburr")
         if wc is not None:
             chamfers = [f.id for f in feats if geo.is_sheet_metal and f.kind == K.chamfer]
-            ops.append(PlannedOp("deburr", wc, "Deburr all edges" + (", sheet edge breaks" if chamfers else ""),
-                                 chamfers))
+            hand = [fid for fid in deburr_feats if fid not in chamfers]
+            what = (", sheet edge breaks" if chamfers else "") + (", hand-break edges no setup reaches" if hand else "")
+            ops.append(PlannedOp("deburr", wc, "Deburr all edges" + what, chamfers + hand))
     fin = parse_finish(part.finish)
     if part.finish is None:
         questions.append("Finish not specified: routing assumes no coating or heat treatment.")
