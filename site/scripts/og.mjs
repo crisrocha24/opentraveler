@@ -19,7 +19,7 @@ const pages = {
   index: ['OpenTraveler', 'STEP in. Routing, inspection plan, drawing out. Reviewed, then released to Carbon ERP.'],
   parts: ['Example parts', 'Eight parts with STEP models, metadata and drawing sheets.'],
   drawings: ['Drawings', 'Every generated drawing sheet, full size.'],
-  results: ['Testbench results', 'Releases, escaped errors and first-pass yield from the latest run.'],
+  results: ['Testbench results', 'Releases, escaped errors and first-pass yield over parts with known answers.'],
   demo: ['Demo', 'The review UI in mock mode.'],
 };
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
