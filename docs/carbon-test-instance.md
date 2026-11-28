@@ -177,6 +177,27 @@ starts with none.
 - **No company yet.** Onboarding needs a person to sign in with the one-time code from the
   catcher and finish Carbon's onboarding screens. The DB tests skip until a company exists.
 
+**Carbon version pin (2026-11-27, 20:52).** `up.sh` checks out Carbon `78c72afe1`
+(2026-11-24), the commit before Carbon's page-level permissions change (`11b0839da`,
+#1958).
+
+- **The bug.** From that change on, a signed-in user with no company role, such as the
+  first admin during onboarding, is refused by routes the onboarding screens call.
+  For example, `/api/countries` now uses `authorize(request)` without
+  `allowPortalAccounts`. The refusal (`permission_denied`, then "Service function
+  refused: 'user'") destroys the session.
+- **What onboarding showed.** The Country list was empty, `/api/countries` returned a
+  302 to `/login`, and the session was gone.
+- **Moving the pin.** Move it forward once upstream fixes this. A different pin
+  requires `rebuild.sh` (wipe plus up), and `up.sh` refuses a database that a different
+  Carbon version migrated.
+- **Checking it without a browser.** `bash testbench/carbon/verify_onboarding.sh` (in
+  WSL) signs the admin in the way the browser does: a GoTrue admin link, then
+  `/auth/v1/verify`, then Carbon's `/callback`. It then loads every onboarding route
+  and `/api/countries`, and creates nothing.
+- **Inngest.** It calls the ERP back under `ERP_URL` (the tailnet name), so its
+  container maps that name to the host.
+
 Lessons from the bring-up (the scripts now handle these):
 - Long jobs run as systemd units (`bg.sh`), because WSL kills `nohup`'d children when
   the ssh/wsl.exe session ends.
