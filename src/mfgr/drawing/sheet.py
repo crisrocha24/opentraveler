@@ -33,7 +33,8 @@ FONT = "Helvetica"
 FONT_BOLD = "Helvetica-Bold"
 
 # Characters drawn as vector glyphs (not in the base-14 PDF fonts).
-SYMBOLS = {"⌴": "counterbore", "↧": "depth", "⌵": "countersink"}
+SYMBOLS = {"⌴": "counterbore", "↧": "depth", "⌵": "countersink", "│": "frame", "⏥": "flatness",
+           "⟂": "perpendicularity", "↗": "runout", "⌰": "total_runout", "∥": "parallelism", "⌖": "position"}
 SYMBOL_ADVANCE = 0.95  # in units of font size
 
 
@@ -164,6 +165,27 @@ def symbol_strokes(kind: str, size: float) -> list[list[tuple[float, float]]]:
         return [[(m, h), (m, 0.0), (w - m, 0.0), (w - m, h)]]
     if kind == "countersink":
         return [[(m, h), (w / 2, 0.0), (w - m, h)]]
+    s = size
+    if kind == "frame":  # compartment wall of a feature control frame / datum box
+        c = 0.475 * s
+        return [[(c, -0.45 * s), (c, 1.05 * s)]]
+    if kind == "flatness":
+        return [[(0.08 * s, 0.12 * s), (0.58 * s, 0.12 * s), (0.86 * s, 0.6 * s), (0.36 * s, 0.6 * s),
+                 (0.08 * s, 0.12 * s)]]
+    if kind == "perpendicularity":
+        return [[(0.1 * s, 0.0), (0.85 * s, 0.0)], [(0.475 * s, 0.0), (0.475 * s, h)]]
+    if kind == "runout":
+        return [[(0.15 * s, 0.0), (0.75 * s, h)], [(0.45 * s, h), (0.75 * s, h), (0.72 * s, 0.4 * s)]]
+    if kind == "total_runout":
+        return [[(0.05 * s, 0.0), (0.55 * s, 0.0)], [(0.05 * s, 0.0), (0.45 * s, h)], [(0.35 * s, 0.0), (0.85 * s, h)],
+                [(0.22 * s, h), (0.45 * s, h), (0.42 * s, 0.42 * s)], [(0.62 * s, h), (0.85 * s, h), (0.82 * s, 0.42 * s)]]
+    if kind == "parallelism":
+        return [[(0.15 * s, 0.0), (0.45 * s, h)], [(0.45 * s, 0.0), (0.75 * s, h)]]
+    if kind == "position":
+        import math as _m
+        c, r = (0.475 * s, 0.36 * s), 0.25 * s
+        circ = [(c[0] + r * _m.cos(2 * _m.pi * i / 16), c[1] + r * _m.sin(2 * _m.pi * i / 16)) for i in range(17)]
+        return [circ, [(c[0] - 0.4 * s, c[1]), (c[0] + 0.4 * s, c[1])], [(c[0], c[1] - 0.4 * s), (c[0], c[1] + 0.4 * s)]]
     if kind == "depth":
         c = w / 2
         return [[(m, h), (w - m, h)], [(c, h), (c, 0.0)],

@@ -122,6 +122,21 @@ def apply(chars: list[Characteristic], entries: list[dict], geo: PartGeometry, q
         is_gdt = any(w in name.lower() or w in note.lower() for w in GDT_WORDS)
         want = None if is_gdt else _size_words(name)
         cands = []
+        tm = re.search(r"\bM(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)(?:-(\w+))?", name)
+        if tm and not is_gdt:
+            # a tapped hole: the model carries the tap drill; the entry names the thread
+            mnom = float(tm.group(1))
+            holes = [c for c in out if c.id not in taken and c.feature_id and "hole dia" in c.description.lower()
+                     and any(f.id == c.feature_id and abs((f.params.get("tap_drill_for_M") or -1) - mnom) < 1e-6
+                             for f in geo.features)]
+            if holes:
+                for c in holes:
+                    taken.add(c.id)
+                    desc = f"{c.feature_id} thread {tm.group(0).replace(' ', '')}" + (
+                        "" if tm.group(3) else "-6H")
+                    out[out.index(c)] = _confirm(c, desc, 0.0, 0.0, bool(e.get("critical")), note, quantity,
+                                                 critical_half_band)
+                continue
         if want is not None and nominal > 0:
             for c in out:
                 if c.id in taken or abs(c.nominal - nominal) > NOM_TOL:

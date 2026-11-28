@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import re
 from fractions import Fraction
 
 from mfgr.model import FeatureKind
@@ -18,11 +19,12 @@ from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
 from .sheet import Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
+from .gdt import apply_gdt
 from .section import apply_section, plan_section
 from .views import View, project_view
 
 SHEETS = {"A3": (420.0, 297.0), "A4": (297.0, 210.0), "B": (431.8, 279.4), "C": (558.8, 431.8)}
-SCALES = [10.0, 5.0, 4.0, 2.0, 1.0, 1 / 1.5, 0.5, 0.4, 0.2, 0.1, 0.05, 0.02, 0.01]
+SCALES = [10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01]  # ISO 5455 preferred scales
 VIEW_GAP = 12.0
 
 
@@ -219,11 +221,12 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
                      scale=scale_text(s), sheet_no="1 OF 1", date=_dt.date.today().isoformat(), size=sheet_size)
     lay = Layout(sheet, frame, [tb], balloon_no)
     for name in names:
-        lay.draw_view(views[name])
+        # bottom/left/rear views are there to show features face-on: no hidden lines
+        lay.draw_view(views[name], hidden=name in ("front", "top", "right"))
         if views[name].hatch:
             lay.hatch(views[name])
     lay.draw_view(iso, hidden=False)
-    if iso_s != s:
+    if True:  # every sheet names its pictorial view and its scale
         ir = iso.sheet_rect()
         lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 2.5,
                       anchor="middle", owner="label", kind="label"))
@@ -425,8 +428,16 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         reasons.append("a required view came out empty: " + ", ".join(n for n in required if not views[n].visible))
 
     b = Builder(geo, views, orient)
+    b.plan_chars = list(plan.characteristics)
+    sp = plan_section(shape, geo, views, orient, names)
+    if sp is not None and sp[2] in names:
+        b.section_view = sp[0]  # its hidden internal edges will be visible cut edges
+    for c in plan.characteristics:  # tapped holes the engineer named
+        m = re.search(r"\bthread (M[\d.]+[xX][\d.]+(?:-\w+)?)", c.description)
+        f = next((x for x in geo.features if x.id == c.feature_id), None)
+        if m and f is not None and f.kind in HOLE_KINDS:
+            b.threads[f.id] = m.group(1).upper()
     b.build()
-    reasons += b.reasons
 
     unbound, bind_reasons = bind(b.anns, plan.characteristics)
     reasons += bind_reasons
@@ -442,9 +453,14 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                                                      and ln[0].startswith("(TAP DRILL"))]
     placed = engineer_dims(b, unbound, names)
     unbound = [c for c in unbound if c not in placed]
+    # geometric tolerances as feature control frames, datum notes as datum symbols
+    g_placed, used_notes, g_reasons = apply_gdt(b, geo, unbound, part_notes, plan.characteristics)
+    unbound = [c for c in unbound if c not in g_placed]
+    part_notes = [n for n in part_notes if n not in used_notes]
+    reasons += g_reasons
+    reasons += b.reasons
     # a full section through the main axis replaces the front view's lines (after the
     # annotations are built, so they keep the unsectioned geometry's positions)
-    sp = plan_section(shape, geo, views, orient, names)
     if sp is not None and sp[2] in names:
         try:
             apply_section(shape, views, orient, sp)
@@ -476,6 +492,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     notes: list[tuple[str, Ann | None]] = [
         ("DIMENSIONS ARE IN MILLIMETERS. INTERPRET PER ASME Y14.5-2018.", None),
         ("\n".join(general_block_lines()), None),
+        ("REMOVE ALL BURRS. BREAK SHARP EDGES 0.1-0.3 UNLESS OTHERWISE SPECIFIED.", None),
     ]
     for pn in part_notes:
         notes.append((pn.upper().rstrip(".") + ".", None))
@@ -586,7 +603,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
             if pl is None:
                 continue
             for t in pl.texts:
-                if t.s not in dxf_texts:
+                if t.s.strip() and t.s not in dxf_texts:
                     out_ok = False
                     reasons.append(f"DXF is missing text '{t.s}'")
         for d in dims:
@@ -595,7 +612,6 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                 reasons.append(f"DXF is missing balloon {d.balloon}")
         with open(pdf, "rb") as fh:
             data = fh.read()
-        import re
 
         if not data.startswith(b"%PDF") or len(re.findall(rb"/Type\s*/Page\b", data)) != 1:
             out_ok = False
@@ -604,6 +620,18 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         out_ok = False
         reasons.append(f"output re-read failed: {e}")
 
+    # design values only: a dimension with more than 2 decimals is a construction point
+    # (an arc tangent, a bounding box), not something a designer specified
+    for a in b.anns:
+        if a.kind not in ("linear", "ordinate", "callout") or lay.placed.get(a.id) is None:
+            continue
+        for v in a.values():
+            if v.unit != "mm" or v.nominal is None:
+                continue
+            if abs(round(v.nominal, 2) - v.nominal) > 1e-6 and not any(
+                    c.confidence.estimates.get("source_engineer") for c in v.chars):
+                reasons.append(f"{a.id}: '{v.render()}' has more than 2 decimals; not a design value "
+                               "(construction point or bounding box)")
     no_overlaps = not best.overlaps and not any("overlap" in p or "no clear space" in p for p in best.problems)
     fits_sheet = not best.fits and not any("fit" in p or "no room" in p for p in best.problems)
     reasons += best.overlaps[:20] + best.fits[:20] + best.problems

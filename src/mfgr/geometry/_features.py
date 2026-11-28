@@ -341,6 +341,32 @@ def _in_plane_extent(ctx: Ctx, F: FaceRec) -> tuple[float, float, np.ndarray]:
     return max(pu) - min(pu), max(pv) - min(pv), u
 
 
+def _boss_top(ctx: Ctx, F: FaceRec, ws: list[int], u, length: float, width: float) -> float | None:
+    """Thickness of a lug whose top is F: F touches one wall plane along a short edge
+    while the wall runs on well past it (a step milled along an edge shares the wall's
+    length). Returns the height of F above the part's far side along F's normal."""
+    planes = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "plane"]
+    if len(planes) != 1 or len(ws) != 1:
+        return None
+    W = planes[0]
+    d = unit(np.cross(W.normal, F.normal))
+    if np.linalg.norm(d) < 0.5:
+        return None
+    wspan = [float(np.dot(p, d)) for p in W.vertices]
+    fspan = [float(np.dot(p, d)) for k in F.outer_edges for p in ctx.edges[k].samples] or \
+        [float(np.dot(p, d)) for p in F.vertices]
+    if not wspan or not fspan:
+        return None
+    if (max(wspan) - min(wspan)) < 2.0 * (max(fspan) - min(fspan)):
+        return None
+    # the floor must stand out from the wall (the lug), not be cut into the part
+    out = [float(np.dot(p - W.point, W.normal)) for k in F.outer_edges for p in ctx.edges[k].samples]
+    if not out or max(out) < LIN_TOL:
+        return None
+    lo = min(float(np.dot(p, F.normal)) for R in ctx.recs for p in R.vertices)
+    return float(np.dot(F.point, F.normal)) - lo
+
+
 def find_depressions(ctx: Ctx) -> None:
     prim = ctx.primary_axis
     cands = []
@@ -401,6 +427,14 @@ def find_depressions(ctx: Ctx) -> None:
                 params["length"] = _r(max(proj) - min(proj))
         else:
             kind = FeatureKind.step
+            boss = _boss_top(ctx, F, ws, u, length, width)
+            if boss is not None:
+                # a lug standing out of a wall: its thickness is what is made and checked;
+                # the wall is shared with the other lugs, so it is not claimed
+                params = {"boss": 1.0, "thickness": _r(boss), "width": _r(width), "length": _r(length)}
+                ctx.add(RawFeature(kind, [F.idx], params, F.normal.copy(), F.centroid.copy()))
+                claimed.add(F.idx)
+                continue
         if blends:
             params["floor_radius"] = _r(min(ctx.recs[b].radius if ctx.recs[b].stype == "cylinder"
                                             else ctx.recs[b].minor_radius for b in blends))
@@ -468,8 +502,8 @@ def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
             continue
         if abs(ta + tb - phi) > 1e-3 or ta < math.radians(5) or tb < math.radians(5):
             continue
-        if not (math.radians(15) <= ta <= math.radians(75)):
-            continue  # a face at 90 deg is a step or a wall, not a chamfer
+        if not (math.radians(15) <= ta <= math.radians(75)) or not (math.radians(15) <= tb <= math.radians(75)):
+            continue  # a face at 90 deg to a neighbour is a step, a wall or a land, not a chamfer
         if float(np.dot(A.centroid - C.point, C.normal)) >= 0 or float(np.dot(B.centroid - C.point, C.normal)) >= 0:
             continue
         s = math.sin(phi)

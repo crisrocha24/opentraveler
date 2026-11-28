@@ -619,7 +619,21 @@ class Layout:
         self.line(tip[0], tip[1], el[0], el[1], own)
         self.line(el[0], el[1], sh[0], sh[1], own)
         self.leaders += [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]
-        self.sheet.add(arrowhead(tip, (-ux, -uy), own))
+        if "datum-tip" in a.notes:
+            # datum feature symbol: a filled triangle standing on the feature
+            px, py = -uy, ux
+            self.sheet.add(Poly([(tip[0] + px * 1.6, tip[1] + py * 1.6), (tip[0] - px * 1.6, tip[1] - py * 1.6),
+                                 (tip[0] + ux * 2.6, tip[1] + uy * 2.6)], layer=DIMS, style="thin", closed=True,
+                                fill=True, owner=own))
+        else:
+            self.sheet.add(arrowhead(tip, (-ux, -uy), own))
+        for q in getattr(a, "extra_targets", []) or []:
+            t2 = v.s(*q)
+            dx, dy = t2[0] - el[0], t2[1] - el[1]
+            dn = math.hypot(dx, dy) or 1.0
+            self.line(t2[0], t2[1], el[0], el[1], own)
+            self.leaders.append((t2[0], t2[1], el[0], el[1]))
+            self.sheet.add(arrowhead(t2, (-dx / dn, -dy / dn), own))
         pl = self.placed.setdefault(a.id, Placed(a))
         for k, s in enumerate(lines):
             yc = top - TS / 2 - k * LINE_H
@@ -629,6 +643,7 @@ class Layout:
                 t = Text(tx0 + bw + w, yc, s, TS, layer=DIMS, anchor="end", owner=own)
             self.text(t)
             pl.texts.append(t)
+        self.frame_texts(pl.texts[-n:], own)
         if nb:
             first = pl.texts[-n].bbox()
             if right:
@@ -638,6 +653,33 @@ class Layout:
             else:
                 box = (tx0 + bw + w - widths[0], first[1], tx0 + bw + w, first[3])
                 self.balloons_for(a, box, prefer=[(-1, 0)])
+
+    def frame_texts(self, texts: list[Text], own: str) -> None:
+        """Box the feature control frames and datum boxes among a callout's lines (the
+        compartment walls are "│" glyphs), and stand a datum box on the line above it
+        with a stem and a filled triangle."""
+        for k, t in enumerate(texts):
+            if "│" not in t.s:
+                continue
+            us = [u for chunk, u, sym in t.runs() if sym and chunk == "│"]
+            if len(us) < 2:
+                continue
+            u0 = t.start_u()
+            c = 0.475 * t.size
+            base = -t.baseline_offset()
+            for v in (-0.45 * t.size, 1.05 * t.size):
+                a = t.to_sheet(u0 + us[0] + c, base + v)
+                b = t.to_sheet(u0 + us[-1] + c, base + v)
+                self.sheet.add(Line(a[0], a[1], b[0], b[1], layer=DIMS, style="thin", owner=own))
+            if len(us) == 2 and k >= 2 and not texts[k - 1].s.strip():
+                above = texts[k - 2]
+                xm = t.to_sheet(u0 + (us[0] + us[-1]) / 2 + c, 0)[0]
+                y_box = t.to_sheet(0, base + 1.05 * t.size)[1]
+                ab = above.bbox()
+                y_top = ab[1] - (0.25 * above.size if "│" in above.s else 0.1)
+                self.sheet.add(Line(xm, y_box, xm, y_top - 2.2, layer=DIMS, style="thin", owner=own))
+                self.sheet.add(Poly([(xm - 1.5, y_top), (xm + 1.5, y_top), (xm, y_top - 2.2)], layer=DIMS,
+                                    style="thin", closed=True, fill=True, owner=own))
 
     def _first_edge(self, v: View, p, q):
         """Point where segment p->q leaves through the last visible edge it crosses

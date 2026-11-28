@@ -35,7 +35,10 @@ def engineer_dims(b: Builder, chars: list, names: list[str]) -> list:
     for c in chars:
         if c.feature_id is not None or c.unit != "mm" or c.nominal <= 0 or is_note_characteristic(c):
             continue
-        a = _find(b, c.nominal, names)
+        d0 = c.description.lower()
+        rules = (1,) if any(w in d0 for w in ("pattern", "spacing", "centre distance", "center distance",
+                                               "pcd", "bolt circle")) else (1, 2, 3)
+        a = _find(b, c.nominal, names, rules)
         if a is None:
             continue
         d = c.description.lower()
@@ -52,8 +55,8 @@ def _lin(b: Builder, vname: str, nom: float, orient: str, side: str, p1, p2, r1=
                rank=1)
 
 
-def _find(b: Builder, nom: float, names: list[str]) -> Ann | None:
-    for vname in names:
+def _find(b: Builder, nom: float, names: list[str], rules=(1, 2, 3)) -> Ann | None:
+    for vname in names if 1 in rules else ():
         v = b.views[vname]
         bb = v.bbox
         midx, midy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
@@ -65,6 +68,11 @@ def _find(b: Builder, nom: float, names: list[str]) -> Ann | None:
                     return _lin(b, vname, nom, "h", "bottom" if p[1] < midy else "top", p[:2], q[:2], p[2], q[2])
                 if abs(abs(p[1] - q[1]) - nom) < TOL and abs(p[0] - q[0]) < TOL:
                     return _lin(b, vname, nom, "v", "left" if p[0] < midx else "right", p[:2], q[:2], p[2], q[2])
+    for vname in names if 2 in rules else ():
+        v = b.views[vname]
+        bb = v.bbox
+        midx, midy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        pts = b.hole_pts.get(vname, [])
         # 2. a hole centre from an edge
         for p in pts:
             for kind, c0, lo, hi in _axis_lines(v):
@@ -75,7 +83,7 @@ def _find(b: Builder, nom: float, names: list[str]) -> Ann | None:
                     side = "bottom" if p[1] < midy else "top"
                     return _lin(b, vname, nom, "h", side, (c0, lo if side == "bottom" else hi), p[:2], 0.0, p[2])
     # 3. two parallel edges
-    for hidden in (False, True):
+    for hidden in (False, True) if 3 in rules else ():
         for vname in names:
             v = b.views[vname]
             bb = v.bbox

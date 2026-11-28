@@ -77,6 +77,37 @@ def _positions(f: Feature, geo: PartGeometry) -> list[_Draft]:
     return out
 
 
+def _shoulder_length(f: Feature, geo: PartGeometry, L: float | None) -> float | None:
+    """A turned diameter's length as drawn and measured: shoulder to shoulder, through
+    the chamfers on its ends (the geometry gives the cylindrical run only)."""
+    if not L or f.location is None or f.axis is None:
+        return L
+    a = (f.axis.x, f.axis.y, f.axis.z)
+    n = math.sqrt(sum(x * x for x in a)) or 1.0
+    a = tuple(x / n for x in a)
+    c = (f.location.x, f.location.y, f.location.z)
+    tc = sum(p * q for p, q in zip(c, a))
+    dia = _p(f, "diameter")
+    add = 0.0
+    for g in geo.features:
+        if g.kind != K.chamfer or g.location is None or g.axis is None or not _p(g, "radial"):
+            continue
+        gd, gr = _p(g, "diameter") or -1.0, _p(g, "radial") or 0.0
+        if dia is None or min(abs(gd - dia), abs(gd - 2 * gr - dia)) > 0.01:
+            continue  # the chamfer's large or small end sits on this diameter
+        if abs(gd - dia) > 0.01 and any(x.kind == K.turned_diameter and abs((_p(x, "diameter") or 0) - gd) < 0.01
+                                        for x in geo.features):
+            continue  # a transition cone between two diameters belongs to the larger
+        gl = (g.location.x, g.location.y, g.location.z)
+        rad = [p - q for p, q in zip(gl, c)]
+        tg = sum(p * q for p, q in zip(gl, a))
+        off = math.sqrt(max(0.0, sum(x * x for x in rad) - (tg - tc) ** 2))
+        w = _p(g, "width") or 0.0
+        if off < 0.01 and abs(abs(tg - tc) - (L / 2 + w / 2)) < 0.01:
+            add += w
+    return round(L + add, 4)
+
+
 def _label(f: Feature) -> str:
     return f.kind.value.replace("_", " ")
 
@@ -114,7 +145,13 @@ def _feature_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
         d.append(_Draft(f, "outside_diameter", f"{f.id} groove inner dia", _p(f, "inner_diameter")))
     elif k == K.slot and _p(f, "keyway"):
         d.append(_Draft(f, "inside_size", f"{f.id} keyway width", _p(f, "width"), primary=True))
-        d.append(_Draft(f, "depth", f"{f.id} keyway depth", _p(f, "depth")))
+        if _p(f, "internal") and _p(f, "bore_diameter") and _p(f, "depth"):
+            # a hub keyway is gauged across the bore to its floor (DIN 6885-1 t2: +0.2/0)
+            over = round(_p(f, "bore_diameter") + _p(f, "depth"), 4)
+            d.append(_Draft(f, "depth", f"{f.id} keyway depth over bore {over:g}", over,
+                            tol=Tolerance(plus=0.2, minus=0.0, source="default")))
+        else:
+            d.append(_Draft(f, "depth", f"{f.id} keyway depth", _p(f, "depth")))
         if not _p(f, "internal"):
             d.append(_Draft(f, "inside_size", f"{f.id} keyway length", _p(f, "length")))
             d += _positions(f, geo)
@@ -125,12 +162,33 @@ def _feature_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
         if not (geo.is_sheet_metal and D and geo.sheet_thickness_mm and abs(D - geo.sheet_thickness_mm) < 1e-6):
             d.append(_Draft(f, "depth", f"{f.id} {_label(f)} depth", D))
         d += _positions(f, geo)
+    elif k == K.step and _p(f, "flat"):
+        # wrench flats: across-flats size, length, and where they start along the shaft
+        d.append(_Draft(f, "outside_size", f"{f.id} across flats {_p(f, 'across_flats'):g}", _p(f, "across_flats"),
+                        primary=True))
+        d.append(_Draft(f, "outside_size", f"{f.id} flat length {_p(f, 'length'):g}", _p(f, "length")))
+        if f.location is not None:
+            s = geo.bbox.size
+            i = max(range(3), key=lambda k2: s[k2])
+            turned = [g for g in geo.features if g.kind == K.turned_diameter and g.axis is not None]
+            if turned:
+                a = turned[0].axis
+                i = max(range(3), key=lambda k2: abs((a.x, a.y, a.z)[k2]))
+            loc = (f.location.x, f.location.y, f.location.z)[i]
+            lo = (geo.bbox.min.x, geo.bbox.min.y, geo.bbox.min.z)[i]
+            start = round(loc - (_p(f, "length") or 0) / 2 - lo, 4)
+            d.append(_Draft(f, "position", f"{f.id} flat position {'XYZ'[i]} {start:g} from datum", start))
+    elif k == K.step and _p(f, "boss"):
+        d.append(_Draft(f, "height", f"{f.id} lug thickness {_p(f, 'thickness'):g}", _p(f, "thickness"),
+                        primary=True))
+        d.append(_Draft(f, "outside_size", f"{f.id} lug width {_p(f, 'width'):g}", _p(f, "width")))
     elif k == K.step:
         h, w = _p(f, "height", "depth"), _p(f, "width")
         d.append(_Draft(f, "height", f"{f.id} step height", h, primary=True))
         d.append(_Draft(f, "height", f"{f.id} step width", w))
     elif k == K.turned_diameter:
         dia, L = _p(f, "diameter"), _p(f, "length")
+        L = _shoulder_length(f, geo, L)
         d.append(_Draft(f, "outside_diameter", f"{f.id} dia {dia:.3f}" if dia else f"{f.id} dia", dia, primary=True))
         if L:
             d.append(_Draft(f, "outside_size", f"{f.id} length {L:g}", L))

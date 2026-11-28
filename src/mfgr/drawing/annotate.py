@@ -113,6 +113,7 @@ class Ann:
     edge_snap: bool = False  # leader arrow stops on the first visible edge (pockets, slots)
     notes: list[str] = field(default_factory=list)  # reasons attached to this annotation
     extra_chars: list = field(default_factory=list)  # characteristics shown by a note line
+    extra_targets: list = field(default_factory=list)  # callout: more leaders from the elbow (same view)
 
     def values(self) -> list[Val]:
         return [p for ln in self.lines for p in ln if isinstance(p, Val)]
@@ -255,7 +256,16 @@ def view_for_axis(views: dict[str, View], axis, ft: Feature | None = None) -> Vi
         for v in cands:  # the view that sees the hole as a visible circle
             if hole_visible(v, ft):
                 return v
+    if ft is not None and ft.kind not in HOLE_KINDS:
+        facing = [v for v in cands if float(_n3(axis) @ v.zdir) > 1e-6]
+        if facing:  # the opening faces the viewer: its edges are visible
+            return facing[0]
     return cands[0]
+
+
+def _n3(v) -> np.ndarray:
+    a = np.asarray(v, dtype=float)
+    return a / (np.linalg.norm(a) or 1.0)
 
 
 def _extreme_point(view: View, x: float, side: str, along: str) -> tuple[float, float]:
@@ -284,6 +294,10 @@ class Builder:
         self.o = orient
         self.anns: list[Ann] = []
         self.reasons: list[str] = []
+        self.threads: dict[str, str] = {}  # feature id -> thread designation (tapped holes)
+        self.plan_chars: list = []  # the inspection plan (set by the caller before build)
+        self.section_view: str | None = None  # the view that will be drawn as SECTION A-A
+        self.tap_flagged: set[str] = set()
         self.hole_pts: dict[str, list] = {}  # view -> (x, y, r, feature id) of every hole drawn
         self.pcd_circles: list = []  # (view, cx, cy, r) bolt-circle centrelines
         from mfgr.inspection.patterns import find_patterns
@@ -399,6 +413,30 @@ class Builder:
         # a shoulder or end face reaches the outline (less any chamfer on its edge);
         # the edges of flats and keyways stop short of it
         steps = {x for x, top in verts if top >= r_near(x) - edge_max - 0.5}
+        for ch in self.geo.features:
+            if ch.kind != FeatureKind.chamfer or ch.location is None or P(ch.params, "radial") is None:
+                continue
+            cx = f.project(_vec(ch.location))[0]
+            w = P(ch.params, "width") or 0
+            gd, gr = P(ch.params, "diameter") or -1.0, P(ch.params, "radial") or 0.0
+            c_ends = (cx - w / 2, cx + w / 2)
+            for t in self.geo.features:
+                if t.kind != FeatureKind.turned_diameter or t.location is None:
+                    continue
+                td = P(t.params, "diameter") or 0
+                if min(abs(td - gd), abs(td - (gd - 2 * gr))) > 0.01:
+                    continue
+                if abs(td - gd) > 0.01 and any(x.kind == FeatureKind.turned_diameter and
+                                               abs((P(x.params, "diameter") or 0) - gd) < 0.01
+                                               for x in self.geo.features):
+                    continue  # a transition cone: it breaks the larger diameter's edge
+                tx = f.project(_vec(t.location))[0]
+                tl = (P(t.params, "length") or 0) / 2
+                for e in (tx - tl, tx + tl):
+                    if any(abs(e - ce) < 0.01 for ce in c_ends):
+                        for x in [x for x in steps if abs(x - e) < 0.01 and
+                                  min(abs(x - b[0]), abs(x - b[2])) > 0.01]:
+                            steps.discard(x)
         turned_feats = [x for x in self.geo.features if x.kind == FeatureKind.turned_diameter]
         self.centerlines.append(("front", (b[0], ya), (b[2], ya)))
         done_r: set = set()
@@ -422,9 +460,11 @@ class Builder:
             val = Val(round(d, 4), feature_ids=fids, prefix=DIA, generic=(r == max(s[0] for s in sections)))
             # at most two stacked diameters per side: more rows push the view off a
             # long shaft's sheet; the rest are called out on their outline
-            if left_ok and n_side["left"] >= 2:
+            # a diameter is dimensioned on its own section: beyond the part's end only
+            # for the section at that end (one per side), otherwise a leader to its outline
+            if left_ok and (n_side["left"] >= 1 or x0 > b[0] + 0.01):
                 left_ok = False
-            if right_ok and n_side["right"] >= 2:
+            if right_ok and (n_side["right"] >= 1 or x1 < b[2] - 0.01):
                 right_ok = False
             if left_ok:
                 n_side["left"] += 1
@@ -437,7 +477,10 @@ class Builder:
                 self.add(Ann(self.nid("D"), "linear", "front", [[val]], orient="v", side="right",
                              p1=(x1, ya - r), p2=(x1, ya + r), rank=1))
             else:
-                self.add(Ann(self.nid("L"), "callout", "front", [[val]], target=((x0 + x1) / 2, ya + r),
+                lines = [[val]]
+                if self._is_thread_undercut(r, x0, x1, sections):
+                    lines.append(["THREAD UNDERCUT DIN 76"])
+                self.add(Ann(self.nid("L"), "callout", "front", lines, target=((x0 + x1) / 2, ya + r),
                              target_r=0.0))
         # axial lengths: chain between steps + overall
         xs = sorted({round(b[0], 3), round(b[2], 3)} | {s for s in steps})
@@ -463,13 +506,31 @@ class Builder:
             for a, c in zip(merged, merged[1:]):
                 self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(c - a, 4), feature_ids=link_fids(a, c))]],
                              p1=(a, ya - r_at(a)), p2=(c, ya - r_at(c)), rank=1, omittable=True))
-        self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(b[2] - b[0], 4), generic=True)]], orient="h",
-                     side="bottom", p1=(b[0], ya - r_at(b[0])), p2=(b[2], ya - r_at(b[2])), rank=2))
+        ov = self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(b[2] - b[0], 4), generic=True)]],
+                          orient="h", side="bottom", p1=(b[0], ya - r_at(b[0])), p2=(b[2], ya - r_at(b[2])), rank=2))
+
         # end view gets a centre mark
         rv = self.views.get("right")
         if rv:
             rb = rv.bbox
             self.centermarks.append(("right", (rb[0] + rb[2]) / 2, (rb[1] + rb[3]) / 2, (rb[2] - rb[0]) / 2))
+
+    def _is_thread_undercut(self, r: float, x0: float, x1: float, sections) -> bool:
+        """A short relief just below a thread's major diameter, next to the thread."""
+        f = self.views["front"]
+        for t in self.geo.features:
+            if t.kind != FeatureKind.turned_diameter or t.location is None:
+                continue
+            if not any(c.feature_id == t.id and "thread" in c.description.lower() for c in self.plan_chars):
+                continue
+            dt = P(t.params, "diameter") or 0
+            if not (0.8 * dt < 2 * r < dt) or x1 - x0 > 0.25 * dt:
+                continue
+            tx = f.project(_vec(t.location))[0]
+            tl = (P(t.params, "length") or 0) / 2
+            if min(abs(tx - tl - x1), abs(tx + tl - x0)) < 2.0:
+                return True
+        return False
 
     # ----- sheet metal -----
     def bends(self) -> None:
@@ -529,6 +590,9 @@ class Builder:
                 continue
             if ft.location is None:
                 self.reasons.append(f"{ft.id} ({ft.kind.value}): no location; not dimensioned")
+                continue
+            if self.o.family == "rotational" and ft.kind == FeatureKind.step and P(ft.params, "flat"):
+                self._shaft_flat(ft)
                 continue
             if self.o.family == "rotational" and v.name not in ("front", "right"):
                 # a turned part has no top view: a bore keyway reads in the end view, a
@@ -600,8 +664,21 @@ class Builder:
         dep = P(p, "depth", "length")
         if tap and dep and d and dep > 4.0 * d:
             tap = None  # a long bore of that size is a bore, not a tap drill
-        if tap:
-            lines.append([f"(TAP DRILL FOR M{num(tap)})"])
+        th = self.threads.get(ft.id)
+        if th:
+            # tapped: the thread is the callout, the tap drill only for a blind hole
+            tl = [pre, Val(d or 0, feature_ids=fid, prefix=DIA)]  # renders as the thread designation
+            tl += [" THRU"] if thru else []
+            lines[-1] = tl
+            if not thru:
+                lines.append([Val(d or 0, feature_ids=fid, prefix=DIA), f" {DEPTH}", Val(depth, feature_ids=fid)])
+        elif tap and ft.id not in self.tap_flagged and not any(
+                c.feature_id == ft.id and c.confidence.estimates.get("source_engineer") and (c.plus + c.minus) <= 0.1
+                for c in self.plan_chars):
+            self.tap_flagged.add(ft.id)
+            self.reasons.append(f"{ft.id}: {DIA}{num(d or 0)} is the M{num(tap)} tap drill size; the part data does "
+                                "not say whether it is tapped. Engineer to confirm (name the thread in the "
+                                "part's tolerances, e.g. 'M10x1.5-6H holes').")
         if ft.kind == FeatureKind.counterbore:
             cd = P(p, "cbore_diameter", "cb_diameter", "counterbore_diameter", "cbore_dia")
             cdep = P(p, "cbore_depth", "cb_depth", "counterbore_depth")
@@ -668,19 +745,26 @@ class Builder:
                     self.centermarks.append((view.name, cx, cy, r))
                     pts.append((cx, cy, r))
                 else:
-                    if not on_axis:
+                    if not on_axis and not (P(ft.params, "boss") or P(ft.params, "flat")):
                         self.centermarks.append((view.name, cx, cy, 0.0))
                     pts.append((cx, cy, 0.0))
                 coaxial = on_axis or (self.o.family == "rotational" and
                                       abs(abs(float(_vec(ft.axis) @ self.o.A)) - 1.0) < 1e-3)
                 self.hole_pts.setdefault(view.name, []).append((cx, cy, pts[-1][2], ft.id))
                 located_by_pattern = pat is not None and (pat.kind == "circular" or ft is not g[0])
+                if P(ft.params, "boss") or P(ft.params, "flat"):
+                    located_by_pattern = True  # a lug is the outline; a flat is located along the axis
                 if not coaxial and not located_by_pattern:
                     pos_pts.append((cx, cy, pts[-1][2], (ft.id,)))
                 self._side_centerline(ft)
             # callout on the member nearest the upper-right
             tgt = max(pts, key=lambda q: q[0] + q[1])
             special = self._special_slot_lines(g0) if g0.kind == FeatureKind.slot else None
+            if g0.kind == FeatureKind.step and P(g0.params, "boss"):
+                fid = tuple(ft.id for ft in g)
+                pre = f"{len(g)}X " if len(g) > 1 else ""
+                special = [[pre + "LUG ", Val(P(g0.params, "width") or 0, feature_ids=fid), " WIDE"],
+                           [Val(P(g0.params, "thickness") or 0, feature_ids=fid), " THK"]]
             if special is not None:
                 lines = special
             elif g0.kind in HOLE_KINDS:
@@ -766,9 +850,8 @@ class Builder:
                      " OD ", Val(P(p, "outer_diameter"), feature_ids=fid, prefix=DIA)],
                     [Val(P(p, "width"), feature_ids=fid), " WIDE ", DEPTH, Val(P(p, "depth"), feature_ids=fid)]]
         if P(p, "keyway") and P(p, "internal"):
-            return [["KEYWAY ", Val(P(p, "width"), feature_ids=fid), " WIDE"],
-                    [Val(P(p, "depth"), feature_ids=fid), " DEEP FROM ", DIA, num(P(p, "bore_diameter") or 0),
-                     " BORE WALL"]]
+            self._keyway_over_bore(ft)
+            return [["KEYWAY ", Val(P(p, "width"), feature_ids=fid), " WIDE"]]
         if P(p, "keyway"):
             return [["KEYSEAT ", Val(P(p, "width"), feature_ids=fid), " WIDE X ",
                      Val(P(p, "length"), feature_ids=fid), " LONG"],
@@ -776,6 +859,69 @@ class Builder:
         if P(p, "full_radius"):
             return None
         return None
+
+    def _keyway_over_bore(self, ft: Feature) -> None:
+        """Keyway depth as the hub is gauged: across the bore, from the far bore wall to
+        the keyway floor, in the end view."""
+        v = self.views.get("right")
+        if v is None or ft.location is None or ft.axis is None:
+            return
+        u = _vec(ft.axis)
+        loc = _vec(ft.location)
+        bd = P(ft.params, "bore_diameter") or 0
+        dep = P(ft.params, "depth") or 0
+        over = round(bd + dep, 4)
+        far = loc - u * over
+        p1, p2 = v.project(far), v.project(loc)
+        uu = v.project_dir(u)
+        vert = abs(uu[1]) >= abs(uu[0])
+        b = v.bbox
+        if vert:
+            side = "right" if p2[0] >= (b[0] + b[2]) / 2 else "left"
+            self.add(Ann(self.nid("D"), "linear", v.name, [[Val(over, feature_ids=(ft.id,))]], orient="v",
+                         side=side, p1=p1, p2=p2, rank=1))
+        else:
+            side = "top" if p2[1] >= (b[1] + b[3]) / 2 else "bottom"
+            self.add(Ann(self.nid("D"), "linear", v.name, [[Val(over, feature_ids=(ft.id,))]], orient="h",
+                         side=side, p1=p1, p2=p2, rank=1))
+
+    def _shaft_flat(self, ft: Feature) -> None:
+        """Wrench flats on a turned part: across-flats and length on a callout to the
+        flat the front view sees face-on, its start located along the axis."""
+        f = self.views["front"]
+        n = _vec(ft.axis)
+        if float(n @ f.zdir) < 0:
+            n = -n  # the flat facing the viewer (the pair is symmetric)
+        af = P(ft.params, "across_flats") or 0
+        L = P(ft.params, "length") or 0
+        loc = _vec(ft.location)
+        fid = (ft.id,)
+        on_face = abs(abs(float(n @ f.zdir)) - 1.0) < 1e-3
+        pt = f.project(loc + n * af / 2) if not on_face else f.project(loc)
+        A = np.asarray(self.o.A, dtype=float)
+        i = int(np.argmax(np.abs(A)))
+        lo = (self.geo.bbox.min.x, self.geo.bbox.min.y, self.geo.bbox.min.z)[i]
+        a_dir = np.zeros(3)
+        a_dir[i] = 1.0
+        x0p = f.project(loc - a_dir * L / 2)
+        x1p = f.project(loc + a_dir * L / 2)
+        sd = P(ft.params, "shaft_diameter") or af
+        half = math.sqrt(max(0.0, (sd / 2) ** 2 - (af / 2) ** 2)) if on_face else af / 2
+        b0 = f.bbox
+        y_ax = (b0[1] + b0[3]) / 2
+        if on_face:
+            # target the flat's outline (its upper edge), not its middle
+            pt = (pt[0], y_ax + half)
+        self.add(Ann(self.nid("L"), "callout", "front",
+                     [["2X FLAT ", Val(af, feature_ids=fid), " A/F"],
+                      [Val(L, feature_ids=fid), " LONG"]], target=pt, target_r=0.0, edge_snap=False))
+        start = round(float(loc[i]) - L / 2 - lo, 4)
+        b = f.bbox
+        x_from = b[0] if A[i] > 0 else b[2]
+        near = x0p if A[i] > 0 else x1p
+        ya = (b[1] + b[3]) / 2
+        self.add(Ann(self.nid("D"), "linear", "front", [[Val(start, feature_ids=fid)]], orient="h", side="top",
+                     p1=(x_from, _extreme_point(f, x_from, "top", "x")[1]), p2=(near[0], ya + half), rank=1))
 
     def _radial_hole(self, ft: Feature) -> None:
         """A hole across the turning axis, seen side-on in the front view: a callout to
@@ -885,6 +1031,46 @@ class Builder:
             self.add(Ann(self.nid("O"), "ordinate", view.name, [["0"]], axis=axis, side=side, datum=datum,
                          p1=dpt, rank=0))
 
+    def _chamfer_spot(self, ft: Feature):
+        """(view, point) on a visible line of the chamfer seen edge-on."""
+        if ft.location is None or ft.axis is None:
+            return None
+        loc = _vec(ft.location)
+        ax = _vec(ft.axis)
+        names = [n for n in ("front", "top", "right", "bottom", "left", "rear") if n in self.views]
+        if P(ft.params, "radial") is not None and P(ft.params, "diameter") is not None:
+            # turned: the cone's silhouette, half way up the chamfer, at the top and bottom
+            r = (P(ft.params, "diameter") - P(ft.params, "radial")) / 2
+            for n in names:
+                v = self.views[n]
+                if abs(float(ax @ v.zdir)) > 1e-3:
+                    continue
+                for sgn in (1.0, -1.0):
+                    w = loc + v.ydir * r * sgn if abs(float(ax @ v.ydir)) < 1e-3 else loc + v.xdir * r * sgn
+                    p = v.project(w)
+                    q = _seg_near(v, p, tol=0.15, hidden=(n == self.section_view))
+                    if q is not None:
+                        return n, q
+            rr = P(ft.params, "diameter") / 2
+            for n in names:
+                v = self.views[n]
+                if not v.looks_along(ax):
+                    continue
+                cx, cy = v.project(loc)
+                c = next((k for k in v.circles if k.visible and math.hypot(k.cx - cx, k.cy - cy) < 0.05
+                          and abs(k.r - rr) < 0.05), None)
+                if c is not None:
+                    return n, (c.cx + c.r * 0.7071, c.cy + c.r * 0.7071)
+            return None
+        for n in names:  # planar: seen edge-on, the face is a diagonal line
+            v = self.views[n]
+            if abs(float(ax @ v.zdir)) > 1e-3:
+                continue
+            q = _seg_near(v, v.project(loc))
+            if q is not None:
+                return n, q
+        return None
+
     def other_features(self) -> None:
         """Edge breaks as grouped notes ("4X FILLET R2"), one balloon per characteristic."""
         groups: dict[tuple, list[Feature]] = {}
@@ -898,15 +1084,65 @@ class Builder:
                 r = P(p, "radius")
                 if r is not None:
                     groups.setdefault(("R", round(r, 3)), []).append(ft)
+        # the most common chamfer (three or more edges) is a general note; the others
+        # are leadered to their edges
+        cgroups = [(k, fs) for k, fs in groups.items() if k[0] == "C" and len(fs) >= 3]
+        common = max(cgroups, key=lambda kv: len(kv[1]))[0] if cgroups else None
         for key, fs in sorted(groups.items(), key=lambda kv: kv[0]):
             fids = tuple(f.id for f in fs)
             pre = f"{len(fs)}X " if len(fs) > 1 else ""
+            if key == common:
+                self.add(Ann(self.nid("N"), "note", None, [[
+                    "ALL CHAMFERS SHOWN ", Val(key[1], feature_ids=fids, kind="edge"), " X ",
+                    Val(key[2], unit="deg", feature_ids=fids, no_tol=True), " UNLESS OTHERWISE SPECIFIED"]]))
+                continue
             if key[0] == "C":
+                line = [pre, Val(key[1], feature_ids=fids, kind="edge"), " X ",
+                        Val(key[2], unit="deg", feature_ids=fids, no_tol=True)]
+                by_view: dict[str, list] = {}
+                lost = []
+                for ft in fs:
+                    spot = self._chamfer_spot(ft)
+                    if spot is None:
+                        lost.append(ft)
+                    else:
+                        by_view.setdefault(spot[0], []).append((ft, spot[1]))
+                for vn, items in by_view.items():
+                    ids = tuple(ft.id for ft, _ in items)
+                    # a leader to every edge: no "nX" needed
+                    uniq = []
+                    for _, q in items:
+                        if not any(math.hypot(q[0] - u[0], q[1] - u[1]) < 0.05 for u in uniq):
+                            uniq.append(q)
+                    ln = [f"{len(items)}X " if len(uniq) < len(items) else "",
+                          Val(key[1], feature_ids=ids, kind="edge"), " X ",
+                          Val(key[2], unit="deg", feature_ids=ids, no_tol=True)]
+                    self.add(Ann(self.nid("L"), "callout", vn, [ln], target=uniq[0], target_r=0.0,
+                                 edge_snap=False, extra_targets=uniq[1:]))
+                if not lost:
+                    continue
+                fids = tuple(f.id for f in lost)
+                pre = f"{len(lost)}X " if len(lost) > 1 else ""
                 line = [pre + "CHAMFER ", Val(key[1], feature_ids=fids, kind="edge"), " X ",
                         Val(key[2], unit="deg", feature_ids=fids, no_tol=True)]
+                self.reasons.append(f"{', '.join(fids)}: chamfer {num(key[1])} not found as an edge in any view; "
+                                    "given as a note (unlocated)")
             else:
                 line = [pre + "FILLET R", Val(key[1], feature_ids=fids, kind="edge")]
             self.add(Ann(self.nid("N"), "note", None, [line]))
+
+
+def _seg_near(view: View, p, tol: float = 0.08, diagonal: bool = True, hidden: bool = False):
+    segs = list(view.lines_v)
+    if hidden:
+        segs += [(a[0], a[1], c[0], c[1]) for pl in view.hidden for a, c in zip(pl, pl[1:])]
+    for x1, y1, x2, y2 in segs:
+        if diagonal and (abs(x1 - x2) < 1e-4 or abs(y1 - y2) < 1e-4):
+            continue
+        q = _closest_on_seg((x1, y1), (x2, y2), p)
+        if math.hypot(q[0] - p[0], q[1] - p[1]) < tol:
+            return q
+    return None
 
 
 def _closest_on_seg(a, c, p):

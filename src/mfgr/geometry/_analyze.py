@@ -114,6 +114,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
     if rot_axis is not None:
         fx.find_turned(ctx, rot_axis)
         gv.find_shaft_keyseats(ctx, rot_axis)
+        gv.find_shaft_flats(ctx, rot_axis)
         fx.find_chamfers(ctx, planar=True)
         fx.find_fillets(ctx)
         fx.find_planar_extremes(ctx, rot_axis.dv)

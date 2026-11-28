@@ -205,3 +205,47 @@ def find_full_radius_slots(ctx: Ctx) -> None:
                   "length": _r(C.t_range[1] - C.t_range[0]), "radius": _r(r)}
         loc = ax_pt + opening * wall_h
         ctx.add(RawFeature(FeatureKind.slot, sorted({C.idx, A.idx, B.idx}), params, opening, loc))
+
+
+def find_shaft_flats(ctx: Ctx, line) -> None:
+    """Wrench flats on a turned part: two planes parallel to the axis, facing away
+    from it on opposite sides at the same distance, inside a turned diameter.
+    Reported as ``step`` with ``flat=1``, ``across_flats``, ``length``, ``count``."""
+    cands = []
+    for Fl in ctx.recs:
+        if Fl.idx in ctx.used or Fl.stype != "plane" or not perpendicular(Fl.normal, line.dv, 1e-3):
+            continue
+        rad = line.radial(Fl.point)
+        dist = float(np.linalg.norm(rad))
+        if dist < LIN_TOL or float(np.dot(Fl.normal, rad)) <= 0:
+            continue
+        ts = [line.t(p) for p in Fl.vertices]
+        if not ts:
+            continue
+        cands.append((Fl, dist, min(ts), max(ts)))
+    used: set[int] = set()
+    for i, (A, da, a0, a1) in enumerate(cands):
+        if A.idx in used:
+            continue
+        for B, db, b0, b1 in cands[i + 1:]:
+            if B.idx in used or abs(da - db) > LIN_TOL or float(np.dot(A.normal, B.normal)) > -1 + 1e-6:
+                continue
+            if abs(a0 - b0) > LIN_TOL or abs(a1 - b1) > LIN_TOL:
+                continue
+            covering = [G.radius for G in ctx.recs
+                        if G.stype == "cylinder" and not G.concave and G.axis is not None and G.axis.same(line)
+                        and G.radius > da and G.t_range[0] - 0.5 <= a0 and a1 <= G.t_range[1] + 0.5]
+            if not covering:
+                continue
+            ids = [A.idx, B.idx]
+            # the shoulders the cutter leaves at the flat ends belong to the flats
+            for j in set(ctx.nb[A.idx]) | set(ctx.nb[B.idx]):
+                R = ctx.recs[j]
+                if j not in ctx.used and R.stype == "plane" and parallel(R.normal, line.dv, 1e-3):
+                    ids.append(j)
+            params = {"flat": 1.0, "across_flats": _r(2 * da), "length": _r(a1 - a0), "count": 2.0,
+                      "shaft_diameter": _r(2 * min(covering))}
+            used |= {A.idx, B.idx}
+            ctx.add(RawFeature(FeatureKind.step, sorted(set(ids)), params, A.normal.copy(),
+                               line.at(0.5 * (a0 + a1))))
+            break
