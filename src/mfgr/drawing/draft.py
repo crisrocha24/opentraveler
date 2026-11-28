@@ -711,6 +711,15 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                                                      and ln[0].startswith("(TAP DRILL"))]
     placed = engineer_dims(b, unbound, names)
     unbound = [c for c in unbound if c not in placed]
+    # a vertical dimension between two faces the ordinates already stand on goes to the
+    # other side of the view: its extension lines would run through the ordinate values
+    for a in b.anns:
+        if a.kind != "linear" or a.orient != "v" or a.side != "left":
+            continue
+        ys = {round(o.datum, 3) for o in b.anns if o.kind == "ordinate" and o.view == a.view and o.axis == "y"}
+        ys |= {round(o.p1[1], 3) for o in b.anns if o.kind == "ordinate" and o.view == a.view and o.axis == "y"}
+        if round(a.p1[1], 3) in ys and round(a.p2[1], 3) in ys:
+            a.side = "right"
     # geometric tolerances as feature control frames, datum notes as datum symbols
     g_placed, used_notes, g_reasons = apply_gdt(b, geo, unbound, part_notes, plan.characteristics,
                                                 plan.datums)
@@ -769,8 +778,14 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         if a.kind == "note":
             notes.append((a.text(), a))
     note_anns = []
+    by_text: dict[str, Ann] = {}
     for c in unbound:
         desc = c.description.upper()
+        # a feature is named on the sheet, never by its internal id: identical
+        # requirements on like features share one note ('2X ...')
+        m = re.match(r"^(F\d+)\s+", desc)
+        if m:
+            desc = desc[m.end():]
         if is_note_characteristic(c) and (c.plus or c.minus) and abs(c.nominal) > 1e-9:
             desc += f" ({c.plus:g}/-{c.minus:g})" if c.plus != c.minus else f" ({c.plus:g})"
         # a geometric tolerance's zone is in its own words: no plus/minus suffix
@@ -783,10 +798,20 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                 desc, n = re.subn(pat, lambda mm: mm.group(1) + suf, desc, count=1)
                 if not n:
                     desc += f" {num(c.nominal)}{suf}"
+        if m and desc in by_text:
+            a = by_text[desc]
+            a.extra_chars.append(c)
+            n = len(a.extra_chars)
+            a.lines = [[f"{n}X {desc}"]]
+            continue
         a = Ann(f"NC{c.id}", "note", None, [[desc]])
         a.extra_chars.append(c)
         note_anns.append(a)
+        if m:
+            by_text[desc] = a
+    for a in note_anns:
         notes.append((a.text(), a))
+    for c in unbound:
         if not is_note_characteristic(c):
             reasons.append(f"{c.id} '{c.description}' ({c.nominal:g} {c.unit}) matches no dimension on the drawing; "
                            "shown as a note")

@@ -249,6 +249,56 @@ class Gdt:
         self.surface_anns[key] = a
         return a
 
+    def _to_base(self, c, kind: str, tol: float, words: str) -> bool:
+        """'Upright perpendicularity to base': the requirement names its own datum. The
+        base's underside becomes datum feature A (a symbol on it in the front view) and
+        the frame '⟂ tol A' is leadered to the upright's outer face."""
+        if " to " not in words:
+            return False
+        tgt, base = words.split(" to ", 1)
+        if not any(w in base for w in ("base", "bottom", "floor", "plate")):
+            return False
+        if not any(w in tgt for w in ("upright", "wall", "web", "leg", "side")):
+            return False
+        f = self.b.views.get("front")
+        if f is None or not f.bbox:
+            return False
+        low = self._face_point(True)
+        if low is None:
+            return False
+        b = f.bbox
+        # the upright's outer face: the longest vertical visible line on either side
+        best = None
+        for x1, y1, x2, y2 in f.lines_v:
+            if abs(x1 - x2) > 1e-6:
+                continue
+            for xe in (b[0], b[2]):
+                if abs(x1 - xe) < 0.05:
+                    L = abs(y2 - y1)
+                    if best is None or L > best[0]:
+                        best = (L, x1, min(y1, y2), max(y1, y2))
+        if best is None or best[0] < 0.5 * (b[3] - b[1]):
+            return False
+        used = {v.letter for a in self.b.anns for ln in a.lines for v in ln if isinstance(v, DatumBox)}
+        letter = next(ch for ch in "ABCDEFGHJKLMNPRSTUVWXYZ" if ch not in used)
+        da = self.surface_anns.get("low")
+        if da is not None:
+            da.lines += [[SPACER], [DatumBox(0.0, unit="gdt", letter=letter)]]
+        else:
+            # under the base, away from the upright: the symbol does not crowd the frame
+            x = b[0] + 0.7 * (b[2] - b[0]) if abs(best[1] - b[0]) < 1e-3 else b[0] + 0.3 * (b[2] - b[0])
+            da = Ann(self.b.nid("G"), "callout", "front", [[DatumBox(0.0, unit="gdt", letter=letter)]],
+                     target=(x, low[1]), target_r=0.0)
+            da.notes.append("datum-tip")
+            da.face_dir = (1.0, 0.0)
+            self.b.add(da)
+        val = Fcf(0.0, unit="gdt", sym=SYM[kind], tol=tol, datums=letter, chars=[c])
+        y = best[2] + 0.92 * (best[3] - best[2])
+        a = self._frame_callout("front", (best[1], y), [[val]], "upright")
+        # from outside the part, never through the section
+        a.cone = (-0.6 if abs(best[1] - b[0]) < 1e-3 else 0.6, 0.8, 60.0)
+        return True
+
     def apply(self) -> None:
         rot = self.b.o.family == "rotational"
         for c in self.chars:
@@ -258,6 +308,9 @@ class Gdt:
             kind, tol, ref = p
             words = _target_words(c)
             sym = SYM[kind]
+            if kind in ("perpendicular", "parallel") and not ref and not rot and self._to_base(c, kind, tol, words):
+                self.placed.append(c)
+                continue
             if kind in ("perpendicular", "parallel", "position") and not ref:
                 self.reasons.append(f"{c.id} '{c.description}': a {kind} tolerance needs a datum reference; "
                                     "shown as a note")
