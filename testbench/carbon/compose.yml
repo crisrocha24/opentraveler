@@ -79,7 +79,8 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:__POSTGRES_PASSWORD__@postgres:5432/postgres
       GOTRUE_SITE_URL: ${ERP_URL}
-      GOTRUE_URI_ALLOW_LIST: ${ERP_URL},${ERP_URL}/callback
+      # localhost too, so the ERP also works through an ssh port forward from a laptop.
+      GOTRUE_URI_ALLOW_LIST: ${ERP_URL},${ERP_URL}/callback,http://localhost:${MFGR_CARBON_ERP_PORT},http://localhost:${MFGR_CARBON_ERP_PORT}/**
       GOTRUE_DISABLE_SIGNUP: "true"
       GOTRUE_JWT_SECRET: __JWT_SECRET__
       GOTRUE_JWT_EXP: "3600"
