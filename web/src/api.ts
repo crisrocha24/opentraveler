@@ -119,6 +119,16 @@ export function summarize(x: Record<string, unknown>): DraftSummary {
       questions: x.routing.questions.length,
       updated_at: ((x as unknown as Record<string, unknown>).updated_at as string | undefined) ?? lastEditTime(x),
       pending: null,
+      material: x.part.material ?? null,
+      quantity: x.part.quantity ?? null,
+      ops: x.routing.operations.length,
+      chars: x.inspection.characteristics.length,
+      features: x.geometry.features.length,
+      faces: x.geometry.face_count,
+      setup_min: x.routing.operations.reduce((a, o) => a + o.setup_min, 0),
+      run_min: x.routing.operations.reduce((a, o) => a + o.run_min_per_part, 0),
+      machine_min: x.routing.operations.reduce((a, o) => a + o.machine_min_per_part, 0),
+      thumb: ((x as unknown as Record<string, unknown>).thumb as DraftSummary["thumb"]) ?? null,
     };
   }
   const part = (x.part ?? {}) as Record<string, unknown>;

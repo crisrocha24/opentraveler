@@ -150,6 +150,18 @@ export interface DraftSummary {
   updated_at: string | null;
   /** set for an upload that is still being drafted (or failed drafting) */
   pending: { state: string; error: string | null } | null;
+  /** Optional facts, filled when the list endpoint returns full drafts. */
+  material?: string | null;
+  quantity?: number | null;
+  ops?: number | null;
+  chars?: number | null;
+  features?: number | null;
+  faces?: number | null;
+  setup_min?: number | null;
+  run_min?: number | null;
+  machine_min?: number | null;
+  /** thumbnail image URLs; when absent the card renders the draft's model.glb */
+  thumb?: { light: string; dark: string } | null;
 }
 
 /** Row of GET /drafts/{id}/audit (append-only). */
