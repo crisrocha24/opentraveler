@@ -9,12 +9,12 @@ import re
 
 import numpy as np
 
-from mfgr.model import BBox, Feature, FeatureKind, PartGeometry, StockKind, Tolerance, Vec3
+from mfgr.model import BBox, Feature, FeatureKind, PartGeometry, PmiAnnotation, StockKind, Tolerance, Vec3
 
 from . import _features as fx
 from . import _grooves as gv
 from ._glb import export_glb
-from ._occ import AxisLine, bbox, build_records, count_solids, volume
+from ._occ import AxisLine, bbox, build_records, count_solids, mesh_only_share, mesh_volume, volume
 from ._step import PmiItem, load_step, thread_callout
 
 KIND_ORDER = [
@@ -66,40 +66,104 @@ def _round_stock(d: float) -> float:
     return _up(d / 10.0) * 10.0
 
 
-def _attach_pmi(feats: list[Feature], pmi: list[PmiItem]) -> None:
+# the parameter a size dimension measures, per feature kind
+_SIZE_PARAM = {
+    FeatureKind.through_hole: ("diameter",), FeatureKind.blind_hole: ("diameter",),
+    FeatureKind.threaded_hole: ("diameter", "thread_nominal"),
+    FeatureKind.counterbore: ("diameter", "cbore_diameter"),
+    FeatureKind.turned_diameter: ("diameter",), FeatureKind.fillet: ("radius",),
+    FeatureKind.pocket: ("width", "length"), FeatureKind.slot: ("width",),
+}
+
+
+def _attach_pmi(feats: list[Feature], pmi: list[PmiItem]) -> list[PmiAnnotation]:
+    """Map every PMI item onto the features whose faces it references, and put a size
+    tolerance onto the feature it sizes. A tolerance only goes onto a feature when the
+    PMI value equals that feature's size parameter (a distance between two faces is
+    never read as a diameter)."""
+    out: list[PmiAnnotation] = []
     for item in pmi:
         matches = [f for f in feats if set(f.face_ids) & set(item.face_ids)]
-        if not matches:
-            continue
-        def score(f: Feature) -> tuple[int, int]:
-            val_hit = item.value is not None and any(abs(v - item.value) < 1e-3 for v in f.params.values())
-            return (0 if val_hit else 1, KIND_ORDER.index(f.kind))
-        f = sorted(matches, key=score)[0]
         if item.kind == "dimension":
-            if item.plus is not None and item.minus is not None and f.tolerance is None:
-                f.tolerance = Tolerance(plus=float(item.plus), minus=float(item.minus), source="pmi")
+            if item.value is None or item.value <= 0:
+                continue  # a location with no value carries nothing to inspect
+            if item.type_name.startswith("Size") and item.plus is not None and item.minus is not None:
+                for f in sorted(matches, key=lambda f: KIND_ORDER.index(f.kind)):
+                    keys = _SIZE_PARAM.get(f.kind, ())
+                    hit = next((k for k in keys if abs(f.params.get(k, -1.0) - item.value) < 1e-3), None)
+                    if hit is None and "Radius" in item.type_name:
+                        hit = next((k for k in keys if abs(f.params.get(k, -1.0) - 2 * item.value) < 1e-3), None)
+                    if hit is None:
+                        continue
+                    if f.tolerance is None and hit == keys[0]:
+                        f.tolerance = Tolerance(plus=float(item.plus), minus=float(item.minus), source="pmi")
+                    f.params.setdefault("pmi_nominal", float(item.value))
+                    break
+        elif item.kind == "geom_tolerance":
+            key = "gdt_" + re.sub(r"[^a-z0-9]+", "_", item.type_name.lower()).strip("_")
             if item.value is not None:
-                f.params.setdefault("pmi_nominal", float(item.value))
-        else:
-            key = "gdt_" + re.sub(r"[^a-z0-9]+", "_", item.type_name.split("_")[-1].lower()).strip("_")
-            if item.value is not None:
-                f.params[key] = float(item.value)
+                for f in matches:
+                    f.params[key] = float(item.value)
         call = thread_callout(item.name)
-        if call and f.kind in (FeatureKind.through_hole, FeatureKind.blind_hole):
-            f.kind = FeatureKind.threaded_hole
-            m = re.match(r"M(\d+(?:[.,]\d+)?)(?:\s*[xX]\s*(\d+(?:[.,]\d+)?))?", call)
-            if m:
-                f.params["thread_nominal"] = float(m.group(1).replace(",", "."))
-                if m.group(2):
-                    f.params["pitch"] = float(m.group(2).replace(",", "."))
+        if call:
+            for f in matches:
+                if f.kind in (FeatureKind.through_hole, FeatureKind.blind_hole):
+                    f.kind = FeatureKind.threaded_hole
+                    m = re.match(r"M(\d+(?:[.,]\d+)?)(?:\s*[xX]\s*(\d+(?:[.,]\d+)?))?", call)
+                    if m:
+                        f.params["thread_nominal"] = float(m.group(1).replace(",", "."))
+                        if m.group(2):
+                            f.params["pitch"] = float(m.group(2).replace(",", "."))
+        kind = {"dimension": "dimension", "geom_tolerance": "geometric_tolerance", "datum": "datum"}[item.kind]
+        out.append(PmiAnnotation(
+            kind=kind, type=item.type_name, name=item.name, value=item.value,
+            plus=item.plus, minus=item.minus, unit="deg" if item.unit == "deg" else "mm", zone=item.zone,
+            datums=list(item.datums), face_ids=sorted(set(item.face_ids)),
+            feature_ids=sorted({f.id for f in matches})))
+    return out
+
+
+def _mesh_only(step_path: str, out_dir: str, shape, lo, hi, n_solids: int, warnings: list[str],
+               write_glb: bool) -> PartGeometry:
+    """A tessellated-only model (mesh faces, no exact surfaces): no feature can be
+    recognised, so the geometry carries only its envelope and a warning that every
+    downstream line must flag."""
+    warnings = warnings + ["the model is tessellated only (mesh faces, no exact B-rep surfaces): no features "
+                           "were recognised and stock/volume are from the mesh; supply an exact (B-rep) STEP"]
+    try:
+        vol = mesh_volume(shape)
+    except Exception:
+        vol = 0.0
+    a, b, c = sorted((float(x) for x in hi - lo), reverse=True)
+    stock_size = (_up(a + BAR_LEN_ALLOW), _up(b + BAR_SECTION_ALLOW), _up(c + BAR_SECTION_ALLOW))
+    glb_path = None
+    if write_glb:
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            glb_path = os.path.join(out_dir, "model.glb")
+            export_glb(shape, glb_path)
+        except Exception:
+            glb_path = None
+    return PartGeometry(
+        source_file=os.path.abspath(step_path), bbox=BBox(min=_v(lo), max=_v(hi)), volume_mm3=vol,
+        surface_area_mm2=0.0, face_count=0, is_rotational=False, is_sheet_metal=False,
+        stock=StockKind.bar_rect, stock_size_mm=stock_size,
+        removed_volume_mm3=max(0.0, stock_size[0] * stock_size[1] * stock_size[2] - vol),
+        features=[], has_pmi=False, glb_path=glb_path, bodies=n_solids, warnings=warnings)
 
 
 def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> PartGeometry:
     loaded = load_step(step_path)
     shape = loaded.shape
-    if count_solids(shape) == 0:
+    n_solids = count_solids(shape)
+    if n_solids == 0:
         raise ValueError("STEP file has no solid body (surfaces or wireframe only)")
+    warnings: list[str] = []
+    if loaded.pmi_error:
+        warnings.append(f"PMI could not be read ({loaded.pmi_error}); tolerances are defaults")
     lo, hi = bbox(shape)
+    if mesh_only_share(shape) > 0.5:
+        return _mesh_only(step_path, out_dir, shape, lo, hi, n_solids, warnings, write_glb)
     vol = abs(volume(shape))
     recs, edges = build_records(shape)
     ctx = fx.Ctx(shape=shape, recs=recs, edges=edges, bb_min=lo, bb_max=hi)
@@ -124,6 +188,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
     else:
         fx.find_depressions(ctx)
         gv.find_full_radius_slots(ctx)  # after: an end-milled slot's round ends are not full-radius slots
+        fx.find_through_cutouts(ctx)
         fx.find_chamfers(ctx, planar=True)
         fx.find_fillets(ctx)
         fx.find_outer_profile(ctx)
@@ -171,12 +236,13 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         )
         for n, f in enumerate(raw, start=1)
     ]
-    has_pmi = bool(loaded.pmi)
-    if has_pmi:
+    annotations: list[PmiAnnotation] = []
+    if loaded.pmi:
         try:
-            _attach_pmi(feats, loaded.pmi)
-        except Exception:
-            pass
+            annotations = _attach_pmi(feats, loaded.pmi)
+        except Exception as exc:  # never fail the geometry on PMI; say so instead
+            warnings.append(f"PMI present but could not be mapped onto features ({type(exc).__name__}: {exc})")
+    has_pmi = bool(annotations)
 
     glb_path = None
     if write_glb:
@@ -200,4 +266,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         features=feats,
         has_pmi=has_pmi,
         glb_path=glb_path,
+        pmi=annotations,
+        bodies=n_solids,
+        warnings=warnings,
     )

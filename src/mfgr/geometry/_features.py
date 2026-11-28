@@ -287,42 +287,54 @@ def _emit_hole(ctx: Ctx, st: list[_Seg]) -> None:
 
 # ---------------------------------------------------------------- prismatic depressions
 
-def _floor_fillets(ctx: Ctx, F: FaceRec) -> list[int]:
-    """Concave blends between a floor and its walls (a pocket milled with a bull-nose
-    or filleted afterwards): cylinders lying along the floor, or tori at corners."""
-    out = []
-    for j in sorted(ctx.nb[F.idx]):
-        if j in ctx.used:
-            continue
-        B = ctx.recs[j]
-        if B.concave and ((B.stype == "cylinder" and perpendicular(B.axis.dv, F.normal, 1e-3))
-                          or (B.stype == "torus" and parallel(B.axis.dv, F.normal, 1e-3))):
-            if float(np.dot(B.centroid - F.point, F.normal)) > LIN_TOL:
-                out.append(j)
-    return out
+def _is_wall(ctx: Ctx, F: FaceRec, W: FaceRec) -> bool:
+    if W.stype == "plane" and perpendicular(W.normal, F.normal, 1e-3):
+        return True
+    return W.stype == "cylinder" and parallel(W.axis.dv, F.normal, 1e-3)
 
 
-def _walls(ctx: Ctx, F: FaceRec) -> list[int]:
-    out = []
-    bridged = _floor_fillets(ctx, F)
-    reach = set(ctx.nb[F.idx])
-    for b in bridged:  # step across floor fillets to the walls behind them
-        reach |= ctx.nb[b]
-    reach -= set(bridged) | {F.idx}
-    direct = set(ctx.nb[F.idx])
-    for j in sorted(reach):
+def _is_floor_blend(F: FaceRec, W: FaceRec) -> bool:
+    """A concave fillet between the floor and a wall: a partial cylinder lying on the
+    floor (axis in the floor plane) or a torus at a corner (axis along the floor normal)."""
+    if not W.concave or W.axis is None:
+        return False
+    if W.stype == "cylinder":
+        return perpendicular(W.axis.dv, F.normal, 1e-3) and not _full_cylinder([W])
+    return W.stype == "torus" and parallel(W.axis.dv, F.normal, 1e-3)
+
+
+def _above(ctx: Ctx, F: FaceRec, j: int) -> bool:
+    return float(np.dot(ctx.recs[j].centroid - F.point, F.normal)) > LIN_TOL
+
+
+def _walls(ctx: Ctx, F: FaceRec, blends: list[int] | None = None) -> list[int]:
+    """Faces rising from floor F (perpendicular planes, cylinders along its normal),
+    found directly or through the floor fillets between them; the fillets go to
+    `blends` when a list is given."""
+    out: list[int] = []
+    seen_blends: list[int] = []
+    todo = sorted(ctx.nb[F.idx])
+    for j in todo:
         if j in ctx.used:
             continue
         W = ctx.recs[j]
-        if W.stype == "plane" and perpendicular(W.normal, F.normal, 1e-3):
-            pass
-        elif W.stype == "cylinder" and parallel(W.axis.dv, F.normal, 1e-3):
-            if j not in direct and not W.concave:
-                continue  # behind a blend only a pocket wall counts, not a boss rising from the face
-        else:
-            continue
-        if float(np.dot(W.centroid - F.point, F.normal)) > LIN_TOL:
-            out.append(j)
+        if _is_wall(ctx, F, W):
+            if _above(ctx, F, j) and j not in out:
+                out.append(j)
+        elif _is_floor_blend(F, W) and j not in seen_blends:
+            seen_blends.append(j)
+            for k in sorted(ctx.nb[j]):
+                if k == F.idx or k in ctx.used or k in out:
+                    continue
+                V = ctx.recs[k]
+                if _is_wall(ctx, F, V) and _above(ctx, F, k):
+                    if V.stype == "cylinder" and not V.concave:
+                        continue  # behind a blend only a pocket wall counts, not a boss rising from the face
+                    out.append(k)
+                elif _is_floor_blend(F, V) and k not in seen_blends and k not in todo:
+                    todo.append(k)  # corner blend (torus) between two floor fillets
+    if blends is not None:
+        blends.extend(seen_blends)
     return out
 
 
@@ -367,11 +379,16 @@ def _boss_top(ctx: Ctx, F: FaceRec, ws: list[int], u, length: float, width: floa
     return float(np.dot(F.point, F.normal)) - lo
 
 
-def find_depressions(ctx: Ctx) -> None:
+def find_depressions(ctx: Ctx, radial_to: np.ndarray | None = None) -> None:
+    """Pockets, slots and steps: a planar floor with walls rising from it. With
+    `radial_to` (a turning axis) only floors facing away from that axis are tried:
+    keyways and flats on a turned part, never its shoulders."""
     prim = ctx.primary_axis
     cands = []
     for F in ctx.recs:
         if F.stype != "plane" or F.idx in ctx.used:
+            continue
+        if radial_to is not None and not perpendicular(F.normal, radial_to, 1e-3):
             continue
         ws = _walls(ctx, F)
         if ws:
@@ -382,12 +399,13 @@ def find_depressions(ctx: Ctx) -> None:
     for F, ws in cands:
         if F.idx in claimed or F.idx in ctx.used or F.idx in boss_walls:
             continue
-        ws = [w for w in ws if w not in claimed and w not in ctx.used]
+        blends: list[int] = []
+        ws = [w for w in _walls(ctx, F, blends) if w not in claimed and w not in ctx.used]
+        blends = [b for b in blends if b not in claimed and b not in ctx.used]
         if not ws:
             continue
         if ray_blocked(ctx.shape, F.point, F.normal):
             continue
-        blends = [b for b in _floor_fillets(ctx, F) if b not in claimed]
         wall_set = set(ws) | set(blends)
         walled = sum(ctx.edges[k].length for k in F.outer_edges if wall_set & set(ctx.edges[k].faces))
         perim = sum(ctx.edges[k].length for k in F.outer_edges)
@@ -404,6 +422,13 @@ def find_depressions(ctx: Ctx) -> None:
         planes = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "plane"]
         cyls = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "cylinder"]
         params = {"length": _r(length), "width": _r(width), "depth": _r(depth)}
+        if blends:
+            params["floor_radius"] = _r(min(ctx.recs[b].minor_radius if ctx.recs[b].stype == "torus"
+                                            else ctx.recs[b].radius for b in blends))
+        try:
+            params["area"] = _r(outer_wire_area(F.face) + sum(ctx.recs[b].area for b in blends))
+        except Exception:
+            pass
         opposed = (
             len(planes) == 2 and float(np.dot(planes[0].normal, planes[1].normal)) < -1 + 1e-6
         )
@@ -437,22 +462,94 @@ def find_depressions(ctx: Ctx) -> None:
                 claimed.add(F.idx)
                 boss_walls |= set(ws)
                 continue
-        if blends:
-            params["floor_radius"] = _r(min(ctx.recs[b].radius if ctx.recs[b].stype == "cylinder"
-                                            else ctx.recs[b].minor_radius for b in blends))
+        if blends and kind == FeatureKind.pocket:
             # the floor fillets narrow the floor: size the pocket at its walls
             wp = [p for w in ws for p in ctx.recs[w].vertices]
             if wp:
                 v = unit(np.cross(F.normal, u))
                 a2 = max(float(np.dot(p, u)) for p in wp) - min(float(np.dot(p, u)) for p in wp)
                 b2 = max(float(np.dot(p, v)) for p in wp) - min(float(np.dot(p, v)) for p in wp)
-                if kind == FeatureKind.pocket:
-                    params["length"], params["width"] = _r(max(a2, b2)), _r(min(a2, b2))
+                params["length"], params["width"] = _r(max(a2, b2)), _r(min(a2, b2))
+        if kind == FeatureKind.pocket and cyls and "radius" not in params:
+            params["radius"] = _r(min(c.radius for c in cyls))
         claimed |= {F.idx, *ws, *blends}
         ctx.add(RawFeature(kind, sorted({F.idx, *ws, *blends}), params, F.normal.copy(), F.centroid.copy()))
 
 
+def find_through_cutouts(ctx: Ctx) -> None:
+    """Windows and through slots in a plate: a closed loop of walls along the plate
+    axis with no floor, every wall facing the material across the opening. (Holes are
+    full cylinders and were taken already; the outer profile faces open air.)"""
+    ax = ctx.primary_axis
+    cand = {
+        r.idx for r in ctx.recs
+        if r.idx not in ctx.used and (
+            (r.stype == "plane" and perpendicular(r.normal, ax, 1e-3))
+            or (r.stype == "cylinder" and r.concave and parallel(r.axis.dv, ax, 1e-3) and not _full_cylinder([r])))
+    }
+    blocked = {i for i in cand if ray_blocked(ctx.shape, ctx.recs[i].point, ctx.recs[i].normal)}
+    seen: set[int] = set()
+    for start in sorted(cand):
+        if start in seen:
+            continue
+        group, todo = [], [start]
+        seen.add(start)
+        while todo:
+            i = todo.pop()
+            group.append(i)
+            for j in ctx.nb[i]:
+                if j in cand and j not in seen:
+                    seen.add(j)
+                    todo.append(j)
+        if len(group) < 2 or not all(i in blocked for i in group):
+            continue
+        gset = set(group)
+        if not all(len(ctx.nb[i] & gset) >= 2 for i in group) and len(group) > 2:
+            continue  # not a closed loop
+        recs = [ctx.recs[i] for i in group]
+        cyls = [r for r in recs if r.stype == "cylinder"]
+        planes = [r for r in recs if r.stype == "plane"]
+        pts = [v for r in recs for v in r.vertices] or [r.centroid for r in recs]
+        t = [float(np.dot(p, ax)) for p in pts]
+        depth = max(t) - min(t)
+        if depth <= LIN_TOL:
+            continue
+        u = unit(np.cross(ax, [1.0, 0.0, 0.0]) if abs(ax[0]) < 0.9 else np.cross(ax, [0.0, 1.0, 0.0]))
+        v = unit(np.cross(ax, u))
+        pu, pv = [float(np.dot(p, u)) for p in pts], [float(np.dot(p, v)) for p in pts]
+        a, b = max(pu) - min(pu), max(pv) - min(pv)
+        length, width = max(a, b), min(a, b)
+        perim = sum(_profile_length(r, ax) for r in recs)
+        params = {"length": _r(length), "width": _r(width), "depth": _r(depth), "perimeter": _r(perim),
+                  "through": 1.0}
+        kind = FeatureKind.pocket
+        if len(planes) == 2 and len(cyls) == 2 and float(np.dot(planes[0].normal, planes[1].normal)) < -1 + 1e-6:
+            gap = abs(float(np.dot(planes[1].point - planes[0].point, planes[0].normal)))
+            if all(abs(c.radius - gap / 2) < LIN_TOL for c in cyls):
+                kind = FeatureKind.slot
+                params["width"] = _r(gap)
+        if cyls:
+            params["radius"] = _r(min(c.radius for c in cyls))
+        w = params["width"]
+        if kind == FeatureKind.slot:
+            params["area"] = _r((length - w) * w + math.pi * w * w / 4.0)
+        else:
+            params["area"] = _r(min(length * width, max(perim / 2.0 - width, 0.0) * width))
+        center = np.mean(np.array([r.centroid for r in recs]), axis=0)
+        loc = center + (max(t) - float(np.dot(center, ax))) * ax
+        ctx.add(RawFeature(kind, sorted(group), params, ax.copy(), loc))
+
+
 # ---------------------------------------------------------------- chamfers / fillets
+
+def _normal_params(F: FaceRec) -> dict[str, float]:
+    """Outward surface normal at a point inside the face: the side a tool reaches an
+    edge break from (nx, ny, nz). `axis` of a fillet is its cylinder axis, not access."""
+    n = unit(np.asarray(F.normal, dtype=float))
+    if float(np.linalg.norm(n)) < 0.5:
+        return {}
+    return {"nx": _r(n[0]), "ny": _r(n[1]), "nz": _r(n[2])}
+
 
 def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
     for C in ctx.recs:
@@ -471,6 +568,7 @@ def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
                     "length": _r(math.pi * (C.r_range[0] + C.r_range[1])),  # run length (mean circumference)
                     "diameter": _r(2 * C.r_range[1]),
                 }
+                params.update(_normal_params(C))
                 ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.axis.dv, C.axis.at(tm)))
             continue
         if not planar or C.stype != "plane":
@@ -517,6 +615,7 @@ def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
             "leg_b": _r(w * math.sin(ta) / s),
             "face_width": _r(w),
         }
+        params.update(_normal_params(C))
         ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.normal.copy(), C.centroid.copy()))
 
 
@@ -533,12 +632,14 @@ def find_fillets(ctx: Ctx) -> None:
                 "length": _r(F.t_range[1] - F.t_range[0]),
                 "concave": 1.0 if F.concave else 0.0,
             }
+            params.update(_normal_params(F))
             ctx.add(RawFeature(FeatureKind.fillet, [F.idx], params, F.axis.dv, F.centroid.copy()))
         elif F.stype == "torus":
-            params = {"radius": _r(F.minor_radius), "concave": 1.0 if F.concave else 0.0}
+            params = {"radius": _r(F.minor_radius), "concave": 1.0 if F.concave else 0.0, **_normal_params(F)}
             ctx.add(RawFeature(FeatureKind.fillet, [F.idx], params, F.axis.dv, F.centroid.copy()))
         elif F.stype == "sphere" and F.radius <= 0.2 * ctx.mid_dim:
-            ctx.add(RawFeature(FeatureKind.fillet, [F.idx], {"radius": _r(F.radius)}, None, F.centroid.copy()))
+            ctx.add(RawFeature(FeatureKind.fillet, [F.idx], {"radius": _r(F.radius), **_normal_params(F)}, None,
+                               F.centroid.copy()))
 
 
 # ---------------------------------------------------------------- outer profile / planar faces
@@ -581,8 +682,26 @@ def find_outer_profile(ctx: Ctx) -> None:
     s = ctx.size
     a, b = sorted((float(s[other[0]]), float(s[other[1]])), reverse=True)
     params = {"length": _r(a), "width": _r(b), "height": _r(float(np.dot(s, ax))), "perimeter": _r(perim)}
+    params["clamp_flats"] = 1.0 if _clamp_flats(ctx, ids, ax) else 0.0
     center = 0.5 * (ctx.bb_min + ctx.bb_max)
     ctx.add(RawFeature(FeatureKind.outer_profile, ids, params, ax.copy(), center))
+
+
+def _clamp_flats(ctx: Ctx, ids: list[int], ax: np.ndarray) -> bool:
+    """Two opposed flat profile faces on the outside of the envelope that a vise can grip
+    in op 2 (each at least half the part height along the plate axis)."""
+    h = float(np.dot(ctx.size, ax))
+    flats = [ctx.recs[i] for i in ids if ctx.recs[i].stype == "plane" and _extent_along(ctx.recs[i], ax) >= 0.5 * h]
+    for i, A in enumerate(flats):
+        for B in flats[i + 1:]:
+            if float(np.dot(A.normal, B.normal)) > -1 + 1e-6:
+                continue
+            n = unit(A.normal)
+            lo, hi = sorted((float(np.dot(ctx.bb_min, n)), float(np.dot(ctx.bb_max, n))))
+            ta, tb = float(np.dot(A.point, n)), float(np.dot(B.point, n))
+            if abs(ta - hi) < LIN_TOL and abs(tb - lo) < LIN_TOL:
+                return True
+    return False
 
 
 def find_planar_extremes(ctx: Ctx, axis: np.ndarray) -> None:
@@ -617,7 +736,7 @@ def rotational_axis(ctx: Ctx) -> AxisLine | None:
             elif r.stype == "sphere" and r.center is not None and np.linalg.norm(L.radial(r.center)) < LIN_TOL:
                 ok += r.area
             elif r.stype == "plane" and parallel(r.normal, L.dv) and _plane_mostly_on(r, L, ctx.edges):
-                ok += r.area
+                ok += r.area  # a turned face, even with bolt holes or a keyway through it
         frac = ok / total
         if has_outer and frac > best_frac + 1e-9:
             best, best_frac = L, frac
