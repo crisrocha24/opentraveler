@@ -83,5 +83,7 @@ def test_e2e_mock_release_and_gallery(tmp_path):
         assert r["release"]["ok"], r["release"]
         assert r["verdict"]["chips"]["no_duplicates"], r["release"]
     assert all(r["webhooks"]["ok"] for r in res if "webhooks" in r)
+    st = json.loads((run / "testbench_status.json").read_text())
+    assert st["parts"] == len(FAMILY_ORDER) and {"passed", "escaped_errors", "flagged", "timing"} <= set(st)
     assert rc in (0, 1)
     assert load_truths(synth)

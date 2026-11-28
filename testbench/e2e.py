@@ -349,6 +349,34 @@ def _pct(xs, q):
     return s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
 
 
+def status_json(summ: dict, results: list[dict]) -> dict:
+    """Headline figures for docs/status/testbench.json (shown on the site)."""
+    per = sorted(r.get("seconds", 0) for r in results)
+    return {
+        "suite": "testbench_e2e",
+        "date": time.strftime("%Y-%m-%d"),
+        "parts": summ["n"],
+        "passed": summ["pass"],
+        "failed": summ["fail"],
+        "incomplete": summ["incomplete"],
+        "escaped_errors": summ["escaped_errors"],
+        "flagged": sum(1 for r in results if any(f["where"] != "question" for f in r.get("flags", []))),
+        "flag_rate": None if summ["flag_rate"] is None else round(summ["flag_rate"], 4),
+        "first_pass_yield": round(summ["first_pass_yield"], 4),
+        "release": {"attempted": summ["release_attempted"], "ok": summ["release_ok"],
+                    "duplicates_clean": summ["duplicates_clean"], "killed_mid_release": summ["kills"],
+                    "webhooks_once": summ["webhooks_once"]},
+        "accuracy": {k: None if summ[k] is None else round(summ[k], 4)
+                     for k in ("feature_recall", "feature_precision", "sequence_match_rate",
+                               "characteristic_coverage")},
+        "time_rel_error_abs_median": summ["time_rel_error"]["abs_median"],
+        "timing": {"seconds_total": summ.get("seconds"), "workers": summ["config"].get("workers"),
+                   "per_part_median_s": per[len(per) // 2] if per else None,
+                   "per_part_p95_s": per[int(len(per) * 0.95)] if per else None},
+        "stages_not_merged": sorted({s for r in results for s in r["verdict"].get("missing_stages", [])}),
+    }
+
+
 def summarize(results: list[dict], cfg: dict) -> dict:
     n = len(results)
     rel = [r for r in results if r.get("release")]
@@ -478,6 +506,8 @@ def main(argv=None) -> int:
     summ = summarize(results, cfg)
     summ["seconds"] = round(time.time() - t0, 1)
     (run_dir / "e2e_summary.json").write_text(json.dumps(summ, indent=1), encoding="utf-8")
+    (run_dir / "testbench_status.json").write_text(json.dumps(status_json(summ, results), indent=1),
+                                                   encoding="utf-8")
     print(json.dumps({k: v for k, v in summ.items() if k not in ("time_rel_error", "config")}, indent=1))
     if not a.no_report:
         from testbench.report.build import build
