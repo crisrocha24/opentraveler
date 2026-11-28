@@ -131,6 +131,9 @@ def test_thousand_releases_with_random_faults(tmp_path):
                 failures.append((i, pn, problems))
             else:
                 passed += 1
+            if (i + 1) % 100 == 0:
+                print(f"\n  {i + 1} releases: {passed} passed, {crashes} crashes, {time.monotonic() - t0:.0f} s",
+                      flush=True)
         elapsed = time.monotonic() - t0
         dup = srv.state.problems(srv.company)
         injected = {k: v for k, v in srv.mock.faults.injected.items() if v}
