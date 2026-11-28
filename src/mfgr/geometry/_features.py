@@ -378,8 +378,9 @@ def find_depressions(ctx: Ctx) -> None:
             cands.append((F, ws))
     cands.sort(key=lambda c: (-round(abs(float(np.dot(c[0].normal, prim))), 6), -round(c[0].area, 6), c[0].idx))
     claimed: set[int] = set()
+    boss_walls: set[int] = set()  # the faces lugs stand out of: not a step floor
     for F, ws in cands:
-        if F.idx in claimed or F.idx in ctx.used:
+        if F.idx in claimed or F.idx in ctx.used or F.idx in boss_walls:
             continue
         ws = [w for w in ws if w not in claimed and w not in ctx.used]
         if not ws:
@@ -434,6 +435,7 @@ def find_depressions(ctx: Ctx) -> None:
                 params = {"boss": 1.0, "thickness": _r(boss), "width": _r(width), "length": _r(length)}
                 ctx.add(RawFeature(kind, [F.idx], params, F.normal.copy(), F.centroid.copy()))
                 claimed.add(F.idx)
+                boss_walls |= set(ws)
                 continue
         if blends:
             params["floor_radius"] = _r(min(ctx.recs[b].radius if ctx.recs[b].stype == "cylinder"

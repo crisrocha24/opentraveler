@@ -297,6 +297,7 @@ class Builder:
         self.threads: dict[str, str] = {}  # feature id -> thread designation (tapped holes)
         self.plan_chars: list = []  # the inspection plan (set by the caller before build)
         self.section_view: str | None = None  # the view that will be drawn as SECTION A-A
+        self.done_edges: set[str] = set()  # fillets/chamfers already called out with a feature
         self.tap_flagged: set[str] = set()
         self.hole_pts: dict[str, list] = {}  # view -> (x, y, r, feature id) of every hole drawn
         self.pcd_circles: list = []  # (view, cx, cy, r) bolt-circle centrelines
@@ -765,6 +766,14 @@ class Builder:
                 pre = f"{len(g)}X " if len(g) > 1 else ""
                 special = [[pre + "LUG ", Val(P(g0.params, "width") or 0, feature_ids=fid), " WIDE"],
                            [Val(P(g0.params, "thickness") or 0, feature_ids=fid), " THK"]]
+                rw = (P(g0.params, "width") or 0) / 2
+                ends = [x for x in self.geo.features if x.kind == FeatureKind.fillet
+                        and abs((P(x.params, "radius") or 0) - rw) < 0.01 and not P(x.params, "concave")]
+                if ends and len(ends) == len(g):
+                    # the lug ends are full rounds: called with the lug, not as loose fillets
+                    efid = tuple(x.id for x in ends)
+                    special.append(["R", Val(rw, feature_ids=efid, kind="edge"), " FULL ROUND"])
+                    self.done_edges |= set(efid)
             if special is not None:
                 lines = special
             elif g0.kind in HOLE_KINDS:
@@ -1001,7 +1010,7 @@ class Builder:
             side = "bottom" if axis == "x" else "left"
         if self.o.family == "rotational" and view.name == "right":
             side = "bottom" if axis == "x" else "left"
-        ordinate = len(uniq) > 3
+        ordinate = len(uniq) >= 3  # three positions and the overall read better as ordinates
         for key in sorted(uniq):
             qs = uniq[key]
             fids = tuple(f for q in qs for f in q[3])
@@ -1080,7 +1089,7 @@ class Builder:
                 s = P(p, "size", "width", "distance")
                 if s is not None:
                     groups.setdefault(("C", round(s, 3), round(P(p, "angle") or 45.0, 2)), []).append(ft)
-            elif ft.kind == FeatureKind.fillet:
+            elif ft.kind == FeatureKind.fillet and ft.id not in self.done_edges:
                 r = P(p, "radius")
                 if r is not None:
                     groups.setdefault(("R", round(r, 3)), []).append(ft)

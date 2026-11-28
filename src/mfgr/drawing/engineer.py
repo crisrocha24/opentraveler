@@ -8,7 +8,7 @@ edge to a hidden one).
 
 from __future__ import annotations
 
-from .annotate import DIA, Ann, Builder, Val, is_note_characteristic
+from .annotate import DIA, HOLE_KINDS, Ann, Builder, Val, is_note_characteristic
 from .views import View
 
 TOL = 0.01
@@ -50,6 +50,12 @@ def engineer_dims(b: Builder, chars: list, names: list[str]) -> list:
     return placed
 
 
+def _holes(b: Builder, vname: str) -> list:
+    """Hole centres of a view (not the reference points of slots, steps and lugs)."""
+    kinds = {f.id: f.kind for f in b.geo.features}
+    return [p for p in b.hole_pts.get(vname, []) if kinds.get(p[3]) in HOLE_KINDS]
+
+
 def _lin(b: Builder, vname: str, nom: float, orient: str, side: str, p1, p2, r1=0.0, r2=0.0) -> Ann:
     return Ann(b.nid("E"), "linear", vname, [[Val(nom)]], orient=orient, side=side, p1=p1, p2=p2, r1=r1, r2=r2,
                rank=1)
@@ -60,7 +66,7 @@ def _find(b: Builder, nom: float, names: list[str], rules=(1, 2, 3)) -> Ann | No
         v = b.views[vname]
         bb = v.bbox
         midx, midy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
-        pts = b.hole_pts.get(vname, [])
+        pts = _holes(b, vname)
         # 1. two hole centres on one line
         for i, p in enumerate(pts):
             for q in pts[i + 1:]:
@@ -72,7 +78,7 @@ def _find(b: Builder, nom: float, names: list[str], rules=(1, 2, 3)) -> Ann | No
         v = b.views[vname]
         bb = v.bbox
         midx, midy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
-        pts = b.hole_pts.get(vname, [])
+        pts = _holes(b, vname)
         # 2. a hole centre from an edge
         for p in pts:
             for kind, c0, lo, hi in _axis_lines(v):

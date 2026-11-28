@@ -196,6 +196,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     regions.append((env["right"][0], max(env["right"][3], env["front"][3], env.get("rear", env["right"])[3], tb[3]) + VIEW_GAP, frame[2] - 8,
                     frame[3] - 8))
     regions.append((env.get("rear", env["right"])[2] + VIEW_GAP, tb[3] + VIEW_GAP, frame[2] - 8, frame[3] - 8))
+    # below the end view, above the title block (long shafts leave room there)
+    regions.append((env["right"][0], tb[3] + VIEW_GAP, frame[2] - 8, env["right"][1] - VIEW_GAP))
     iw, ih = iso.size
     iso_s, reg = None, None
     for cand in [c for c in SCALES if c <= s]:
@@ -205,7 +207,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
                 break
         if iso_s:
             break
-    if iso_s is None or iso_s < s / 4:
+    if iso_s is None or iso_s < s / 5:
         at.problems.append("no room for the isometric view")
         iso_s, reg = (iso_s or s / 4), (reg or regions[0])
     iso.scale = iso_s
