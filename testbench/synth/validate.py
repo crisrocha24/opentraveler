@@ -17,8 +17,8 @@ def _occ_bbox(shape) -> tuple[list[float], list[float]]:
 
     box = Bnd_Box()
     BRepBndLib.AddOptimal_s(shape.wrapped, box, False, False)
-    x0, y0, z0, x1, y1, z1 = box.Get()
-    return [x0, y0, z0], [x1, y1, z1]
+    a, b = box.CornerMin(), box.CornerMax()
+    return [a.X(), a.Y(), a.Z()], [b.X(), b.Y(), b.Z()]
 
 
 def cylinder_signature(shape) -> Counter:
