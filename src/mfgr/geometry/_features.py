@@ -461,6 +461,14 @@ def _extent_along(rec: FaceRec, d: np.ndarray) -> float:
     return max(p) - min(p)
 
 
+def _profile_length(F: FaceRec, ax: np.ndarray) -> float:
+    """Length of a side face measured around the outline (perpendicular to `ax`)."""
+    if F.stype == "cylinder":
+        return F.radius * F.u_span
+    d = unit(np.cross(ax, F.normal))
+    return _extent_along(F, d)
+
+
 def find_outer_profile(ctx: Ctx) -> None:
     ax = ctx.primary_axis
     ids, perim = [], 0.0
@@ -468,19 +476,16 @@ def find_outer_profile(ctx: Ctx) -> None:
         side = (F.stype == "plane" and perpendicular(F.normal, ax, 1e-3)) or (
             F.stype == "cylinder" and parallel(F.axis.dv, ax, 1e-3) and not F.concave
         )
-        if not side:
-            continue
-        h = _extent_along(F, ax)
-        if h <= LIN_TOL:
+        if not side or _extent_along(F, ax) <= LIN_TOL:
             continue
         if F.idx in ctx.used:
             if F.stype == "cylinder" and any(f.kind == FeatureKind.fillet and F.idx in f.face_ids for f in ctx.feats):
-                perim += F.area / h  # rounded corners still count toward the cut length
+                perim += _profile_length(F, ax)  # rounded corners still count toward the cut length
             continue
         if ray_blocked(ctx.shape, F.point, F.normal):
             continue
         ids.append(F.idx)
-        perim += F.area / h
+        perim += _profile_length(F, ax)
     if not ids:
         return
     other = [k for k in range(3) if ax[k] == 0]
