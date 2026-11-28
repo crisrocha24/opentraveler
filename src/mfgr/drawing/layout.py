@@ -590,7 +590,19 @@ class Layout:
         cx = (box[0] + box[2]) / 2
         y = (box[3] + 1.0) if sign > 0 else (box[1] - 1.0)
         by_no = self._by_no(a.char_ids)
-        for g in balloon_groups(list(by_no)):
+        gs = balloon_groups(list(by_no))
+        if gs:
+            # level with a neighbouring ordinate's balloon, the two read as one stacked
+            # annotation: step this column out by half a balloon
+            w0 = balloon_width(gs[0])
+            cy0 = y + sign * BALLOON_R
+            for q, o in self.rects:
+                if not o.endswith(":b") or o == f"{a.id}:b":
+                    continue
+                if abs((q[1] + q[3]) / 2 - cy0) < 0.8 and min(abs(q[0] - (cx + w0 / 2)), abs((cx - w0 / 2) - q[2])) < 2.5:
+                    y += sign * (BALLOON_R + 0.6)
+                    break
+        for g in gs:
             w = balloon_width(g)
             cy = y + sign * BALLOON_R
             r = (cx - w / 2, cy - BALLOON_R, cx + w / 2, cy + BALLOON_R)
@@ -609,9 +621,28 @@ class Layout:
         n = ids
         dirs = list(prefer) + [(1, 0), (-1, 0), (0, 1), (0, -1)]
         chosen = None
+
+        def stacked(r) -> bool:
+            # a single balloon level with another single balloon beside it reads as two
+            # characteristics on one annotation: keep neighbours at different heights
+            if len(ids) != 1:
+                return False
+            cy = (r[1] + r[3]) / 2
+            for q, o in self.rects:
+                if not o.endswith(":b") or o == f"{a.id}:b" or q[2] - q[0] > 2 * BALLOON_R + 0.2:
+                    continue
+                if abs((q[1] + q[3]) / 2 - cy) < 0.8 and min(abs(q[0] - r[2]), abs(r[0] - q[2])) < 2.5:
+                    return True
+            return False
         for d in dirs:
             r = self.balloon_candidates(box, n, d)
             if self.free(r, pad=0.6):
+                if stacked(r):
+                    for sy in (2.6, -2.6, 4.0):
+                        r2 = (r[0], r[1] + sy * (d[1] or 1), r[2], r[3] + sy * (d[1] or 1))
+                        if self.free(r2, pad=0.6) and not stacked(r2):
+                            r = r2
+                            break
                 chosen = r
                 break
         if chosen is None:
