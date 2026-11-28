@@ -55,7 +55,21 @@ def main(name: str) -> int:
                      description=meta.get("description", ""), material=meta.get("material"),
                      quantity=meta.get("quantity"), finish=meta.get("finish"), step_path=str(step))
     shop = pipeline.load_shop()
-    draft = pipeline.run(part, out / "draft", shop=shop)
+    stages = None
+    import mfgr.drawing
+    if not hasattr(mfgr.drawing, "draft_drawing"):
+        # The drawing generator is not on this branch yet. Carbon does not store the drawing,
+        # so the release only needs routing + inspection; the drawing record is a marked stub.
+        from mfgr.model import Confidence, Drawing
+
+        def no_drawing(p, _step, _geo, _plan, _out):
+            return Drawing(part_number=p.part_number, revision=p.revision, views=[], dimensions=[],
+                           svg_path="", pdf_path="", dxf_path="", checks={"drawing_generated": False},
+                           confidence=Confidence(score=0.0, ready=False,
+                                                 reasons=["drawing stage not on this branch"]))
+        stages = pipeline.DEFAULT_STAGES.with_(draft_drawing=no_drawing)
+        print("note: no drawing generator on this branch; drawing record is a stub")
+    draft = pipeline.run(part, out / "draft", stages=stages, shop=shop)
     ops = sorted(draft.routing.operations, key=lambda o: o.seq)
     print(f"part {part.part_number} rev {part.revision}: {len(ops)} operations, "
           f"{len(draft.inspection.characteristics)} characteristics")
