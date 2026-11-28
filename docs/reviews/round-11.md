@@ -167,3 +167,29 @@ The linter passed five sheets that fail visually. These checks are missing:
 ### welded_bracket PASS {'critical': 0, 'major': 0, 'minor': 2}
 - CON-09 minor: 5 x dimension value(s) set aligned (rotated) on an ASME sheet; ASME practice is unidirectional (e.g. (82,106), (117,105), (168,102)) @ (82,106)
 - LAY-04 minor: 3 x leader crossing(s) of dimension or extension lines (e.g. (119,135), (124,117), (221,117)) @ (119,135)
+
+## Linter coverage added after round 11 (bfe111e)
+
+Five new rules make the linter catch what the round-11 visual pass caught:
+
+| Rule | Severity | Catches |
+|---|---|---|
+| INS-07 | critical | ballooned characteristic not stated by its annotation (drawing.json vs plan.json): wrong value, weld size as a linear dimension, body thickness on a slot/recess callout, pitch ballooned off its pattern, mixed X/Y requirements in one balloon |
+| TOL-09 | major | datum feature symbol touching no outline, extension line or leader |
+| TOL-10 | major | plan BASIC location with no boxed basic dimension (or pair of boxed ordinates) |
+| TOL-11 | major | one location both BASIC (under position) and toleranced |
+| TOL-12 | major | feature control frames citing datums the plan marks draft |
+
+Round-11 renders re-linted with them (C/M/m):
+
+| Sheet | Before | After |
+|---|---|---|
+| gearbox_housing | 0/1/4 | 2/5/4 (C004/C005 on RECESS callout, floating datum C, BASIC 38/86 unboxed, draft DRF) |
+| heatsink_block | 0/0/2 | 1/5/2 (C024 pitch, BASIC 92/54/6 unboxed, 54 BASIC and ±, draft DRF) |
+| pump_hub | 0/0/1 | 0/3/1 (PCD 95 unboxed, 95 BASIC and ±, draft DRF) |
+| robot_elbow_bracket | 0/0/2 | 0/5/2 (BASIC 60/44/61.87 unboxed, 44 BASIC and ±, draft DRF) |
+| spindle_shaft | 0/0/1 | 0/1/1 (draft DRF) - matches the visual verdict |
+| welded_bracket | 0/0/2 | 5/1/2 (C004/C005, C025, C018/C021, draft DRF) |
+| make_shaft | PASS | PASS |
+
+False positives found and fixed before commit: '(after welding)' read as a weld size; a keyway depth dimensioned to the far side (21 on Ø25 for t1 = 4). Gearbox floating datum C confirmed at full size.
