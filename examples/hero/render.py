@@ -22,6 +22,13 @@ def _unit(v):
     return v / np.linalg.norm(v)
 
 
+def _box_blur(a, r, axis):
+    c = np.cumsum(np.pad(a, [(r + 1, r) if i == axis else (0, 0) for i in range(a.ndim)], mode="edge"), axis=axis)
+    hi = np.take(c, np.arange(2 * r + 1, c.shape[axis]), axis=axis)
+    lo = np.take(c, np.arange(0, c.shape[axis] - 2 * r - 1), axis=axis)
+    return (hi - lo) / (2 * r + 1)
+
+
 def write_png(path: str | Path, rgba: np.ndarray) -> None:
     h, w, _ = rgba.shape
     raw = b"".join(b"\x00" + rgba[y].tobytes() for y in range(h))
@@ -69,7 +76,7 @@ def render(shape, path: str | Path, view=(1.0, -1.3, 1.0), size=(1200, 900), ss=
 
     sx, sy, dz = V @ right, V @ cup, V @ d
     W, H = size[0] * ss, size[1] * ss
-    margin = 0.06
+    margin = 0.035
     span = max((sx.max() - sx.min()) / (W * (1 - 2 * margin)), (sy.max() - sy.min()) / (H * (1 - 2 * margin)))
     px = (sx - (sx.max() + sx.min()) / 2) / span + W / 2
     py = H / 2 - (sy - (sy.max() + sy.min()) / 2) / span
@@ -116,7 +123,16 @@ def render(shape, path: str | Path, view=(1.0, -1.3, 1.0), size=(1200, 900), ss=
     diff = 0.50 * np.clip(n @ key, 0, 1) + 0.30 * np.clip(n @ fill, 0, 1)
     sky = 0.10 * (n @ up)
     spec = 0.22 * np.clip(n @ half, 0, 1) ** 36
-    rgb = np.clip(np.asarray(color) * (0.36 + diff + sky)[..., None] + spec[..., None], 0, 1)
+    # screen-space ambient occlusion from the depth buffer: darken pixels that sit
+    # below their surroundings (pocket floors, bores, fin roots, inside corners)
+    zfill = np.where(fg, zbuf, zbuf[fg].min() if fg.any() else 0.0)
+    occ = np.zeros((H, W))
+    for rad in (max(2, W // 160), max(4, W // 60)):
+        blur = _box_blur(_box_blur(zfill, rad, 0), rad, 1)
+        occ += np.clip((blur - zfill) / (0.02 * diag), 0, 1)
+    ao = 1.0 - 0.32 * np.clip(occ / 2, 0, 1)
+    shade = (0.36 + diff + sky) * ao
+    rgb = np.clip(np.asarray(color) * shade[..., None] + spec[..., None], 0, 1)
 
     # outlines: face changes, depth jumps, silhouette against the background
     edge = np.zeros((H, W), dtype=bool)

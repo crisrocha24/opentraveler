@@ -15,7 +15,7 @@ from build123d import (Align, Axis, Box, BuildPart, BuildSketch, Circle, Cylinde
 from _common import prism, save
 
 NAME = "welded_bracket"
-VIEW = (1.15, -1.0, 0.85)
+VIEW = (1.15, -1.0, 1.05)
 
 TB, TU, TG = 10.0, 10.0, 8.0
 X_UP = -60.0            # back face of the upright

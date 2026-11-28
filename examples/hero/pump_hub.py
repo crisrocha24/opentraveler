@@ -17,7 +17,7 @@ from build123d import (Align, Axis, Box, BuildPart, BuildSketch, Hole, Location,
 from _common import save
 
 NAME = "pump_hub"
-VIEW = (1.0, -1.3, 1.15)
+VIEW = (1.0, -1.2, 1.4)
 RENDER_ROTATE = [(Axis.X, 180.0)]  # show the sealing face
 
 BORE_R = 12.5

@@ -75,3 +75,24 @@ def gtype(edge) -> str:
 def valid(shape) -> bool:
     v = shape.is_valid
     return bool(v() if callable(v) else v)
+
+
+def inset_polygon(pts: list[tuple[float, float]], d: float) -> list[tuple[float, float]]:
+    """Offset a convex polygon inward by d (mitred corners). Works for either winding."""
+    n = len(pts)
+    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+    sgn = 1.0 if area > 0 else -1.0
+    lines = []
+    for i in range(n):
+        (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
+        ex, ey = x2 - x1, y2 - y1
+        L = math.hypot(ex, ey)
+        nx, ny = -ey / L * sgn, ex / L * sgn  # inward normal
+        lines.append(((x1 + nx * d, y1 + ny * d), (ex, ey)))
+    out = []
+    for i in range(n):
+        (p, r), (q, s) = lines[i - 1], lines[i]
+        den = r[0] * s[1] - r[1] * s[0]
+        t = ((q[0] - p[0]) * s[1] - (q[1] - p[1]) * s[0]) / den
+        out.append((p[0] + t * r[0], p[1] + t * r[1]))
+    return out

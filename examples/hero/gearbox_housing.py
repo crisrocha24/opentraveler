@@ -14,10 +14,10 @@ import sys
 from build123d import (Align, Axis, BuildPart, BuildSketch, Circle, Cylinder, Hole, Location, Locations, Mode,
                        PolarLocations, Pos, Rot, RectangleRounded, add, extrude, fillet)
 
-from _common import near, prism, save, try_op
+from _common import near, save, try_op
 
 NAME = "gearbox_housing"
-VIEW = (1.0, -1.35, 1.25)
+VIEW = (1.0, -1.25, 1.35)
 
 H = 72.0          # flange top
 FLANGE_T = 12.0
@@ -51,12 +51,6 @@ def build():
 
     with BuildPart() as p:
         add(part)
-        # stiffening ribs under the flange on both long walls, between the bolts
-        for x in (-99.0, -33.0, 33.0, 99.0):
-            for sy in (1, -1):
-                y0, y1 = sy * 74.0, sy * 96.0
-                add(prism([(x - 4, y0, 16.0), (x - 4, y0, H - FLANGE_T + 1), (x - 4, y1, H - FLANGE_T + 1),
-                           (x - 4, y1, H - FLANGE_T - 2)], (8, 0, 0)))
         # cross-bore boss on the +X end wall
         with Locations(Location((126, 0, CROSS_Z), (0, 90, 0))):
             Cylinder(24, 12)

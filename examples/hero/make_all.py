@@ -27,11 +27,18 @@ PARTS = [
     "welded_bracket",
 ]
 
+ALUMINIUM = (0.80, 0.83, 0.87)   # cool silver
+STEEL = (0.56, 0.61, 0.68)       # darker blue-grey
+STAINLESS = (0.78, 0.76, 0.72)   # slightly warm
 COLORS = {  # rendering only
-    "spindle_shaft": (0.66, 0.68, 0.71),
-    "pump_hub": (0.70, 0.72, 0.74),
-    "welded_bracket": (0.60, 0.63, 0.67),
-    "sheet_enclosure": (0.80, 0.82, 0.84),
+    "robot_elbow_bracket": ALUMINIUM,
+    "gearbox_housing": (0.76, 0.78, 0.81),
+    "quad_motor_mount": ALUMINIUM,
+    "spindle_shaft": STEEL,
+    "sheet_enclosure": ALUMINIUM,
+    "heatsink_block": ALUMINIUM,
+    "pump_hub": STAINLESS,
+    "welded_bracket": STEEL,
 }
 
 
