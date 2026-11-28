@@ -450,7 +450,7 @@ def rule_con02_alignment(ctx: Ctx) -> list[Violation]:
 
 
 def _through(c: Circ, segs: list[Seg], tol: float = 0.3) -> bool:
-    return any(point_seg_dist(c.cx, c.cy, s) <= tol and s.length >= min(2 * c.r, 3.0) for s in segs)
+    return any(point_seg_dist(c.cx, c.cy, s) <= tol and s.length >= 1.0 for s in segs)
 
 
 def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
@@ -514,43 +514,73 @@ def rule_con04_overrun(ctx: Ctx) -> list[Violation]:
 
 
 def _section_required(ctx: Ctx) -> str | None:
+    """Why this part needs a section view, or None."""
     geo = ctx.geometry or {}
     feats = geo.get("features") or []
+    meta = ctx.meta or {}
+    words = " ".join([meta.get("description") or ""] + [r.get("feature") or "" for r in meta.get("tolerances") or []]
+                     + list(meta.get("notes") or []))
+    # bores, grooves and seats are internal; a keyway needs a (removed) section to show its depth
+    m = re.search(r"\b(bore|groove|keyway|keyseat|bearing seat|recess|counterbore)\b", words, re.I)
+    if m:
+        return f"the part requirements name a {m.group(1).lower()}, which only a section can dimension properly"
     if geo.get("is_rotational"):
-        # internal features coaxial with the turning axis
         bb = geo.get("bbox") or {}
         lo, hi = bb.get("min") or {}, bb.get("max") or {}
         size = [hi.get(k, 0) - lo.get(k, 0) for k in "xyz"]
-        ax = max(range(3), key=lambda i: size[i]) if size else 2
+        ax = max(range(3), key=lambda i: size[i]) if any(size) else 2
         turned = [f for f in feats if f.get("kind") == "turned_diameter" and f.get("axis")]
         if turned:
             a = turned[0]["axis"]
             ax = max(range(3), key=lambda i: abs([a["x"], a["y"], a["z"]][i]))
         ctr = [(lo.get(k, 0) + hi.get(k, 0)) / 2 for k in "xyz"]
         for f in feats:
-            if f.get("kind") in ("through_hole", "blind_hole", "threaded_hole", "counterbore") and f.get("axis") \
-                    and f.get("location"):
+            if f.get("kind") in ("through_hole", "blind_hole", "threaded_hole", "counterbore") and f.get("axis")                     and f.get("location"):
                 a, loc = f["axis"], f["location"]
                 av = [abs(a["x"]), abs(a["y"]), abs(a["z"])]
                 lv = [loc["x"], loc["y"], loc["z"]]
                 if max(range(3), key=lambda i: av[i]) == ax and all(abs(lv[i] - ctr[i]) < 1.0
                                                                      for i in range(3) if i != ax):
                     return "turned part with a bore on its axis"
-    for v in ctx.principal_views():
-        hid, vis = v.length("hidden"), v.length("visible")
-        if hid >= 80.0 and vis > 0 and hid / vis >= 0.35:
-            return f"a view carries {hid:.0f} mm of hidden lines ({100 * hid / vis:.0f}% of its outline)"
+    for f in feats:
+        pr = f.get("params") or {}
+        k = f.get("kind")
+        if k == "counterbore" and (pr.get("cbore_diameter") or 0) >= 20:
+            return f"{f.get('id')}: a Ø{pr['cbore_diameter']:g} stepped bore (bearing seat) needs its shoulder shown"
+        if k in ("through_hole", "blind_hole") and (pr.get("diameter") or 0) >= 20 and (pr.get("depth") or 0) >= 10:
+            return f"{f.get('id')}: a Ø{pr['diameter']:g} bore"
+        if k == "pocket" and (pr.get("depth") or 0) >= 20:
+            return f"{f.get('id')}: a {pr['depth']:g} mm deep cavity"
+        if k in ("groove", "internal_groove", "keyway"):
+            return f"{f.get('id')}: {k.replace('_', ' ')}"
+    if not geo and not meta.get("tolerances"):
+        for v in ctx.principal_views():
+            hid, vis = v.length("hidden"), v.length("visible")
+            if hid >= 150.0 and vis > 0 and hid / vis >= 0.6:
+                return f"a view carries {hid:.0f} mm of hidden lines ({100 * hid / vis:.0f}% of its outline)"
     return None
 
 
 def _hatch_groups(ctx: Ctx) -> list[list[Seg]]:
-    thin = [s for s in ctx.sheet.segs if s.cls == "thin" and not s.axis_aligned(5.0) and s.length > 1.5]
-    groups: dict[int, list[Seg]] = defaultdict(list)
-    for s in thin:
-        a = s.angle()
-        for target in (45.0, 135.0):
-            if abs(a - target) < 4.0:
-                groups[int(target)].append(s)
+    """Section hatching: four or more parallel thin lines inside a view, each
+    running from outline to outline (leaders end at text, so they never qualify)."""
+    sm = ctx.sheet
+    vis = [s for s in sm.segs if s.cls == "visible"]
+    vc = [c for c in sm.circles if c.cls == "visible"]
+
+    def on_outline(x, y):
+        return any(point_seg_dist(x, y, g) < 0.3 for g in vis) or any(point_circle_dist(x, y, c) < 0.3 for c in vc)
+
+    groups: dict[tuple[int, int], list[Seg]] = defaultdict(list)
+    for v in ctx.principal_views():
+        box = inflate(v.box, 0.5)
+        for s in sm.segs:
+            if s.cls != "thin" or s.axis_aligned(5.0) or s.length < 1.0:
+                continue
+            if not (rect_contains(box, s.x1, s.y1) and rect_contains(box, s.x2, s.y2)):
+                continue
+            if on_outline(s.x1, s.y1) and on_outline(s.x2, s.y2):
+                groups[(id(v), round(s.angle()))].append(s)
     return [g for g in groups.values() if len(g) >= 4]
 
 
@@ -975,8 +1005,15 @@ def rule_ins(ctx: Ctx) -> list[Violation]:
         for n in b.numbers:
             owners[n].append(b)
         if b.tagged and b.char_ids and len(b.numbers) != len(b.char_ids):
-            out.append(Violation("INS-04", Severity.major, f"balloon {b.label} covers {len(b.numbers)} number(s) but "
-                                                           f"{len(b.char_ids)} characteristic(s)", (b.cx, b.cy)))
+            if len(b.numbers) < len(b.char_ids):
+                out.append(Violation("INS-01", Severity.major,
+                                     f"balloon {b.label} hides {len(b.char_ids)} characteristics behind "
+                                     f"{len(b.numbers)} number(s); every characteristic needs its own number "
+                                     "(use a range balloon)", (b.cx, b.cy)))
+            else:
+                out.append(Violation("INS-04", Severity.major,
+                                     f"balloon {b.label} covers {len(b.numbers)} number(s) but only "
+                                     f"{len(b.char_ids)} characteristic(s)", (b.cx, b.cy)))
         if not b.numbers:
             out.append(Violation("INS-04", Severity.major, f"balloon '{b.label}' has no number", (b.cx, b.cy)))
     for n, own in sorted(owners.items()):

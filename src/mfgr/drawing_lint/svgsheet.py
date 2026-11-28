@@ -887,6 +887,22 @@ def _find_views(sm: SheetModel) -> list[View]:
         oblique = sum(s.length for s in vis if not s.axis_aligned(2.0))
         v.pictorial = oblique / tot > 0.45 and len(circles) == 0 or oblique / tot > 0.6
         views.append(v)
+    # geometry inside another view's outline (holes, pockets) belongs to that view
+    merged = True
+    while merged:
+        merged = False
+        views.sort(key=lambda v: -(v.w * v.h))
+        for i, big in enumerate(views):
+            for small in views[i + 1:]:
+                bb = inflate(big.box, 1.0)
+                if bb[0] <= small.box[0] and bb[1] <= small.box[1] and small.box[2] <= bb[2] and small.box[3] <= bb[3]:
+                    big.segs += small.segs
+                    big.circles += small.circles
+                    views.remove(small)
+                    merged = True
+                    break
+            if merged:
+                break
     views.sort(key=lambda v: (v.box[1], v.box[0]))
     return views
 
@@ -942,6 +958,15 @@ def read_svg(path_or_text: str) -> SheetModel:
     sm.frame = _find_frame(sm)
     sm.title = _find_title(sm)
     sm.scale, sm.scale_text = _find_scale(sm)
+    if sm.title is not None:
+        inner = inflate(sm.title, -0.3)
+
+        def inside(r: Rect) -> bool:
+            return inner[0] <= r[0] and inner[1] <= r[1] and r[2] <= inner[2] and r[3] <= inner[3]
+
+        sm.segs = [s for s in sm.segs if not inside(s.bbox())]
+        sm.circles = [c for c in sm.circles if not inside(c.bbox())]
+        sm.arrows = [a for a in sm.arrows if not rect_contains(inner, *a.tip)]
     _assign_regions(sm)
     sm.views = _find_views(sm)
     return sm

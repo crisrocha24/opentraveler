@@ -104,7 +104,29 @@ def test_duplicate_balloons_and_mismatched_range(tmp_path):
     assert {"INS-01", "INS-04"} <= rules(found, "major")
     assert "balloon number 1 appears 2 times" in msgs
     assert "C001 is ballooned 2 times" in msgs
-    assert "covers 3 number(s) but 2 characteristic(s)" in msgs
+    assert "covers 3 number(s) but only 2 characteristic(s)" in msgs
+
+
+def test_one_number_for_several_characteristics(tmp_path):
+    found = run(Sheet().plate().balloon("4", ["C004", "C005", "C006"], 330, 60), tmp_path)
+    assert any(v.rule == "INS-01" and "hides 3 characteristics" in v.message for v in found)
+
+
+def test_holes_belong_to_their_view_and_short_crosses_count(tmp_path):
+    sh = Sheet().plate(40, 40, 160, 120)
+    sh.rect(40, 130, 160, 142)  # front view below the plan, same width
+    for hx, hy in ((60, 60), (140, 60), (60, 100), (140, 100)):
+        sh.circle(hx, hy, 3.3).line(hx - 1.2, hy, hx + 1.2, hy, "thin").line(hx, hy - 1.2, hx, hy + 1.2, "thin")
+    sm = read_svg(sh.svg())
+    assert len(sm.views) == 2  # the holes joined the plan view
+    found = run(sh, tmp_path)
+    assert not {"CON-02", "CON-03"} & rules(found), [str(v) for v in found]
+
+
+def test_title_block_symbol_is_not_drawing_content(tmp_path):
+    sh = Sheet().plate()
+    sh.circle(380, 262, 3, "visible").line(370, 262, 397, 262, "center")  # projection symbol in the title block
+    assert not {"CON-03", "CON-04"} & rules(run(sh, tmp_path))
 
 
 def test_plan_linkage(tmp_path):
@@ -280,14 +302,25 @@ def test_turned_part_needs_axis_centreline_and_section(tmp_path):
 def test_section_view_satisfies_and_must_be_complete(tmp_path):
     sh = Sheet().plate(40, 100, 340, 140)
     sh.line(30, 120, 350, 120, "center")
+    sh.line(41, 128, 339, 128, "visible")  # bore wall, seen in section
     for k in range(8):
         x = 60 + 10 * k
-        sh.line(x, 128, x + 10, 138, "thin")
+        sh.line(x, 128, x + 12, 140, "thin")
     sh.text(160, 150, "SECTION A-A")
     found = run(sh, tmp_path, geometry={"is_rotational": True, "features": []})
     assert any(v.rule == "CON-06" and "cutting-plane" in v.message for v in found)
     sh.line(190, 95, 190, 99, "cutting")
     assert not [v for v in run(sh, tmp_path) if v.rule == "CON-06"]
+
+
+def test_leaders_at_45_degrees_are_not_hatching(tmp_path):
+    sh = Sheet().plate(40, 100, 340, 140)
+    for k in range(5):
+        x = 60 + 50 * k
+        sh.line(x, 100, x + 15, 85, "thin").arrow((x, 100), (-1, 1))
+        sh.text(x + 16, 86, f"NOTE {k}")
+    meta = {"part_number": "OT-9001", "description": "hub with keyed bore", "tolerances": []}
+    assert any(v.rule == "CON-06" and "no section" in v.message for v in run(sh, tmp_path, meta=meta))
 
 
 def test_dimension_from_hidden_line(tmp_path):
