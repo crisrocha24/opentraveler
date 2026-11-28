@@ -72,6 +72,7 @@
   ],
   "notes": [
     "Datums A and B = front and rear journals",
+    "Datum C = front end face",
     "Thread undercut per DIN 76; grinding reliefs per DIN 509 form F"
   ],
   "step": "out/spindle_shaft.step",

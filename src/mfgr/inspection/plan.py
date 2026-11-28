@@ -518,6 +518,16 @@ def _engineer_datums(geo: PartGeometry, part: PartInput, reasons: list[str]) -> 
             d = float(dm.group(1)) if dm else None
             found = sorted((f for f in geo.features if f.kind in HOLE_KINDS and f.location is not None
                             and (d is None or abs((_p(f, "diameter") or 0) - d) < 0.01)), key=_fnum)[:1]
+        elif (any(f.kind == K.turned_diameter for f in geo.features) and "face" in wl
+              and re.search(r"\b(end|flange)\b", wl)):
+            hit = _turned_face(geo, part, wl)
+            if hit is None:
+                reasons.append(f"print datum {' '.join(ls)} ('{what}') not found on the model; set it on the drawing")
+                continue
+            fid, o, n = hit
+            out.append(Datum(letter=ls[0], kind="plane", feature_id=fid, origin=_v3(o), direction=_v3(n),
+                             source="engineer", note=f"print: {what}"))
+            continue
         elif "face" in wl or "surface" in wl:
             faces = [f for f in geo.features if f.kind == K.planar_face and f.axis is not None and f.location is not None]
             if re.search(r"\b(device|bottom|base|under|lower)\b", wl):
@@ -532,6 +542,56 @@ def _engineer_datums(geo: PartGeometry, part: PartInput, reasons: list[str]) -> 
             out.append(Datum(letter=L, kind=kind, feature_id=f.id, origin=f.location, direction=f.axis,
                              source="engineer", note=f"print: {what}"))
     return out, letters
+
+
+_LOW_END = r"\b(front|first|left|lower|bottom)\b"
+_HIGH_END = r"\b(rear|back|second|right|upper|top)\b"
+
+
+def _turned_face(geo: PartGeometry, part: PartInput, wl: str):
+    """(feature id, origin, outward normal) of a turned part's named face: an end face
+    ("front end face": front is the low end along the axis, as for the journals) or a
+    flange face ("flange face, spigot side": the largest turned diameter's face toward
+    the turned diameter a requirement names). None when the wording does not pick one."""
+    ai = _turn_axis(geo)
+    lo, hi = _xyz(geo.bbox.min)[ai], _xyz(geo.bbox.max)[ai]
+    if "flange" not in wl:
+        end = lo if re.search(_LOW_END, wl) else hi if re.search(_HIGH_END, wl) else None
+        if end is None:
+            return None
+        f = next((f for f in geo.features if f.kind == K.planar_face and f.location is not None
+                  and f.axis is not None and abs(_xyz(f.location)[ai] - end) < SAME_MM), None)
+        if f is None:
+            return None
+        return f.id, _xyz(f.location), _xyz(f.axis)
+    tds = [f for f in geo.features if f.kind == K.turned_diameter and f.location is not None]
+    if not tds:
+        return None
+    fl = max(tds, key=lambda f: (_p(f, "diameter") or 0, -_fnum(f)))
+    D, c, L = _p(fl, "diameter") or 0.0, _xyz(fl.location)[ai], _p(fl, "length") or 0.0
+    a, b = c - L / 2, c + L / 2
+    for ch in geo.features:  # the edge breaks on the flange's rim carry its faces out to the end planes
+        if ch.kind == K.chamfer and ch.location is not None and abs((_p(ch, "diameter") or 0) - D) < SAME_MM:
+            w, q = _p(ch, "width") or 0.0, _xyz(ch.location)[ai]
+            if q < a + SAME_MM:
+                a = min(a, q - w / 2)
+            elif q > b - SAME_MM:
+                b = max(b, q + w / 2)
+    side = None
+    for r in part.requirements:
+        words = set(re.split(r"[^a-z]+", r.feature.lower()))
+        if words & set(re.split(r"[^a-z]+", wl)) - {"face", "flange", "side", "", "dia", "diameter"}:
+            g = next((f for f in tds if f is not fl and abs((_p(f, "diameter") or 0) - r.nominal) < SAME_MM), None)
+            if g is not None:
+                side = -1.0 if _xyz(g.location)[ai] < c else 1.0
+                break
+    if side is None:
+        return None
+    o = list(_xyz(fl.location))
+    o[ai] = a if side < 0 else b
+    n = [0.0, 0.0, 0.0]
+    n[ai] = side
+    return fl.id, (o[0], o[1], o[2]), (n[0], n[1], n[2])
 
 
 def _same_datum(a: Datum, b: Datum) -> bool:
@@ -573,6 +633,11 @@ def _merge_datums(eng: list[Datum], reserved: set[str], draft: list[Datum], reas
             continue
         if any(_same_datum(d, e) for e in out):
             continue
+        u = _unit_vec(d.direction) if d.direction is not None else None
+        if d.kind == "plane" and u is not None and any(
+                e.kind == "plane" and e.direction is not None and (v := _unit_vec(e.direction)) is not None
+                and abs(abs(_dot(u, v)) - 1.0) < 1e-6 for e in out):
+            continue  # a second face square to the same direction fixes nothing new (an end face beside B)
         letter = next(c for c in "ABCDEFGHJKLMNPRSTUVWXYZ" if c not in used)
         used.add(letter)
         out.append(d.model_copy(update={"letter": letter}))
@@ -675,6 +740,9 @@ def _select_drf(geo: PartGeometry, part: PartInput) -> _DRF:
     if not pmi_d:
         eng, reserved = _engineer_datums(geo, part, reasons)
         datums = _merge_datums(eng, reserved, datums, reasons)
+        if datums and all(d.source != "draft" for d in datums):
+            # the print sets the whole frame: the draft's own choices and doubts are moot
+            reasons = [x for x in reasons if "draft" not in x and "assumed" not in x]
     origin = _drf_origin(datums, lo)
     return _DRF(datums=datums, origin=origin, letters=[d.letter for d in datums],
                 feature_of={d.letter: d.feature_id for d in datums if d.feature_id},
@@ -1046,7 +1114,13 @@ def _candidates(geo: PartGeometry, units: list[list[Feature]]) -> list[_Draft]:
                 for f in fs:
                     # floor to the part face behind it (the floor sits in a web thinner
                     # than the part: robot pockets 10 deep in a 16 web beside 28 hubs)
-                    if f.location is not None and f.axis is not None:
+                    flag = None
+                    if "floor_thickness" in f.params:
+                        t = f.params["floor_thickness"]
+                    elif f.location is not None and f.axis is not None and f.face_ids:
+                        t, flag = geo.bbox.size[ai] - D, ("no plane face straight behind the floor: floor "
+                                                          "thickness not measured from the model; confirm")
+                    elif f.location is not None and f.axis is not None:
                         up = _xyz(f.axis)[ai] > 0
                         t = (_xyz(f.location)[ai] - _xyz(geo.bbox.min)[ai]) if up \
                             else (_xyz(geo.bbox.max)[ai] - _xyz(f.location)[ai])
@@ -1055,7 +1129,7 @@ def _candidates(geo: PartGeometry, units: list[list[Feature]]) -> list[_Draft]:
                     else:
                         t = geo.bbox.size[ai] - D
                     out.append(_Draft(f, "height", f"{f.id} pocket floor thickness {t:.2f}", round(t, 4),
-                                      feature_ids=[f.id], optional="thickness"))
+                                      feature_ids=[f.id], optional="thickness", reasons=[flag] if flag else []))
     bores = [f for f in geo.features if f.kind in HOLE_KINDS and f.location is not None and f.axis is not None]
     bores = sorted(bores, key=lambda f: (-(_p(f, "diameter") or 0), _fnum(f)))[:40]
     for i, a in enumerate(bores):
@@ -1088,6 +1162,29 @@ _FAMILY = (
     (("angle",), {"angle"}),
     (("width", "length", "size"), {"inside_size", "outside_size", "height"}),
 )
+
+
+def _weld_by_leg(r: Requirement) -> bool:
+    """The print sizes a fillet weld by its leg (z6, 'leg') rather than its throat (a6)."""
+    text = f"{r.feature} {r.note or ''}".lower()
+    return bool(re.search(r"\bleg\b|\bz\d", text))
+
+
+def _weld_hits(r: Requirement, drafts: list, taken: set[int]) -> list:
+    """Every modelled weld joint of the size a weld requirement gives: its leg (z) or its
+    throat (a, to 0.1 as the joint row rounds it), and the members the wording names
+    (upright / gusset) when it names them."""
+    leg = _weld_by_leg(r)
+    out = []
+    for d in drafts:
+        if id(d) in taken or d.char_type != "weld" or d.feature is None or d.requirement:
+            continue
+        f = d.feature
+        legs = [v for k, v in f.params.items() if re.fullmatch(r"leg_[xyz]", k)]
+        size = min(legs) if leg and legs else round(f.params.get("throat", 0.0), 1)
+        if abs(size - r.nominal) <= (SAME_MM if leg else 0.05):
+            out.append(d)
+    return out
 
 
 def _families(label: str) -> set[str]:
@@ -1199,6 +1296,36 @@ def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: li
                                 default_kind="none", requirement=r.feature, critical=r.critical,
                                 reasons=["thread callout not located on a model hole; locate it on the drawing"]))
             continue
+        if "weld" in fam:
+            hits = _weld_hits(r, drafts, taken)
+            if hits:
+                leg = _weld_by_leg(r)
+                for d in hits:
+                    taken.add(id(d))
+                    if leg:  # the print sizes the leg (z): the row's nominal and limits are the leg's
+                        d.nominal = r.nominal
+                        pre, rest = d.description.split("fillet weld a", 1)
+                        a_txt, rest = rest.split(" (leg ", 1)
+                        d.description = f"{pre}fillet weld z{r.nominal:g} (a{a_txt}){rest.split(')', 1)[1]}"
+                    d.tol, d.requirement, d.critical = tol, r.feature, r.critical
+                    d.description += f" [{tag}]"
+                    d.reasons = [x for x in d.reasons if not x.startswith("weld size and length from the bead")]
+                continue
+        if fam & {"thickness"} and words & {"pocket", "pockets", "floor"}:
+            hits = [d for d in cands if id(d) not in taken and d.optional == "thickness" and d.nominal is not None
+                    and abs(d.nominal - r.nominal) <= SAME_MM]
+            if len(hits) > 1:  # every pocket the print's floor thickness sizes, not the first one
+                for d in hits:
+                    taken.add(id(d))
+                    d.tol, d.requirement, d.critical, d.optional = tol, r.feature, r.critical, None
+                    d.description += f" [{tag}]"
+                    extra.append(d)
+                unbacked = [d.feature.id for d in cands if d.optional == "thickness" and d.feature is not None
+                            and d not in hits and "floor_thickness" not in d.feature.params]
+                if unbacked:
+                    hits[0].reasons.append(f"pocket(s) {', '.join(unbacked)} have no plane face behind the floor: "
+                                           "floor thickness not checked there; confirm")
+                continue
         best, best_score, ties = None, -1, []
         for pool, bonus in ((drafts, 1), (cands, 0)):
             for d in pool:

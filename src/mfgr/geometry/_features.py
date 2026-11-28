@@ -25,6 +25,7 @@ from ._occ import (
     outer_wire_area,
     parallel,
     perpendicular,
+    ray_backing_plane,
     ray_blocked,
     unit,
 )
@@ -613,6 +614,12 @@ def find_depressions(ctx: Ctx) -> None:
                 params["length"], params["width"] = _r(max(a2, b2)), _r(min(a2, b2))
         if kind == FeatureKind.pocket and cyls and "radius" not in params:
             params["radius"] = _r(min(c.radius for c in cyls))
+        if kind == FeatureKind.pocket:
+            # the floor's thickness: to the plane face straight behind it (none when the
+            # material behind the floor ends on a curved or slanted face)
+            t = ray_backing_plane(ctx.shape, F.point, -unit(F.normal))
+            if t is not None:
+                params["floor_thickness"] = _r(t)
         claimed |= {F.idx, *ws, *blends}
         loc = F.centroid.copy()
         if kind == FeatureKind.pocket and not params.get("irregular"):

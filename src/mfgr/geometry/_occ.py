@@ -256,6 +256,26 @@ def ray_blocked(shape, origin: np.ndarray, direction: np.ndarray, start: float =
     return inter.NbPnt() > 0
 
 
+def ray_backing_plane(shape, origin: np.ndarray, direction: np.ndarray, start: float = 1e-2) -> float | None:
+    """Distance along the ray to the first face it meets when that face is a plane
+    square to the ray (the face behind a pocket floor); None when the first face is
+    curved or slanted, or nothing is hit."""
+    inter = IntCurvesFace_ShapeIntersector()
+    inter.Load(shape, 1e-6)
+    d = unit(direction)
+    inter.Perform(gp_Lin(gp_Pnt(*map(float, origin)), gp_Dir(*map(float, d))), start, 1e9)
+    if inter.NbPnt() == 0:
+        return None
+    i = min(range(1, inter.NbPnt() + 1), key=lambda k: inter.WParameter(k))
+    ad = BRepAdaptor_Surface(inter.Face(i))
+    if ad.GetType() != GeomAbs_Plane:
+        return None
+    ax = ad.Plane().Axis().Direction()
+    if abs(abs(ax.X() * d[0] + ax.Y() * d[1] + ax.Z() * d[2]) - 1.0) > 1e-6:
+        return None
+    return float(inter.WParameter(i))
+
+
 # ---------------------------------------------------------------- face records
 
 @dataclass

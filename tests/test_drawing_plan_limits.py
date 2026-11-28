@@ -177,9 +177,11 @@ def test_floor_thickness_is_taken_from_the_web(tmp_path):
     """The robot's pockets are 10 deep in a 16 web (the hubs make the part 28 tall): the
     print's floor thickness 6 lands on a pocket, not as an unlocated row."""
     _, geo, plan = _plan_only("robot_elbow_bracket", tmp_path)
-    (row,) = [c for c in plan.characteristics if c.requirement == "Pocket floor thickness"]
-    assert row.nominal == 6.0 and row.feature_ids
-    assert {f.kind.value for f in geo.features if f.id in row.feature_ids} == {"pocket"}
+    rows = [c for c in plan.characteristics if c.requirement == "Pocket floor thickness"]
+    pockets = {f.id for f in geo.features if f.kind.value == "pocket"}
+    # every pocket: the requirement means them all, each backed by the web's bottom face
+    assert {i for c in rows for i in c.feature_ids} == pockets and len(pockets) == 5
+    assert all(c.nominal == 6.0 and c.confidence.ready for c in rows)
 
 
 def test_pocket_sits_at_its_outline_centre(tmp_path):
@@ -197,3 +199,31 @@ def test_pocket_sits_at_its_outline_centre(tmp_path):
     assert 66.0 in pcd and 86.0 in pcd
     assert not any(c.kind == "position" and abs(c.nominal * 100 - round(c.nominal * 100)) < 1e-6
                    and abs(c.nominal * 2 - round(c.nominal * 2)) > 1e-6 for c in plan.characteristics),         [c.description for c in plan.characteristics if c.kind == "position" and c.nominal * 2 % 1]
+
+
+def test_meta_datums_complete_the_drf(tmp_path):
+    """Our own hero metas name the whole frame: the spindle's C is the front end face
+    (the keyseat's 288 is from it), the pump hub's B the flange face on the spigot side.
+    A print-only DRF is final: the keyseat prints as a frame on A | B | C."""
+    _, geo, plan = _plan_only("spindle_shaft", tmp_path / "s")
+    d = {x.letter: x for x in plan.datums}
+    assert sorted(d) == ["A", "B", "C"] and all(x.source == "engineer" for x in d.values())
+    assert d["C"].kind == "plane" and d["C"].origin.z == pytest.approx(0.0, abs=1e-3)
+    (key,) = [c for c in plan.characteristics if c.kind == "position" and c.datum_refs and "slot" in c.description]
+    assert key.datum_refs == ["A", "B", "C"] and [b.z for b in key.basic] == [288.0]
+    assert not any("chosen by the draft" in r for r in key.confidence.reasons)
+    _, geo, plan = _plan_only("pump_hub", tmp_path / "p")
+    d = {x.letter: x for x in plan.datums}
+    assert sorted(d) == ["A", "B"] and d["B"].kind == "plane"
+    assert d["B"].origin.z == pytest.approx(0.0, abs=1e-3) and d["B"].direction.z == pytest.approx(-1.0)
+
+
+def test_weld_legs_from_the_meta_make_ready_rows(tmp_path):
+    """The welded bracket's meta gives the leg sizes its beads are modelled at: every
+    joint row carries its leg requirement and is ready (fillet weld gauge)."""
+    _, geo, plan = _plan_only("welded_bracket", tmp_path)
+    rows = [c for c in plan.characteristics if c.kind == "weld"]
+    assert len(rows) == 9 and all(c.confidence.ready and c.requirement for c in rows)
+    assert sorted(c.nominal for c in rows) == [5.0] * 8 + [6.0]
+    assert not any(c.requirement and "weld" in c.requirement.lower() and not c.feature_ids
+                   for c in plan.characteristics)

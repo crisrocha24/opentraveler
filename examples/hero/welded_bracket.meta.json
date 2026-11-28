@@ -34,13 +34,22 @@
       "note": "perpendicularity 0.3"
     },
     {
-      "feature": "Fillet weld throat",
+      "feature": "Fillet weld leg, upright to base",
       "nominal": 6.0,
       "plus": 1.0,
       "minus": 0.0,
       "unit": "mm",
       "critical": false,
-      "note": "a6 upright, a5 gussets"
+      "note": "z6 (a4.2)"
+    },
+    {
+      "feature": "Fillet weld leg, gussets",
+      "nominal": 5.0,
+      "plus": 1.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "z5 (a3.5)"
     }
   ],
   "notes": [
