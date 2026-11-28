@@ -3,6 +3,9 @@ import '../styles/fonts.css';
 import '../styles/tokens.css';
 import '../styles/sheet.css';
 import build from '../data/build.json';
+// the heading and body faces, preloaded so the first paint uses them (same files the CSS references)
+import plexSans500 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2?url';
+import plexSans400 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?url';
 
 interface Props {
   title: string;
@@ -34,6 +37,8 @@ const numbers = [1, 2, 3, 4, 5, 6, 7, 8];
     <title>{title === 'OpenTraveler' ? title : `${title} | OpenTraveler`}</title>
     <meta name="description" content={description} />
     <link rel="icon" href={`${base}/favicon.svg`} type="image/svg+xml" />
+    <link rel="preload" href={plexSans500} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={plexSans400} as="font" type="font/woff2" crossorigin />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={ogImage} />
