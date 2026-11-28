@@ -11,4 +11,4 @@ args="$*"
 git ls-files -co --exclude-standard -z | tar --null -T - -czf - \
   | ssh -i ~/.ssh/id_ed25519_jeranaias -o BatchMode=yes Jesse@jeranaias \
     "wsl -d Ubuntu-22.04 -- bash -lc 'set -e; d=~/mfgr-runs/$name; mkdir -p \$d; cd \$d; tar -xzf -; export PATH=\$HOME/.local/bin:\$PATH; uv sync -q --python 3.12; uv run pytest -q $args'" \
-  2>&1 | grep -v -i "post-quantum\|store now\|server may need"
+  2>&1 | grep -av -i "post-quantum\|store now\|server may need"
