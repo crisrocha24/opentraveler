@@ -83,7 +83,7 @@ No error passes silently: a line marked `ready` has passed every check, and ever
 - **Testbench.** Parts with known answers run end to end; escaped errors (a wrong value marked `ready`) are counted and published on the [results page](https://jeranaias.github.io/opentraveler/results/).
 
 <details>
-<summary>What a reviewer sees for a flagged line</summary>
+<summary>What a reviewer sees for a flagged line (format example, not output from a run)</summary>
 
 ```
 OP 20  VMC setup 2 (bottom)          setup 35 min   run 6.4 min   FLAGGED
