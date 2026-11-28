@@ -540,3 +540,64 @@ def test_clearance_hole_for_a_screw_is_not_a_thread_and_gdt_values_are_not_coord
     sh.text(20, 259, "4. JOURNAL RUNOUT (TOTAL RUNOUT 0.003 A-B)")
     found = run(sh, tmp_path, meta=meta)
     assert not {"TOL-07", "CMP-04"} & rules(found), [str(v) for v in found]
+
+
+def _frame(sh: Sheet, x: float, y: float, cells: list[str], datum: str | None = None) -> Sheet:
+    """A feature control frame as the generator draws it: thin stroke compartments, the
+    symbol as a stroke glyph, each value a separate text; optionally a datum box below."""
+    from mfgr.drawing_lint.svgsheet import _text_width
+
+    widths = [8.6] + [max(7.6, _text_width(c, 3.5, False) + 4.0) for c in cells]
+    x0 = x
+    sh.rect(x, y, x + sum(widths), y + 5.25, "thin")
+    sh.line(x + 2, y + 4, x + 6, y + 1.2, "thin")  # the symbol glyph
+    for w, c in zip(widths, [""] + cells):
+        if c:
+            sh.text(x0 + 2.0, y + 3.7, c)
+        x0 += w
+        sh.line(x0, y, x0, y + 5.25, "thin")
+    if datum:
+        sh.line(x + 3.8, y + 5.25, x + 3.8, y + 8.6, "thin")
+        sh.rect(x, y + 10.85, x + 7.6, y + 16.1, "thin").text(x + 2.6, y + 14.6, datum)
+    return sh
+
+
+def test_stroke_drawn_frames_are_frames_not_coordinates(tmp_path):
+    meta = {"part_number": "OT-9001", "notes": ["Datums A and B are the journals"], "tolerances": [
+        {"feature": "Journal runout", "nominal": 0.0, "plus": 0.003, "minus": 0.0, "critical": True,
+         "note": "total runout 0.003 A-B"},
+        {"feature": "Device face flatness", "nominal": 0.0, "plus": 0.05, "minus": 0.0, "critical": True,
+         "note": "flatness 0.05"}]}
+    sh = Sheet().plate()
+    _frame(sh, 310, 40, ["0.003", "A-B"], "A")
+    _frame(sh, 310, 70, ["0.003", "A-B"], "B")
+    _frame(sh, 310, 100, ["0.05"])
+    found = run(sh, tmp_path, meta=meta)
+    assert not {"CMP-04", "TOL-01", "TOL-04"} & rules(found), [str(v) for v in found]
+    # the same values loose on the sheet are still coordinates and missing frames
+    loose = Sheet().plate().text(310, 40, "0.003").text(330, 40, "A-B").text(310, 100, "0.05")
+    found = run(loose, tmp_path, meta=meta)
+    assert {"CMP-04", "TOL-01", "TOL-04"} <= rules(found), [str(v) for v in found]
+
+
+def test_title_block_cells_are_not_dimensions(tmp_path):
+    sh = Sheet().plate().text(322, 262, "RA 0.025 ON 12.345 FACE")  # in the title block's finish field
+    assert "CMP-04" not in rules(run(sh, tmp_path))
+
+
+def test_din_76_for_the_thread_undercut_is_right(tmp_path):
+    sh = Sheet().plate().text(20, 259, "4. THREAD UNDERCUT PER DIN 76; GRINDING RELIEFS PER DIN 509 FORM F.")
+    assert "CON-08" not in rules(run(sh, tmp_path))
+
+
+def test_face_to_face_step_lengths_close_the_chain(tmp_path):
+    def chain(vals):
+        sh = Sheet().plate()
+        for k, v in enumerate(vals):
+            sh.text(310, 60 + 8 * k, v)
+        return sh
+    geo = _hub_geo(True)  # lands 3 / 12 / 38 between 1 mm chamfers, 58 overall
+    assert not [v for v in run(chain(["4", "14", "40", "(58)"]), tmp_path, geometry=geo) if v.rule == "CMP-01"]
+    assert not [v for v in run(chain(["4", "14", "58"]), tmp_path, geometry=geo) if v.rule == "CMP-01"]
+    bad = [v for v in run(chain(["3", "12", "38", "58"]), tmp_path, geometry=geo) if v.rule == "CMP-01"]
+    assert bad and "between chamfers" in bad[0].message

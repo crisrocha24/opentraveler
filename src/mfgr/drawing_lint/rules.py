@@ -9,6 +9,7 @@ per item, because each one is a markup the drafter must clear.
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections import defaultdict
@@ -255,6 +256,14 @@ def _gdt_present(ctx: Ctx, pool: list[Txt], tol: float, note: str) -> bool:
             continue
         if any(w in t.s.upper() for w in GDT_WORDS):
             return True
+        if t.region == "sheet" and _boxed(t, ctx.sheet.segs):
+            # a frame drawn in strokes: the symbol is a stroke glyph, and the zone and the
+            # datum references are separate boxed texts on the same row
+            row = [o for o in pool if o is not t and o.region == "sheet" and abs(o.y - t.y) < 0.3 * t.size
+                   and 0 <= o.box[0] - t.box[2] <= 12 and _boxed(o, ctx.sheet.segs)]
+            refs = {x for o in row for x in re.split(r"[-\s|]+", o.s) if re.fullmatch(r"[A-Z]", x)}
+            if not datums or datums <= refs:
+                return True
         cx, cy = _c(t.box)
         near = [s for s in single if math.hypot(_c(s.box)[0] - cx, _c(s.box)[1] - cy) < 25]
         if near and (not datums or any(set(s.s.split("-")) & datums for s in near)):
@@ -284,7 +293,9 @@ def rule_cmp04_decimals(ctx: Ctx) -> list[Violation]:
             continue  # the general tolerance block
         if any(w in u for w in GDT_WORDS):
             continue  # a geometric tolerance value (0.003) is a zone, not a coordinate; TOL-08 covers the form
-        grp = [n for g in _neighbours(t, pool) for n in numbers(g.s) if n.kind == "nominal"]
+        if t.region == "sheet" and _boxed(t, ctx.sheet.segs):
+            continue  # a feature-control-frame compartment (0.003) or a basic dimension: not a coordinate
+        grp =[n for g in _neighbours(t, pool) for n in numbers(g.s) if n.kind == "nominal"]
         chamfer = "CHAMFER" in u
         for n in numbers(t.s):
             if n.kind != "nominal":
@@ -339,9 +350,12 @@ def rule_tol08_gdt_notes(ctx: Ctx) -> list[Violation]:
     return out
 
 
-def _boxed(t: Txt, segs: list[Seg], pad: float = 3.0) -> bool:
+def _boxed(t: Txt, segs: list[Seg], pad: float | None = None) -> bool:
     """True if t sits in a frame: horizontal lines just above and below it that span
-    it, and vertical lines just left and right of it (a datum symbol or an FCF cell)."""
+    it, and vertical lines just left and right of it (a datum symbol or an FCF cell).
+    Frames are drawn as strokes around separate texts, one text per compartment."""
+    if pad is None:
+        pad = max(3.0, 0.95 * t.size)  # a 3.5 letter centred in a 7.6 wide datum box
     x0, y0, x1, y1 = t.box
     hs = [s for s in segs if abs(s.y1 - s.y2) < 0.05 and min(s.x1, s.x2) <= x0 + 0.3 and max(s.x1, s.x2) >= x1 - 0.3]
     vs = [s for s in segs if abs(s.x1 - s.x2) < 0.05 and min(s.y1, s.y2) <= y0 + 0.3 and max(s.y1, s.y2) >= y1 - 0.3]
@@ -366,7 +380,7 @@ def rule_con08_callouts(ctx: Ctx) -> list[Violation]:
             out.append(Violation("CON-08", Severity.major,
                                  f"'{t.s}': an internal feature id is printed on the sheet; name the feature or "
                                  "attach the requirement to it", _c(t.box)))
-        if "UNDERCUT" in u and "THREAD" in u and "DIN 509" in u:
+        if any("UNDERCUT" in c and "THREAD" in c and "DIN 509" in c for c in re.split(r"[;\n]", u)):
             out.append(Violation("CON-08", Severity.major,
                                  f"'{t.s}': DIN 509 covers grinding undercuts, not thread undercuts; a thread "
                                  "undercut is to DIN 76 (ISO 4755) and is dimensioned at the thread", _c(t.box)))
@@ -410,7 +424,53 @@ def rule_cmp01_turned_lengths(ctx: Ctx) -> list[Violation]:
     total = sum(e - s for s, e in gaps)
     if total <= 0.2:
         return []
-    cham = [f for f in feats if f.get("kind") == "chamfer"]
+    # The sheet is right if it gives the face-to-face lengths: each chamfer gap belongs
+    # to the step on one side of it. Try every assignment of the gaps and match the
+    # resulting lengths against the values printed on the sheet (as a multiset). One
+    # step may stay undimensioned: it is the link left out of a chain closed by the
+    # overall length.
+    printed: dict[float, int] = defaultdict(int)
+    for t in ctx.texts("sheet"):
+        for n in numbers(t.s):
+            if n.kind == "nominal":
+                printed[round(n.value, 2)] += 1
+    if printed:
+        n_steps = len(ivs)
+        # a gap that holds two chamfers (one on each shoulder) splits between them
+        cz = sorted(f["location"][ax] for f in feats if f.get("kind") == "chamfer" and f.get("location"))
+        pieces = []
+        for gs, ge in gaps:
+            inside = [z for z in cz if gs - 0.05 <= z <= ge + 0.05]
+            cuts = [(a + b) / 2 for a, b in zip(inside, inside[1:])]
+            edges = [gs] + cuts + [ge]
+            pieces += list(zip(edges, edges[1:]))
+        owners = []  # per gap piece: candidate step indices it may belong to
+        for gs, ge in pieces:
+            left = max((k for k, (s, e) in enumerate(ivs) if e <= gs + 0.2), default=None)
+            right = min((k for k, (s, e) in enumerate(ivs) if s >= ge - 0.2), default=None)
+            owners.append([k for k in (left, right) if k is not None] or [None])
+        best = n_steps
+        combos = 1
+        for o in owners:
+            combos *= len(o)
+        if combos <= 4096:
+            for pick in itertools.product(*owners):
+                lens = [e - s for s, e in ivs]
+                for (gs, ge), k in zip(pieces, pick):
+                    if k is not None:
+                        lens[k] += ge - gs
+                pool = dict(printed)
+                miss = 0
+                for L in lens:
+                    key = round(L, 2)
+                    if pool.get(key, 0) > 0:
+                        pool[key] -= 1
+                    else:
+                        miss += 1
+                best = min(best, miss)
+            if best <= 1:
+                return []
+    cham =[f for f in feats if f.get("kind") == "chamfer"]
     why = " (each gap is a chamfer: the steps are measured between chamfers, not shoulder to shoulder)" \
         if cham and len(cham) >= len(gaps) // 2 else ""
     return [Violation("CMP-01", Severity.major,
