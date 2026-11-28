@@ -1,0 +1,67 @@
+---
+// A drawing sheet. Real drawings (SVG written by the drawing module) are inlined so
+// they can be recolored for dark mode and animated. Until one exists, an empty
+// A3 sheet frame with the part's title block is shown and marked as a placeholder.
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+interface Props { part: any; animate?: boolean }
+const { part, animate = false } = Astro.props;
+let svg: string | null = null;
+if (part.drawing) {
+  const file = join(process.cwd(), 'public', part.drawing);
+  if (existsSync(file)) svg = readFileSync(file, 'utf8').replace(/<\?xml[^>]*>/, '');
+}
+const W = 420, H = 297, m = 10;
+const cols = 8, rows = 6;
+const letters = 'ABCDEF';
+const tol = (part.tolerances ?? []).slice(0, 4);
+---
+<figure class:list={['sheet-svg', 'recolor', { animate }]} data-real={svg ? '1' : '0'}>
+  {svg ? (
+    <Fragment set:html={svg} />
+  ) : (
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Placeholder drawing sheet for ${part.part_number}`}>
+      <rect class="sheet-bg" x="0" y="0" width={W} height={H} fill="#ffffff" />
+      <g fill="none" stroke="#1a1e23">
+        <rect class="draw" x={m / 2} y={m / 2} width={W - m} height={H - m} stroke-width="0.35" />
+        <rect class="draw" x={m} y={m} width={W - 2 * m} height={H - 2 * m} stroke-width="0.7" />
+        {Array.from({ length: cols - 1 }, (_, i) => {
+          const x = m + ((W - 2 * m) / cols) * (i + 1);
+          return <><path class="draw" d={`M${x} ${m / 2}V${m}`} stroke-width="0.35" /><path class="draw" d={`M${x} ${H - m}V${H - m / 2}`} stroke-width="0.35" /></>;
+        })}
+        {Array.from({ length: rows - 1 }, (_, i) => {
+          const y = m + ((H - 2 * m) / rows) * (i + 1);
+          return <><path class="draw" d={`M${m / 2} ${y}H${m}`} stroke-width="0.35" /><path class="draw" d={`M${W - m} ${y}H${W - m / 2}`} stroke-width="0.35" /></>;
+        })}
+        <rect class="draw" x={W - m - 180} y={H - m - 40} width="180" height="40" stroke-width="0.5" />
+        <path class="draw" d={`M${W - m - 180} ${H - m - 20}H${W - m} M${W - m - 60} ${H - m - 40}V${H - m} M${W - m - 120} ${H - m - 20}V${H - m}`} stroke-width="0.35" />
+        <rect class="draw" x={m} y={H - m - 8 - tol.length * 7} width="150" height={8 + tol.length * 7} stroke-width="0.35" />
+      </g>
+      <g font-family="IBM Plex Mono, monospace" fill="#1a1e23">
+        {Array.from({ length: cols }, (_, i) => <text x={m + ((W - 2 * m) / cols) * (i + 0.5)} y={m - 1.5} font-size="3.2" text-anchor="middle">{i + 1}</text>)}
+        {Array.from({ length: rows }, (_, i) => <text x={m / 2 + 2.5} y={m + ((H - 2 * m) / rows) * (i + 0.5) + 1} font-size="3.2" text-anchor="middle">{letters[i]}</text>)}
+        <text x={W - m - 177} y={H - m - 33} font-size="2.6">TITLE</text>
+        <text x={W - m - 177} y={H - m - 25} font-size="4.2">{part.description?.slice(0, 44)}</text>
+        <text x={W - m - 57} y={H - m - 33} font-size="2.6">PART NO / REV</text>
+        <text x={W - m - 57} y={H - m - 25} font-size="4.2">{part.part_number} / {part.revision}</text>
+        <text x={W - m - 177} y={H - m - 13} font-size="2.6">MATERIAL</text>
+        <text x={W - m - 177} y={H - m - 5} font-size="3">{part.material?.slice(0, 30)}</text>
+        <text x={W - m - 117} y={H - m - 13} font-size="2.6">FINISH</text>
+        <text x={W - m - 117} y={H - m - 5} font-size="2.6">{part.finish?.slice(0, 32)}</text>
+        <text x={W - m - 57} y={H - m - 13} font-size="2.6">SHEET / SCALE</text>
+        <text x={W - m - 57} y={H - m - 5} font-size="3.4">1 OF 1 / --</text>
+        <text x={m + 3} y={H - m - 3 - tol.length * 7} font-size="2.6">CRITICAL TOLERANCES (FROM PART METADATA)</text>
+        {tol.map((t: any, i: number) => (
+          <text x={m + 3} y={H - m - 3 - (tol.length - 1 - i) * 7} font-size="2.9">{t.feature.slice(0, 34)}  {t.nominal} +{t.plus}/-{t.minus}</text>
+        ))}
+        <text x={W / 2} y={H / 2 - 6} font-size="7" text-anchor="middle" fill="#c4401a" letter-spacing="1.5">PLACEHOLDER</text>
+        <text x={W / 2} y={H / 2 + 4} font-size="3.6" text-anchor="middle">views, dimensions and balloons appear here when the drawing module has run on this part</text>
+      </g>
+    </svg>
+  )}
+</figure>
+<style>
+  .sheet-svg { margin: 0; }
+  .sheet-svg :global(text) { font-family: var(--font-mono); }
+  .sheet-svg.recolor :global(svg text[fill='#c4401a']) { fill: var(--accent); }
+</style>

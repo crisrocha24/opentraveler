@@ -1,0 +1,313 @@
+---
+import Sheet from '../layouts/Sheet.astro';
+import Dim from '../components/Dim.astro';
+import PartView from '../components/PartView.astro';
+import DrawingSheet from '../components/DrawingSheet.astro';
+import HeroViewport from '../components/HeroViewport.astro';
+import Drafting from '../components/Drafting.astro';
+import Pipeline from '../components/Pipeline.astro';
+import Marquee from '../components/Marquee.astro';
+import heroData from '../data/hero.json';
+import pipeline from '../data/pipeline.json';
+import story from '../data/story.json';
+import results from '../data/results.json';
+import changelog from '../data/changelog.json';
+
+const base = import.meta.env.BASE_URL;
+const hero: any[] = [...heroData].sort((a: any, b: any) => a.part_number.localeCompare(b.part_number));
+const P: any = pipeline;
+const sum = (k: string) => hero.every((p) => p.geometry) ? hero.reduce((n, p) => n + p.geometry[k], 0) : null;
+const stats = [
+  { k: 'Example parts', v: hero.length, src: 'examples/hero' },
+  { k: 'B-rep faces analyzed', v: sum('face_count'), src: 'mfgr.geometry' },
+  { k: 'Features recognized', v: sum('feature_count'), src: 'mfgr.geometry' },
+  { k: 'Tests collected', v: P.tests?.total ?? null, src: 'pytest, main' },
+  { k: 'Carbon mock soak', v: P.soak ? P.soak.passed : null, of: P.soak ? P.soak.total : null, src: P.soak ? 'test_carbon_http_soak' : 'not recorded yet' },
+];
+const part: any = hero.find((p: any) => p.id === story.part) ?? hero[0];
+const inspection: any[] = story.inspection_from === 'meta'
+  ? (part?.tolerances ?? []).map((t: any, i: number) => ({ id: `C${String(i + 1).padStart(3, '0')}`, ...t }))
+  : (story as any).inspection ?? [];
+const geoFeatures: any[] = part?.geometry?.features ?? [];
+const featureKinds = Object.entries(part?.geometry?.features_by_kind ?? {}) as [string, number][];
+const featureRows = story.features.length ? story.features : geoFeatures.filter((f) => f.kind !== 'fillet' && f.kind !== 'planar_face').slice(0, 9);
+const fmt = (v: number | null | undefined, d = 1) => (v === null || v === undefined ? '—' : v.toFixed(d));
+const release: any = (story as any).release;
+const showcase = [
+  { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.' },
+  { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.' },
+  { key: 'Inspection plan', id: 'spindle_shaft', text: 'Characteristics with nominal, tolerance, gauge and sampling.' },
+].map((s) => ({ ...s, part: hero.find((p: any) => p.id === s.id) }));
+---
+<Sheet title="OpenTraveler" description="STEP file in; routing with setup and run times, inspection plan and 2D drawing out; engineer review; release to Carbon ERP." sheet={1} og="index">
+  <section class="section intro">
+    <div class="wrap intro-grid">
+      <div class="intro-text">
+        <p class="label">Manufacturing engineering, drafted from CAD</p>
+        <h1>STEP in. Routing, inspection plan and drawing out. Reviewed, then released to Carbon ERP.</h1>
+        <p class="lede">A line is marked ready only when it has passed every check. Anything uncertain is flagged with a reason the engineer can act on.</p>
+        <div class="cta">
+          <a class="btn primary" href={`${base}docs/quickstart/`}>Quickstart</a>
+          <a class="btn" href={`${base}demo/`}>Demo</a>
+          <a class="btn" href="https://github.com/jeranaias/opentraveler">Source</a>
+        </div>
+        <dl class="stats" id="stats">
+          {stats.map((st, i) => (
+            <div class="reveal" style={`--r:${i}`}>
+              <dt class="label">{st.k}</dt>
+              <dd class="mono">{st.v === null ? <span class="na">—</span> : <><span class="count" data-to={st.v}>{st.v}</span>{st.of != null && <>/{st.of}</>}</>}</dd>
+              <dd class="src mono">{st.src}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+      <HeroViewport parts={hero} />
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <Dim n="01">Drawn from the STEP</Dim>
+      <Drafting parts={hero} />
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <Dim n="02">One part, start to finish</Dim>
+      {story.placeholder && (
+        <p class="note banner"><span class="stamp">Placeholder</span> The model and its features are real (mfgr.geometry on the STEP). Operation times, the drawing sheet and the release result appear here after the first full pipeline run; until then they show "—".</p>
+      )}
+      <div class="pipe-wrap"><Pipeline /></div>
+      <div class="story" id="story">
+        <div class="story-pin">
+          <div class="pin-inner">
+            <PartView part={part} id="story-part" spin live />
+            <div class="pin-caption mono">{part.part_number} rev {part.revision} · {part.material}</div>
+          </div>
+        </div>
+        <ol class="steps">
+          <li class="step" data-step="part">
+            <p class="label">Step 1 · Input</p>
+            <h3>{part.description}</h3>
+            <table class="data">
+              <tbody>
+                <tr><th>Part no.</th><td>{part.part_number}</td></tr>
+                <tr><th>Material</th><td>{part.material}</td></tr>
+                <tr><th>Lot size</th><td class="num">{part.quantity}</td></tr>
+                <tr><th>Stock</th><td>{part.stock}</td></tr>
+              </tbody>
+            </table>
+          </li>
+          <li class="step" data-step="features">
+            <p class="label">Step 2 · Features</p>
+            <h3>Recognized from the B-rep</h3>
+            {featureRows.length ? (
+              <>
+                <p class="kinds mono">{featureKinds.map(([k, c]) => <span>{c} {k.replace(/_/g, ' ')}</span>)}</p>
+                <ul class="tick">{featureRows.map((f: any) => <li data-faces={JSON.stringify(f.face_ids ?? [])}><span class="mono">{f.id}</span> {f.label}</li>)}</ul>
+                {!story.features.length && <p class="note">From <code>mfgr.geometry.analyze()</code> on the STEP: {geoFeatures.length} features on {part.geometry.face_count} faces. Each one lights up on the model.</p>}
+              </>
+            ) : <p class="note">— Geometry run pending. Holes, pockets, bores and their access directions are listed here, and each one lights up on the model.</p>}
+          </li>
+          <li class="step" data-step="routing">
+            <p class="label">Step 3 · Routing</p>
+            <h3>Operations with setup and run times</h3>
+            <table class="data ops">
+              <thead><tr><th>Op</th><th>Work center</th><th>Description</th><th>Setup min</th><th>Run min</th></tr></thead>
+              <tbody>
+                {story.operations.map((o: any) => (
+                  <tr class="op" data-faces={JSON.stringify(o.face_ids ?? [])}>
+                    <td class="num">{o.seq}</td><td>{o.work_center}</td><td>{o.description}</td>
+                    <td class="num">{fmt(o.setup_min)}</td><td class="num">{fmt(o.run_min, 2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </li>
+          <li class="step" data-step="drawing">
+            <p class="label">Step 4 · Drawing</p>
+            <h3>Sheet generated from the model</h3>
+            <DrawingSheet part={part} animate />
+          </li>
+          <li class="step" data-step="inspection">
+            <p class="label">Step 5 · Inspection plan</p>
+            <h3>Characteristics, linked to balloons</h3>
+            <table class="data insp">
+              <thead><tr><th>ID</th><th>Characteristic</th><th>Nominal</th><th>Tol</th></tr></thead>
+              <tbody>
+                {inspection.map((c: any) => (
+                  <tr><td class="mono">{c.id}</td><td>{c.feature}{c.note ? ` (${c.note})` : ''}</td><td class="num">{c.nominal}</td><td class="num">+{c.plus} / -{c.minus}</td></tr>
+                ))}
+              </tbody>
+            </table>
+            {story.inspection_from === 'meta' && <p class="note">Rows come from the part's metadata file until the inspection module has run.</p>}
+          </li>
+          <li class="step" data-step="release">
+            <p class="label">Step 6 · Release</p>
+            <h3>Written to Carbon, then read back</h3>
+            {release ? (
+              <p class="release mono">Released to Carbon · item {release.item_id} · {release.operations} operations · read-back diff {release.readback_diff_empty ? 'empty' : 'NOT empty'}</p>
+            ) : (
+              <p class="release mono pending">Release not run yet. The result line from a test run appears here: item id, operation count and whether the read-back diff is empty.</p>
+            )}
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <Dim n="03">What you get</Dim>
+      <div class="grid showcase">
+        {showcase.map((s, i) => (
+          <div class="cell reveal" style={`--r:${i}`}>
+            {s.part && <PartView part={s.part} spin={false} />}
+            <h3>{s.key}</h3>
+            <p class="note">{s.text}</p>
+          </div>
+        ))}
+      </div>
+      <p class="note">Placeholder images: part renders until real drawings, routings and plans exist.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <Dim n="04">Example parts</Dim>
+    </div>
+    <Marquee parts={hero} />
+    <div class="wrap"><p class="note">Hover to pause. Every part has a page with its metadata, tolerances and drawing sheet: <a href={`${base}parts/`}>all parts</a>.</p></div>
+  </section>
+
+  <section class="section">
+    <div class="wrap two">
+      <div>
+        <Dim n="05">Testbench</Dim>
+        {results.placeholder ? (
+          <p class="note">No testbench run published yet. Releases, escaped errors and first-pass yield appear here and on the <a href={`${base}results/`}>results page</a> after the first run.</p>
+        ) : (
+          <p class="mono">{results.headline.released}/{results.headline.total} released · {results.headline.escaped_errors} escaped errors · run {results.run.date} @ {results.run.commit}</p>
+        )}
+      </div>
+      <div>
+        <Dim n="06">Revisions</Dim>
+        <table class="data">
+          <thead><tr><th>Rev</th><th>Description</th><th>Date</th></tr></thead>
+          <tbody>{changelog.map((r: any) => <tr><td class="mono">{r.rev}</td><td>{r.description}</td><td class="mono nowrap">{r.date}</td></tr>)}</tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</Sheet>
+
+<style>
+  h1 { font-size: clamp(24px, 3.4vw, 38px); line-height: 1.15; font-weight: 500; margin: 6px 0 14px; letter-spacing: -0.01em; max-width: 26ch; }
+  .intro-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 36px; align-items: start; }
+  .cta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+  .intro-text { min-width: 0; }
+  .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 26px 0 0; border-top: 1px solid var(--ink); border-left: 1px solid var(--rule); }
+  .stats > div { border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 8px 10px 9px; min-width: 0; }
+  .stats dt { font-size: 9.5px; }
+  .stats dd { margin: 2px 0 0; font-size: 24px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stats dd.src { font-size: 10px; color: var(--ink-3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stats .na { color: var(--ink-3); }
+  .kinds { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0 0 10px; font-size: 11px; }
+  .kinds span { border: 1px solid var(--rule); padding: 1px 6px; color: var(--ink-2); }
+  .tick { padding-left: 0; list-style: none; margin: 0 0 8px; }
+  .tick li { padding: 3px 0; border-bottom: 1px dotted var(--rule); font-size: 13.5px; }
+  .tick li .mono { color: var(--accent); font-size: 11.5px; margin-right: 6px; }
+  .pipe-wrap { position: sticky; top: 0; z-index: 5; margin: 0 0 18px; background: var(--paper); padding-top: 4px; }
+  .banner { display: flex; gap: 12px; align-items: center; margin: -6px 0 18px; }
+  .story { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 32px; }
+  .story-pin { position: relative; }
+  .pin-inner { position: sticky; top: 132px; border: 1px solid var(--rule); background: var(--paper); padding: 8px; }
+  .pin-caption { font-size: 11px; color: var(--ink-3); border-top: 1px solid var(--rule); padding-top: 6px; }
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .step { min-height: min(72vh, 620px); padding: 18px 0 40px 14px; border-top: 1px solid var(--rule); border-left: 2px solid transparent; transition: border-color 0.4s ease; }
+  .step.active { border-left-color: var(--accent); }
+  .step .label { transition: color 0.3s; }
+  .step.active .label { color: var(--accent); }
+  .step h3 { margin: 4px 0 12px; font-size: 18px; font-weight: 500; }
+  .step:last-child { min-height: min(50vh, 420px); }
+  .tick li { opacity: 0; transform: translateX(-6px); transition: all 0.3s ease; }
+  .step.seen .tick li { opacity: 1; transform: none; }
+  .ops tbody tr { opacity: 0; transition: opacity 0.35s ease; }
+  .step.seen .ops tbody tr { opacity: 1; }
+  .ops tbody tr:nth-child(2) { transition-delay: 0.25s; }
+  .ops tbody tr:nth-child(3) { transition-delay: 0.5s; }
+  .ops tbody tr:nth-child(4) { transition-delay: 0.75s; }
+  .ops tbody tr:nth-child(5) { transition-delay: 1s; }
+  .ops tbody tr:nth-child(n + 6) { transition-delay: 1.25s; }
+  .insp tbody tr { opacity: 0; transform: translateY(4px); transition: all 0.3s ease; }
+  .step.seen .insp tbody tr { opacity: 1; transform: none; }
+  .insp tbody tr:nth-child(2) { transition-delay: 0.15s; }
+  .insp tbody tr:nth-child(3) { transition-delay: 0.3s; }
+  .insp tbody tr:nth-child(4) { transition-delay: 0.45s; }
+  .insp tbody tr:nth-child(5) { transition-delay: 0.6s; }
+  .insp tbody tr:nth-child(n + 6) { transition-delay: 0.75s; }
+  .step :global(.animate .draw) { stroke-dasharray: 1200; stroke-dashoffset: 1200; transition: stroke-dashoffset 2.2s ease; }
+  .step.seen :global(.animate .draw) { stroke-dashoffset: 0; }
+  .step :global(.animate text) { opacity: 0; transition: opacity 0.6s ease 1.4s; }
+  .step.seen :global(.animate text) { opacity: 1; }
+  .release { border: 1.5px solid var(--ink); padding: 12px 14px; font-size: 13px; }
+  .release.pending { border-style: dashed; color: var(--ink-2); }
+  .showcase { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .story > * { min-width: 0; }
+  .banner { flex-wrap: wrap; }
+  .card { text-decoration: none; display: block; }
+  .card:hover h3 { color: var(--accent); }
+  .nowrap { white-space: nowrap; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+  @media (max-width: 900px) {
+    .intro-grid, .two, .showcase { grid-template-columns: 1fr; }
+    .pipe-wrap { position: static; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .story { grid-template-columns: 1fr; gap: 0; }
+    .pin-inner { position: static; }
+    .story-pin { max-width: 420px; margin: 0 auto 8px; }
+    .step { min-height: auto; opacity: 1; }
+    .tick li, .ops tbody tr, .insp tbody tr { opacity: 1; transform: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .step, .tick li, .ops tbody tr, .insp tbody tr, .step :global(.animate .draw), .step :global(.animate text) { opacity: 1 !important; transform: none !important; stroke-dashoffset: 0 !important; }
+  }
+</style>
+
+<script>
+  const steps = Array.from(document.querySelectorAll<HTMLElement>('.step'));
+  const pv = document.getElementById('story-part') as any;
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const el = e.target as HTMLElement;
+      steps.forEach((s) => s.classList.toggle('active', s === el));
+      el.classList.add('seen');
+      document.dispatchEvent(new CustomEvent('storystep', { detail: el.dataset.step }));
+      if (pv?.viewer) {
+        const faces = Array.from(el.querySelectorAll<HTMLElement>('[data-faces]')).flatMap((n) => JSON.parse(n.dataset.faces || '[]'));
+        pv.viewer.highlight(faces.length ? faces : null);
+      }
+    }
+  }, { rootMargin: '-35% 0px -45% 0px' });
+  steps.forEach((s) => io.observe(s));
+
+  // count-up for the headline numbers (values are already in the markup)
+  const counts = Array.from(document.querySelectorAll<HTMLElement>('#stats .count'));
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const run = (el: HTMLElement) => {
+      const to = Number(el.dataset.to), t0 = performance.now(), dur = 1100;
+      const f = (now: number) => {
+        const t = Math.min(1, (now - t0) / dur);
+        el.textContent = String(Math.round(to * (1 - Math.pow(1 - t, 3))));
+        if (t < 1) requestAnimationFrame(f);
+      };
+      requestAnimationFrame(f);
+    };
+    const cio = new IntersectionObserver((es) => {
+      for (const e of es) if (e.isIntersecting) { run(e.target as HTMLElement); cio.unobserve(e.target); }
+    });
+    counts.forEach((c) => cio.observe(c));
+  }
+</script>

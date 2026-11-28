@@ -1,0 +1,31 @@
+---
+import Sheet from '../layouts/Sheet.astro';
+import Dim from '../components/Dim.astro';
+import DrawingSheet from '../components/DrawingSheet.astro';
+import Zoom from '../components/Zoom.astro';
+import hero from '../data/hero.json';
+const base = import.meta.env.BASE_URL;
+const real = hero.filter((p: any) => p.drawing).length;
+---
+<Sheet title="Drawings" description="Every generated drawing sheet, full size, with zoom and pan." sheet={3} og="drawings">
+  <section class="section">
+    <div class="wrap">
+      <Dim n="03">Drawing sheets</Dim>
+      <p class="lede">Every drawing sheet generated for the example parts. Use the buttons or double-click to zoom, drag to pan, ctrl + wheel to zoom at the pointer. In dark mode the sheets are recolored as blueprints.</p>
+      <p class="note">
+        {real} of {hero.length} sheets generated.
+        {real < hero.length && <span class="stamp">Placeholder</span>}
+        {real < hero.length && ' Empty frames carry the part title block until the drawing module has run.'}
+      </p>
+    </div>
+  </section>
+  {hero.map((p: any) => (
+    <section class="section" id={p.id}>
+      <div class="wrap">
+        <p class="label">{p.part_number} rev {p.revision} · {p.description}</p>
+        <Zoom label={`Drawing sheet for ${p.part_number}`}><DrawingSheet part={p} /></Zoom>
+        <p class="note">{p.drawing ? <a href={`${base}${p.drawing}`}>Open SVG</a> : 'No sheet yet.'}</p>
+      </div>
+    </section>
+  ))}
+</Sheet>

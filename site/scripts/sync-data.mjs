@@ -1,0 +1,91 @@
+// Collect the data the site renders. Every number on the site comes from files
+// written by real runs; where a run has not happened yet, a placeholder file with
+// the same shape is used and the page says so.
+import { execSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const site = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repo = resolve(site, '..');
+const pub = join(site, 'public');
+const data = join(site, 'src', 'data');
+mkdirSync(data, { recursive: true });
+
+let sharp = null;
+try { sharp = (await import('sharp')).default; } catch { console.log('sync: sharp not installed, using full-size PNGs'); }
+const thumbs = [];
+const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
+const copy = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); };
+
+// build info for the title block
+let commit = process.env.GITHUB_SHA?.slice(0, 7) || 'dev';
+try { commit = execSync('git rev-parse --short HEAD', { cwd: repo }).toString().trim(); } catch {}
+writeFileSync(join(data, 'build.json'), JSON.stringify({ commit, date: new Date().toISOString().slice(0, 10) }, null, 2));
+
+// hero parts: metadata, renders, and any pipeline outputs that exist
+const heroDir = join(repo, 'examples', 'hero');
+const parts = [];
+if (existsSync(heroDir)) {
+  for (const f of readdirSync(heroDir).filter((f) => f.endsWith('.meta.json')).sort()) {
+    const id = f.replace('.meta.json', '');
+    const meta = readJson(join(heroDir, f));
+    const item = { id, ...meta, img: null, imgDark: null, glb: null, drawing: null };
+    for (const [key, name] of [['img', `${id}.png`], ['imgDark', `${id}_dark.png`]]) {
+      const src = join(heroDir, 'img', name);
+      if (existsSync(src)) {
+        copy(src, join(pub, 'hero', name));
+        item[key] = `hero/${name}`;
+        // WebP copies at 480 and 960 px wide for the gallery, marquee and viewport poster
+        if (sharp) {
+          const stem = name.replace('.png', '');
+          item[`${key}Sm`] = `hero/w480/${stem}.webp`;
+          item[`${key}Md`] = `hero/w960/${stem}.webp`;
+          thumbs.push([src, stem]);
+        }
+      }
+    }
+    // pipeline outputs, when a real run has written them: out/<id>/model.glb, out/<id>/drawing.svg
+    const out = join(heroDir, 'out', id);
+    if (existsSync(join(out, 'model.glb'))) { copy(join(out, 'model.glb'), join(pub, 'hero', `${id}.glb`)); item.glb = `hero/${id}.glb`; }
+    // examples/hero/site_assets.py: geometry summary and hidden-line outline from the real STEP
+    item.geometry = existsSync(join(out, 'geometry.json')) ? readJson(join(out, 'geometry.json')) : null;
+    if (existsSync(join(out, 'outline.json'))) { copy(join(out, 'outline.json'), join(pub, 'hero', `${id}.outline.json`)); item.outline = `hero/${id}.outline.json`; }
+    else item.outline = null;
+    if (existsSync(join(out, 'drawing.svg'))) { copy(join(out, 'drawing.svg'), join(pub, 'drawings', `${id}.svg`)); item.drawing = `drawings/${id}.svg`; }
+    parts.push(item);
+  }
+}
+for (const [src, stem] of thumbs) {
+  for (const w of [480, 960]) {
+    mkdirSync(join(pub, 'hero', `w${w}`), { recursive: true });
+    await sharp(src).resize({ width: w }).webp({ quality: 82, alphaQuality: 90 }).toFile(join(pub, 'hero', `w${w}`, `${stem}.webp`));
+  }
+}
+writeFileSync(join(data, 'hero.json'), JSON.stringify(parts, null, 2));
+
+// pipeline: test counts per module (site_assets.py) and the Carbon mock soak result, when recorded
+const siteJson = join(heroDir, 'out', 'site.json');
+const soakFile = join(repo, 'docs', 'status', 'soak.json');
+const pipeline = {
+  placeholder: !existsSync(siteJson),
+  tests: existsSync(siteJson) ? readJson(siteJson).tests : null,
+  source_commit: existsSync(siteJson) ? readJson(siteJson).source_commit ?? null : null,
+  date: existsSync(siteJson) ? readJson(siteJson).date ?? null : null,
+  soak: existsSync(soakFile) ? readJson(soakFile) : null,
+};
+writeFileSync(join(data, 'pipeline.json'), JSON.stringify(pipeline, null, 2));
+
+// testbench: badge file and results gallery
+const badge = join(repo, 'docs', 'status', 'testbench.json');
+if (existsSync(badge)) copy(badge, join(pub, 'status', 'testbench.json'));
+const resultsIndex = join(pub, 'results', 'index.json');
+const results = existsSync(resultsIndex) ? readJson(resultsIndex) : readJson(join(data, 'results.placeholder.json'));
+writeFileSync(join(data, 'results.json'), JSON.stringify(results, null, 2));
+
+// landing-page story: a real run writes public/results/story.json
+const storyFile = join(pub, 'results', 'story.json');
+const story = existsSync(storyFile) ? readJson(storyFile) : readJson(join(data, 'story.placeholder.json'));
+writeFileSync(join(data, 'story.json'), JSON.stringify(story, null, 2));
+
+console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, results ${results.placeholder ? 'placeholder' : 'real'}, story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);
