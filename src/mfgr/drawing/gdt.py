@@ -160,7 +160,7 @@ class Gdt:
             if not (-0.01 <= d <= 3.0) or max(y1, y2) < ya + 0.6 * fl[3]:
                 continue
             lo, hi = max(min(y1, y2), ya), max(y1, y2)
-            key = (round(d, 3), -(hi - lo))
+            key = (-round(d, 3), -(hi - lo))  # the outermost line: the face, not a chamfer edge
             if best is None or key < best[0]:
                 best = (key, x1, lo, hi)
         if best is None:
@@ -461,6 +461,7 @@ class Gdt:
             a = Ann(self.b.nid("G"), "callout", o.view, [[DatumBox(0.0, unit="gdt", letter=next(free))]],
                     target=pt, target_r=0.0, edge_snap=False)
             a.notes.append("datum-tip")
+            a.face_dir = (0.0, 1.0) if k == 0 else (1.0, 0.0)
             self.b.add(a)
 
 

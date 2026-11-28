@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import math
 import os
 import re
 from fractions import Fraction
@@ -92,7 +93,7 @@ def _group(anns: list[Ann], view: str, kind: str, side: str | None = None) -> li
 
 
 def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder, notes: list[tuple[str, Ann | None]],
-            balloon_no: dict[str, int], scale: float, names: list[str]) -> Attempt:
+            balloon_no: dict[str, int], scale: float, names: list[str], iso_max: float = 0.5) -> Attempt:
     W, H = SHEETS[sheet_size]
     at = Attempt(scale)
     frame = frame_rect(Sheet(W, H))
@@ -172,7 +173,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     top_y = max(e[3] for e in env.values())
     right_x = max(e[2] for e in env.values())
     if top_y > frame[3] - 3.0:
-        at.problems.append("views do not fit the sheet height")
+        at.problems.append(f"views do not fit the sheet height (need {top_y - y0:.0f} mm, "
+                           f"have {frame[3] - 3.0 - y0:.0f})")
     if right_x > frame[2] - 3.0:
         at.problems.append("views do not fit the sheet width")
     # spread into the free space: up to half the slack upward, a third to the right
@@ -202,7 +204,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     iw, ih = iso.size
     iso_s, reg = None, None
     # the pictorial is a reference: half the sheet scale leaves the space to the notes
-    for cand in [c for c in SCALES if c <= s / 2 + 1e-9]:
+    # (full scale only on a sheet that would otherwise be mostly empty)
+    for cand in [c for c in SCALES if c <= s * iso_max + 1e-9]:
         for rg in regions:
             if iw * cand <= rg[2] - rg[0] and ih * cand <= rg[3] - rg[1]:
                 iso_s, reg = cand, rg
@@ -226,7 +229,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     lay = Layout(sheet, frame, [tb], balloon_no)
     for name in names:
         # bottom/left/rear views are there to show features face-on: no hidden lines
-        lay.draw_view(views[name], hidden=name in ("front", "top", "right"))
+        # a section shows what the plane cuts and what lies beyond it: no hidden lines (Y14.3)
+        lay.draw_view(views[name], hidden=name in ("front", "top", "right") and not views[name].hatch)
         if views[name].hatch:
             lay.hatch(views[name])
     lay.draw_view(iso, hidden=False)
@@ -234,6 +238,19 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         ir = iso.sheet_rect()
         lay.text(Text((ir[0] + ir[2]) / 2, ir[1] - 5, f"ISOMETRIC VIEW  SCALE {scale_text(iso_s)}", 3.5,
                       anchor="middle", owner="label", kind="label"))
+    # every hole seen as a full visible circle carries a centre mark, dimensioned in
+    # that view or not (Y14.2: circular features are identified by their centre)
+    for ft in b.geo.features:
+        if ft.kind not in HOLE_KINDS or ft.location is None:
+            continue
+        for vname in names:
+            v = views[vname]
+            cx, cy = v.project(_vec(ft.location))
+            if any(m[0] == vname and abs(m[1] - cx) < 0.05 and abs(m[2] - cy) < 0.05 for m in b.centermarks):
+                continue
+            c = next((k for k in v.circles if k.visible and math.hypot(k.cx - cx, k.cy - cy) < 0.05), None)
+            if c is not None:
+                b.centermarks.append((vname, cx, cy, c.r))
     for vname, cx, cy, rr in b.centermarks:
         if vname in names:
             lay.centermark(views[vname], cx, cy, rr)
@@ -259,32 +276,39 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             lay.section_label(views[vname], 6.0)
     # notes block: first free spot
     nsz = 3.5  # cap height 2.5 mm
-    widths = [text_width("NOTES:", nsz, True)]
-    for i, (sn, a) in enumerate(notes, 1):
-        for k, sub in enumerate(sn.split("\n")):
-            widths.append(1.08 * text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
-    nw = max(widths) + 2
-    nh = notes_height(sum(1 + sn.count("\n") for sn, _ in notes), nsz)
-    cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
-             (tb[0] - nw - 6, frame[1] + 5), (frame[2] - nw - 5, frame[3] - 5 - nh)]
     placed = None
-    for x, y in cands:
-        rr = (x, y, x + nw, y + nh)
-        if lay.free(rr, pad=2.0):
-            placed = rr
+    full_notes = notes
+    for maxw in (None, 140.0, 115.0, 95.0):
+        # a long notes block that finds no room wraps narrower (beside the views)
+        notes = full_notes if maxw is None else _wrap_notes(full_notes, maxw, nsz)
+        widths = [text_width("NOTES:", nsz, True)]
+        for i, (sn, a) in enumerate(notes, 1):
+            for k, sub in enumerate(sn.split("\n")):
+                widths.append(1.08 * text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
+        nw = max(widths) + 2
+        nh = notes_height(sum(1 + sn.count("\n") for sn, _ in notes), nsz)
+        cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
+                 (tb[0] - nw - 6, frame[1] + 5), (frame[2] - nw - 5, frame[3] - 5 - nh)]
+        for x, y in cands:
+            rr = (x, y, x + nw, y + nh)
+            if lay.free(rr, pad=2.0):
+                placed = rr
+                break
+        if placed is None:  # scan the sheet, bottom-right first
+            y = frame[1] + 4
+            while placed is None and y + nh < frame[3] - 4:
+                x = frame[2] - 4 - nw
+                while x > frame[0] + 4:
+                    rr = (x, y, x + nw, y + nh)
+                    if lay.free(rr, pad=2.0):
+                        placed = rr
+                        break
+                    x -= 6
+                y += 6
+        if placed is not None:
             break
-    if placed is None:  # scan the sheet, bottom-right first
-        y = frame[1] + 4
-        while placed is None and y + nh < frame[3] - 4:
-            x = frame[2] - 4 - nw
-            while x > frame[0] + 4:
-                rr = (x, y, x + nw, y + nh)
-                if lay.free(rr, pad=2.0):
-                    placed = rr
-                    break
-                x -= 6
-            y += 6
     if placed is None:
+        notes = full_notes
         placed = (cands[0][0], cands[0][1], cands[0][0] + nw, cands[0][1] + nh)
         at.problems.append("no clear space for the notes")
     lay.rects.append((placed, "keepout"))
@@ -318,6 +342,27 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     at.layout = lay
     at.problems += lay.problems
     return at
+
+
+def _wrap_notes(notes, maxw: float, nsz: float):
+    """Notes with every line broken at words to fit `maxw` mm (continuations indented)."""
+    out = []
+    for i, (sn, a) in enumerate(notes, 1):
+        lines = []
+        for k, sub in enumerate(sn.split("\n")):
+            lead = len(sub) - len(sub.lstrip(" "))
+            ind = " " * (lead + 3)
+            cur = ""
+            for w in sub.split(" "):
+                trial = (cur + " " + w) if cur else w
+                if cur.strip() and 1.08 * text_width(f"{i}. {trial}", nsz) > maxw - (12 if (a and not lines) else 0):
+                    lines.append(cur)
+                    cur = ind + w
+                else:
+                    cur = trial
+            lines.append(cur)
+        out.append(("\n".join(lines), a))
+    return out
 
 
 def number_balloons(anns: list[Ann], plan: InspectionPlan, names: list[str]) -> dict[str, int]:
@@ -398,6 +443,63 @@ def _check_overlaps(sheet: Sheet, frame, tb) -> list[str]:
         if t.kind != "note" and rects_overlap(inner, tb):
             issues.append(f"text '{t.s}' overlaps the title block")
     return sorted(set(issues))
+
+
+FILL_MIN, FILL_MAX = 0.42, 0.73  # the checker gates 40-75%; a margin either side
+
+
+def sheet_fill(sheet: Sheet, frame, tb) -> float:
+    """Share of the usable sheet (inside the frame, less the title block corner) covered
+    by the drawing's clusters: each group of primitives closer than 3 mm counts as its
+    bounding rectangle."""
+    import numpy as np
+
+    W, H = int(math.ceil(frame[2] - frame[0])), int(math.ceil(frame[3] - frame[1]))
+    occ = np.zeros((H + 1, W + 1), dtype=bool)
+    boxes = []
+    for p in sheet.prims:
+        if (getattr(p, "owner", None) or "") in ("border", "title"):
+            continue
+        bb = prim_bbox(p)
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        if tb[0] <= cx <= tb[2] and tb[1] <= cy <= tb[3]:
+            continue
+        x0, y0 = int(max(0, bb[0] - frame[0])), int(max(0, bb[1] - frame[1]))
+        x1, y1 = int(min(W, bb[2] - frame[0])), int(min(H, bb[3] - frame[1]))
+        if x1 < x0 or y1 < y0:
+            continue
+        boxes.append((x0, y0, x1, y1))
+        occ[max(0, y0 - 2):y1 + 3, max(0, x0 - 2):x1 + 3] = True  # 3 mm cluster gap, dilated
+    if not boxes:
+        return 0.0
+    # label the dilated occupancy, then fill each component's bounding rectangle
+    lab = np.zeros(occ.shape, dtype=np.int32)
+    n = 0
+    for (x0, y0, x1, y1) in boxes:
+        if lab[y0, x0]:
+            continue
+        n += 1
+        stack = [(y0, x0)]
+        lab[y0, x0] = n
+        while stack:
+            y, x = stack.pop()
+            for yy, xx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if 0 <= yy <= H and 0 <= xx <= W and occ[yy, xx] and not lab[yy, xx]:
+                    lab[yy, xx] = n
+                    stack.append((yy, xx))
+    comp = {}  # bounding rectangle per component
+    for (x0, y0, x1, y1) in boxes:
+        k = int(lab[y0, x0])
+        r = comp.get(k)
+        comp[k] = (x0, y0, x1, y1) if r is None else (min(r[0], x0), min(r[1], y0), max(r[2], x1), max(r[3], y1))
+    grid = np.zeros(occ.shape, dtype=bool)
+    for x0, y0, x1, y1 in comp.values():
+        grid[y0:y1 + 1, x0:x1 + 1] = True
+    usable = np.ones_like(grid)
+    tx0, ty0 = int(max(0, tb[0] - frame[0])), int(max(0, tb[1] - frame[1]))
+    # the title block sits in the lower right corner (sheet y grows upward here)
+    usable[:int(min(H, tb[3] - frame[1])) + 1, tx0:] = False
+    return float((grid & usable).sum()) / float(usable.sum())
 
 
 def _check_fits(sheet: Sheet, frame) -> list[str]:
@@ -545,8 +647,12 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     # an A3 sheet that takes the part cleanly only below 1:1 goes up a size when the
     # bigger sheet allows a bigger scale: ASME C (the Drawing record's sizes are A3, A4,
     # B and C). Full size where the sheet allows it.
+    # The sheet is picked after the scale: a clean layout whose drawing covers 40-75% of
+    # the usable sheet wins at the largest scale; a crowded or empty sheet only when no
+    # sheet size gives a sheet in that band.
+    clean: list = []  # (attempt, size, fill)
     for size in [sheet_size] + (["C"] if sheet_size == "A3" else []):
-        if size != sheet_size and best is not None and best_score == 0 and best.scale >= 1.0:
+        if size != sheet_size and best is not None and best_score == 0 and best.scale >= 1.0                 and clean and FILL_MIN <= clean[0][2] <= FILL_MAX:
             break
         W, H = SHEETS[size]
         fr = frame_rect(Sheet(W, H))
@@ -573,8 +679,21 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
             fits = _check_fits(at.sheet, fr)
             score = len(ov) + len(fits) + len(at.problems)
             at.overlaps, at.fits = ov, fits
+            fill = sheet_fill(at.sheet, fr, tbr) if score == 0 else None
             attempts.append({"sheet": size, "scale": s, "problems": at.problems, "overlaps": ov[:10],
-                             "fits": fits[:10]})
+                             "fits": fits[:10], "fill": fill})
+            if score == 0 and fill < FILL_MIN:
+                at2 = _render(part, size, views, b, notes, balloon_no, s, names, iso_max=1.0)
+                ov2, fits2 = _check_overlaps(at2.sheet, fr, tbr), _check_fits(at2.sheet, fr)
+                if not (ov2 or fits2 or at2.problems):
+                    f2 = sheet_fill(at2.sheet, fr, tbr)
+                    if f2 > fill:
+                        at, fill = at2, f2
+                        at.overlaps, at.fits = ov2, fits2
+                        attempts.append({"sheet": size, "scale": s, "iso": at.iso_scale, "problems": [],
+                                         "overlaps": [], "fits": [], "fill": fill})
+            if score == 0:
+                clean.append((at, size, fill))
             better = best is None or score < best_score or (score == best_score and s > best.scale)
             if size != sheet_size and best is not None and score == best_score:
                 better = s > best.scale  # the bigger sheet only for a bigger, readable scale
@@ -582,6 +701,16 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                 best, best_score, best_size = at, score, size
             if score == 0:
                 break
+    if clean:
+        def rank(c):
+            at_, size_, fill_ = c
+            inband = FILL_MIN <= fill_ <= FILL_MAX
+            off = 0.0 if inband else min(abs(fill_ - FILL_MIN), abs(fill_ - FILL_MAX))
+            # out of the band: within 5% of it the larger scale wins (full size where the
+            # sheet allows it)
+            return (not inband, round(off / 0.05) if not inband else 0, -at_.scale, size_ != sheet_size)
+        best, best_size, _ = min(clean, key=rank)
+        best_score = 0
     sheet_size = best_size
     W, H = SHEETS[sheet_size]
     fr = frame_rect(Sheet(W, H))

@@ -374,7 +374,7 @@ class Builder:
             side = "bottom" if along == "x" else "right"
             p1 = _extreme_point(v, a, side, along)
             p2 = _extreme_point(v, c, side, along)
-            self.add(Ann(self.nid("D"), "linear", v.name, [[Val(round(c - a, 4), waxis="XYZ"[j])]],
+            self.add(Ann(self.nid("D"), "linear", v.name, [[Val(round(c - a, 4), generic=True, waxis="XYZ"[j])]],
                          orient="h" if along == "x" else "v", side=side, p1=p1, p2=p2, rank=2))
 
     def _overall_into_ordinates(self) -> None:
@@ -1263,7 +1263,7 @@ def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
 
         dl = c.description.lower()
 
-        am = re.search(r"(?:position|size) ([XYZ])", c.description)
+        am = re.search(r"\b(?:position|size) ([XYZ])\b", c.description)
 
         def ok(v: Val) -> bool:
             if v.unit != unit or abs(v.nominal - c.nominal) > 0.005:

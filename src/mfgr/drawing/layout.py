@@ -648,7 +648,16 @@ class Layout:
             # datum feature symbol: a filled triangle standing on the feature
             px, py = -uy, ux
             nx, ny = ux, uy
-            ed = getattr(a, "edge_dir", None)
+            fd = getattr(a, "face_dir", None)
+            if fd is not None:
+                # the triangle's base lies on the face, its apex away from the part
+                q0, q1 = v.s(*a.target), v.s(a.target[0] + fd[0], a.target[1] + fd[1])
+                fn = math.hypot(q1[0] - q0[0], q1[1] - q0[1]) or 1.0
+                px, py = (q1[0] - q0[0]) / fn, (q1[1] - q0[1]) / fn
+                nx, ny = -py, px
+                if nx * (el[0] - tip[0]) + ny * (el[1] - tip[1]) < 0:
+                    nx, ny = -nx, -ny
+            ed = getattr(a, "edge_dir", None) if fd is None else None
             if ed is not None:
                 # the base lies on the feature edge, the apex on the leader's side of it
                 en = math.hypot(*ed) or 1.0
