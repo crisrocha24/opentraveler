@@ -247,8 +247,14 @@ the approval record land the same way. It has no documents step; `release()` doe
   operations and a 95-characteristic inspection plan, with an empty read-back diff. To view it,
   open `/x/part/<item id>/details` and `/x/part/<item id>/make/<make method id>`; the script
   prints both ids.
-  - The drawing generator is not on this branch, so the drawing record is a marked stub.
-    Carbon does not store drawings.
+  - The current version (version 2, released after the master-data fixes) carries the
+    approval record, and its STEP is in the item's Files.
+  - It has two open flags, left on purpose because no such records exist in this test
+    company:
+    - op 90 anodize has no supplier process;
+    - AL6061-T6 is not mapped to a Material item.
+  - The drawing generator is not on this branch, so the drawing record is a marked stub
+    and no drawing file is attached.
   - The two routing questions point at gaps in the routing parser:
     - the material spelling "aluminium" is not one of the 6061 aliases;
     - a comma inside the finish splits "MIL-A-8625 Type II Class 1" off as an unknown finish,
