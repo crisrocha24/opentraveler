@@ -295,6 +295,7 @@ class Builder:
         self.anns: list[Ann] = []
         self.reasons: list[str] = []
         self.threads: dict[str, str] = {}  # feature id -> thread designation (tapped holes)
+        self.thread_depth: dict[str, float] = {}  # feature id -> full-thread depth (blind tapped holes)
         self.plan_chars: list = []  # the inspection plan (set by the caller before build)
         self.section_view: str | None = None  # the view that will be drawn as SECTION A-A
         self.done_edges: set[str] = set()  # fillets/chamfers already called out with a feature
@@ -672,7 +673,8 @@ class Builder:
         if th:
             # tapped: the thread is the callout, the tap drill only for a blind hole
             tl = [pre, Val(d or 0, feature_ids=fid, prefix=DIA)]  # renders as the thread designation
-            tl += [" THRU"] if thru else []
+            tdp = self.thread_depth.get(ft.id)
+            tl += [" THRU"] if thru else ([f" {DEPTH}{num(tdp)}"] if tdp else [])
             lines[-1] = tl
             if not thru:
                 lines.append([Val(d or 0, feature_ids=fid, prefix=DIA), f" {DEPTH}", Val(depth, feature_ids=fid)])

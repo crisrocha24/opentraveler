@@ -134,6 +134,9 @@ def apply(chars: list[Characteristic], entries: list[dict], geo: PartGeometry, q
                     taken.add(c.id)
                     desc = f"{c.feature_id} thread {tm.group(0).replace(' ', '')}" + (
                         "" if tm.group(3) else "-6H")
+                    dm = re.search(r"(?:full thread|thread depth)\s*([\d.]+)", note, re.I)
+                    if dm:
+                        desc += f" depth {float(dm.group(1)):g}"  # usable thread length of a blind hole
                     out[out.index(c)] = _confirm(c, desc, 0.0, 0.0, bool(e.get("critical")), note, quantity,
                                                  critical_half_band)
                 continue

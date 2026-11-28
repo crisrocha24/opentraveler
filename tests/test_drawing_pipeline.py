@@ -4,6 +4,8 @@ out/drawing/hero/ for review."""
 
 from __future__ import annotations
 
+import re
+
 import importlib
 import json
 import os
@@ -94,5 +96,8 @@ def test_hero_parts(tmp_path, name):
         c = next((c for c in plan.characteristics if c.description.lower().startswith(t["feature"].lower())
                   or (abs(c.nominal - t["nominal"]) < 0.01 and abs(c.plus - abs(t["plus"])) < 1e-9
                       and abs(c.minus - abs(t["minus"])) < 1e-9)), None)
+        tm = re.search(r"\bM\d+(?:\.\d+)?x\d+(?:\.\d+)?(?:-\w+)?", t["feature"])
+        if c is None and tm:  # a tapped hole: the thread characteristic of its tap-drill hole
+            c = next((c for c in plan.characteristics if f"thread {tm.group(0)}" in c.description), None)
         assert c is not None, t
         assert any(d.characteristic_id == c.id for d in dwg.dimensions), (t, c.id)

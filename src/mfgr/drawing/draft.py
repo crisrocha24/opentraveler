@@ -435,10 +435,12 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     if sp is not None and sp[2] in names:
         b.section_view = sp[0]  # its hidden internal edges will be visible cut edges
     for c in plan.characteristics:  # tapped holes the engineer named
-        m = re.search(r"\bthread (M[\d.]+[xX][\d.]+(?:-\w+)?)", c.description)
+        m = re.search(r"\bthread (M[\d.]+[xX][\d.]+(?:-\w+)?)(?: depth ([\d.]+))?", c.description)
         f = next((x for x in geo.features if x.id == c.feature_id), None)
         if m and f is not None and f.kind in HOLE_KINDS:
             b.threads[f.id] = m.group(1).upper()
+            if m.group(2):
+                b.thread_depth[f.id] = float(m.group(2))
     b.build()
 
     unbound, bind_reasons = bind(b.anns, plan.characteristics)
