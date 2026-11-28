@@ -160,7 +160,7 @@ export function PartsList(props: { toast: (m: string, err?: boolean) => void }) 
                 {hg.headers.map((h) => (
                   <th key={h.id} className="sortable" onClick={h.column.getToggleSortingHandler()}>
                     {flexRender(h.column.columnDef.header, h.getContext())}
-                    {{ asc: " ▴", desc: " ▾" }[h.column.getIsSorted() as string] ?? ""}
+                    {({ asc: " ▴", desc: " ▾" } as Record<string, string>)[h.column.getIsSorted() as string] ?? ""}
                   </th>
                 ))}
               </tr>

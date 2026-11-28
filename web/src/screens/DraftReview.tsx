@@ -107,8 +107,8 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
       if (t && (t.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(t.tagName))) return;
       if (dialogOpen() || !draft) return;
       const all: LineRef[] = tab === "inspection" || tab === "drawing"
-        ? draft.inspection.characteristics.map((c) => ({ kind: "char", id: c.id }))
-        : draft.routing.operations.map((o) => ({ kind: "op", seq: o.seq }));
+        ? draft.inspection.characteristics.map((c): LineRef => ({ kind: "char", id: c.id }))
+        : draft.routing.operations.map((o): LineRef => ({ kind: "op", seq: o.seq }));
       const step = (list: LineRef[], dir: 1 | -1) => {
         if (!list.length) return;
         const order = [...draft.routing.operations.map((o) => `op:${o.seq}`), ...draft.inspection.characteristics.map((c) => `char:${c.id}`)];
