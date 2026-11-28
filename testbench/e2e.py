@@ -22,7 +22,6 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from testbench import RESULT_SCHEMA
@@ -115,7 +114,7 @@ def _release_killed(cfg, q_path, draft, shop, out: Path, k: int) -> tuple[object
     cmd = [sys.executable, "-m", "testbench.carbon_mock.worker", "--url", cfg["mock_url"], "--key", cfg["mock_key"],
            "--queue", q_path, "--draft", str(dp), "--shop", str(sp), "--window-s", str(cfg["mock_window_s"]),
            "--lease-s", "1.0", "--die-after-response", str(k)]
-    p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=600)
+    p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=180)
     killed = p.returncode == 9
     q = ReleaseQueue(q_path, lease_s=1.0)
     st = q.latest_for_draft(draft.id)
@@ -435,6 +434,7 @@ def main(argv=None) -> int:
                     help="shop history passed to routing (synthetic demo-shop history by default)")
     ap.add_argument("--history-parts", type=int, default=200, help="parts in the synthetic history")
     ap.add_argument("--carbon-url", help="base URL of a Carbon instance, for links in the gallery")
+    ap.add_argument("--deadline-s", type=float, help="fail (kill the workers) if the parts are not done in this time")
     ap.add_argument("--golden", help="testbench/golden dir with downloaded NIST data (optional)")
     ap.add_argument("--no-report", action="store_true")
     a = ap.parse_args(argv)
@@ -483,22 +483,22 @@ def main(argv=None) -> int:
     try:
         import testbench.e2e as mod  # submit by importable name (spawn-safe under python -m)
 
-        with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
-            futs = {ex.submit(mod._run_part_safe, t, str(parts_dir), str(run_dir), cfg): t for t in truths}
-            for k, fu in enumerate(as_completed(futs), 1):
-                res = fu.result()
-                counts = None
-                if srv is not None and res.get("release"):
-                    counts = dict(srv.state.counts(srv.company, res["part_id"]))
-                    counts["problems"] = [p for p in srv.state.problems(srv.company) if res["part_id"] in p]
-                    res["release"]["carbon_counts"] = counts
-                    if a.carbon_url and res["release"].get("item_id"):
-                        res["release"]["carbon_link"] = f"{a.carbon_url.rstrip('/')}/x/part/{res['release']['item_id']}"
-                res["verdict"] = verdict(res, counts)
-                (run_dir / "results" / f"{res['part_id']}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
-                results.append(res)
-                if k % 10 == 0 or k == len(truths):
-                    print(f"{k}/{len(truths)} parts, {time.time() - t0:.0f} s", flush=True)
+        from testbench.pool import deadline_from_env, run_all
+
+        jobs = [(t, str(parts_dir), str(run_dir), cfg) for t in truths]
+        for k, res in enumerate(run_all(mod._run_part_safe, jobs, a.workers, a.deadline_s or deadline_from_env()), 1):
+            counts = None
+            if srv is not None and res.get("release"):
+                counts = dict(srv.state.counts(srv.company, res["part_id"]))
+                counts["problems"] = [p for p in srv.state.problems(srv.company) if res["part_id"] in p]
+                res["release"]["carbon_counts"] = counts
+                if a.carbon_url and res["release"].get("item_id"):
+                    res["release"]["carbon_link"] = f"{a.carbon_url.rstrip('/')}/x/part/{res['release']['item_id']}"
+            res["verdict"] = verdict(res, counts)
+            (run_dir / "results" / f"{res['part_id']}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+            results.append(res)
+            if k % 10 == 0 or k == len(truths):
+                print(f"{k}/{len(truths)} parts, {time.time() - t0:.0f} s", flush=True)
     finally:
         if srv_cm is not None:
             srv_cm.__exit__(None, None, None)

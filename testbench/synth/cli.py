@@ -6,7 +6,6 @@ import argparse
 import json
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 
@@ -44,17 +43,16 @@ def main(argv=None) -> int:
     jobs = [(i, a.seed, str(out), a.validate) for i in range(a.start, a.start + a.n)]
     recs = []
     t0 = time.time()
-    with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
-        futs = [ex.submit(_gen, j) for j in jobs]
-        for k, f in enumerate(as_completed(futs), 1):
-            r = f.result()
-            recs.append(r)
-            if not r["ok"]:
-                bad = [c["name"] for c in r.get("validation", {}).get("checks", []) if not c["ok"]]
-                print(f"FAIL {r.get('part_id', r['index'])}: {r.get('error') or r.get('validation', {}).get('error') or bad}",
-                      flush=True)
-            if k % 50 == 0:
-                print(f"{k}/{len(jobs)} parts", flush=True)
+    from testbench.pool import deadline_from_env, run_all
+
+    for k, r in enumerate(run_all(_gen, [(j,) for j in jobs], a.workers, deadline_from_env()), 1):
+        recs.append(r)
+        if not r["ok"]:
+            bad = [c["name"] for c in r.get("validation", {}).get("checks", []) if not c["ok"]]
+            print(f"FAIL {r.get('part_id', r['index'])}: {r.get('error') or r.get('validation', {}).get('error') or bad}",
+                  flush=True)
+        if k % 50 == 0:
+            print(f"{k}/{len(jobs)} parts", flush=True)
     recs.sort(key=lambda r: r["index"])
     nok = sum(r["ok"] for r in recs)
     summary = {"n": len(recs), "seed": a.seed, "ok": nok, "validated": a.validate,

@@ -11,7 +11,6 @@ from __future__ import annotations
 import html
 import json
 import shutil
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
@@ -87,10 +86,11 @@ def build(parts_dir, run_dir=None, golden=None, out=None, workers: int = 8) -> s
     truths = load_truths(parts_dir)
     jobs = [(str(parts_dir / "parts" / t["step_file"]), str(assets / "thumbs" / f"{t['part_id']}.png")) for t in truths]
     errs = {}
-    with ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
-        for png, err in ex.map(_thumb, jobs, chunksize=4):
-            if err:
-                errs[png] = err
+    from testbench.pool import deadline_from_env, run_all
+
+    for png, err in run_all(_thumb, [(j,) for j in jobs], workers, deadline_from_env()):
+        if err:
+            errs[png] = err
     results = {}
     if run_dir and (run_dir / "results").exists():
         for p in (run_dir / "results").glob("*.json"):

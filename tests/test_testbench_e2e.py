@@ -12,6 +12,9 @@ from testbench import metrics as M  # noqa: E402
 from testbench.synth import FAMILY_ORDER, generate_one, load_truths  # noqa: E402
 
 
+pytestmark = pytest.mark.timeout(60, method="thread")
+
+
 def _truth(tmp_path, i=0):
     return generate_one(i, 3, tmp_path)
 
@@ -58,7 +61,8 @@ def test_reference_minutes_positive(tmp_path):
         assert M.reference_minutes(t)["per_part_min"] > 0
 
 
-@pytest.mark.timeout(1200)
+# thread method: fails even if the main thread is stuck in a C call or a pool join
+@pytest.mark.timeout(150, method="thread")
 def test_e2e_mock_release_and_gallery(tmp_path):
     from testbench.e2e import main
 
@@ -67,7 +71,7 @@ def test_e2e_mock_release_and_gallery(tmp_path):
         generate_one(i, 5, synth)
     run = tmp_path / "run"
     rc = main(["--parts", str(synth), "--out", str(run), "--workers", "2", "--kill-mid-release", "--dup-webhooks",
-               "--history", "synthetic", "--history-parts", "20"])
+               "--history", "synthetic", "--history-parts", "20", "--deadline-s", "110"])
     s = json.loads((run / "e2e_summary.json").read_text())
     assert s["n"] == len(FAMILY_ORDER)
     res = [json.loads(p.read_text()) for p in (run / "results").glob("*.json")]
