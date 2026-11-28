@@ -7,6 +7,8 @@ export default defineConfig({
   site: 'https://jeranaias.github.io',
   base: '/opentraveler',
   trailingSlash: 'always',
+  // inline the (small) stylesheets so first paint does not wait on CSS requests
+  build: { inlineStylesheets: 'always' },
   // Allow the LAN preview (astro preview --host) to answer for the build server's hostname.
   server: { allowedHosts: true },
   vite: { preview: { allowedHosts: true } },
