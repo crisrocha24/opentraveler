@@ -132,6 +132,21 @@ def stock_tag(spec: dict) -> dict:
             "size_mm": spec["size_mm"]}
 
 
+def mapping_fingerprint(mapping: CarbonMapping, draft: Draft, shop: ShopConfig | None) -> dict:
+    """The parts of the mapping a release of ``draft`` depends on (stock material, outside
+    terms). Stored on the released version, so a later mapping change (purchasing maps the
+    supplier, the admin maps the material) makes the next release write a new version
+    instead of counting the flagged one as current."""
+    spec, _ = stock_spec(draft, shop)
+    kinds = {wc.id: wc.kind for wc in (shop.work_centers if shop else [])}
+    outside = sorted({o.work_center_id for o in draft.routing.operations if kinds.get(o.work_center_id) == "outside"})
+    return {
+        "material": mapping.materials.get(spec["material_code"]) if spec else None,
+        "outside": {wc: (mapping.outside[wc].model_dump(mode="json") if wc in mapping.outside else None)
+                    for wc in outside},
+    }
+
+
 # ---------------------------------------------------------------- approval record
 
 def content_hash(draft: Draft) -> str:

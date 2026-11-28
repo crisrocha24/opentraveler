@@ -7,7 +7,8 @@ import math
 import pytest
 
 from mfgr.carbon.mapping import (
-    STOCK_FLAG, CarbonMapping, approval_record, content_hash, load_mapping, stock_quantity, stock_spec, stock_tag,
+    STOCK_FLAG, CarbonMapping, approval_record, content_hash, load_mapping, mapping_fingerprint, stock_quantity,
+    stock_spec, stock_tag,
 )
 from mfgr.carbon.release import _extras_diff
 from mfgr.model import StockKind
@@ -95,6 +96,17 @@ def test_diff_checks_approval_stock_line_osp_and_documents():
                 if "outside" in x]
     assert any("document a.pdf" in x for x in _extras(d, _rb(d, documents={}), {"a.pdf": 10}))
     assert not [x for x in _extras(d, _rb(d, documents={"a.pdf": 10}), {"a.pdf": 10}) if "document" in x]
+
+
+def test_a_mapping_change_makes_the_released_version_stale():
+    d = make_draft("U-6")
+    before = CarbonMapping()
+    after = CarbonMapping(materials={"AL6061": "AL6061-PLATE"},
+                          outside={"T-OSP": {"supplier_process_id": "sp_1"}})
+    rb = _rb(d, mapping=mapping_fingerprint(before, d, SHOP))
+    assert _extras_diff(d, rb, SHOP, None, before) == []
+    assert any("Carbon mapping" in x for x in _extras_diff(d, rb, SHOP, None, after))
+    assert mapping_fingerprint(after, d, SHOP)["outside"]["T-OSP"]["supplier_process_id"] == "sp_1"
 
 
 def test_backends_without_extras_are_not_held_to_them():

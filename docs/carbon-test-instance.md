@@ -164,8 +164,73 @@ and both use the queue's `diff_readback`.
 | `every_n` | `Percentage` of 100/n |
 | `aql` | `AQL`, level II, Normal |
 
-**Not managed:** bill-of-material lines (`methodMaterial`). A new method version
-starts with none.
+## Master data stays Carbon's (the Carbon mapping)
+
+The ERP admin owns work centers, their rates, processes, locations, material items
+and suppliers. A release never renames or re-rates any of them. The admin keeps a JSON
+mapping file and points `MFGR_CARBON_MAPPING` at it (format in
+`src/mfgr/carbon/mapping.py`).
+
+**Mapping keys**
+
+| Key | Meaning | If missing |
+|---|---|---|
+| `work_centers`, `processes` | our id -> existing Carbon id | DB: a record an earlier opt-in release created (tagged `customFields.mfgr.id`). HTTP: a record with the same name, with a warning to map it. Otherwise the release stops and names every missing record. |
+| `create_missing` | a release may create missing work centers and processes | off by default; the test suite turns it on |
+| `location_id` | where new records go | the company's only location; with several, the release refuses to pick |
+| `materials` | our shop material code -> readable id of a Carbon Material item | no stock line; flagged |
+| `outside` | our outside work center -> Carbon supplier process, optional lead days, minimum cost, unit cost | supplier, lead time and cost left empty; flagged |
+
+**Warnings and flags.** `ReleaseResult.warnings` lists two kinds of entry.
+- Master-data differences, such as "work center VMC-01 (Carbon wc_…): laborRate is 99 in
+  Carbon, 65 in our shop config; Carbon kept".
+- The flags stored on the released make-method version (`customFields.mfgr.flags`).
+  Carbon keeps showing these until someone fixes the data.
+
+**Stock line (`methodMaterial`).**
+- What it holds: the release writes one line, the mapped Material item, from
+  `geometry.stock` and `stock_size_mm`. It is tagged `customFields.mfgr.stock`; other lines
+  an engineer adds in Carbon are left alone.
+- Quantity per part, in the item's unit of measure:
+  - each (`EA`/`PC`): 1;
+  - length (`MM`/`CM`/`M`/`IN`/`FT`): the blank length;
+  - mass (`G`/`KG`/`LB`): the blank's volume times the material density.
+- Any other unit, or a material that isn't mapped, gives no line and a flag. Items are
+  never invented.
+
+**Outside processing.**
+- Outside operations get `operationSupplierProcessId`, `operationLeadTime`,
+  `operationMinimumCost` and `operationUnitCost`.
+- Lead time and minimum cost come from Carbon's supplier process unless the mapping
+  overrides them.
+- A value we don't know is written as NULL and flagged, never as 0.
+
+**Approval record.**
+- The Draft make-method version gets `customFields.mfgr.approval`: approver, approval time,
+  draft id, and a sha256 of what was released (part, operations, characteristics, stock).
+- The read-back diff compares it. Re-approving the same content creates a new version,
+  because an Active version is never edited.
+
+**Documents.**
+- With a storage URL and key (on the test instance, the service-role key in
+  `~/.mfgr-carbon/secrets`), the drawing PDF/DXF and the STEP are uploaded through Carbon's
+  storage API into the item's files: company bucket, `<companyId>/parts/<itemId>/`. That is
+  where Carbon's item Files tab reads.
+- A file whose MD5 matches what is already stored is not uploaded again.
+- The read-back checks the names and sizes.
+
+**Over the API (HttpBackend), what's missing:**
+- An API key can't upload files, so documents aren't attached.
+- `items/createMethodMaterial` exists in Carbon's manifest, but we haven't checked its
+  input schema against a live spec yet, so the stock line isn't written.
+- The make method has no update operation, so the approval goes into a customer-defined
+  custom field on each operation (`approval_custom_field`).
+- Every API release lists these gaps in its warnings.
+- Outside-processing fields are sent from the mapping. The API can't send an empty number,
+  so a value the mapping doesn't have keeps Carbon's default, with a warning to check it.
+
+**Queue path.** `release_via_queue` passes the draft to the backend, so the stock line and
+the approval record land the same way. It has no documents step; `release()` does.
 
 ## Status (2026-11-27, 20:10)
 

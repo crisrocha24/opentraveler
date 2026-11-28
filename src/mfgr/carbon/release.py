@@ -28,7 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from mfgr.carbon.base import CarbonBackend
-from mfgr.carbon.mapping import STOCK_FLAG, approval_record, stock_spec, stock_tag
+from mfgr.carbon.mapping import STOCK_FLAG, CarbonMapping, approval_record, mapping_fingerprint, stock_spec, stock_tag
 from mfgr.carbon.queue import diff_readback
 from mfgr.model import Draft, DraftStatus, ReleaseResult, ShopConfig
 
@@ -48,11 +48,16 @@ def at_carbon_precision(draft: Draft) -> Draft:
 
 
 def _extras_diff(draft: Draft, rb: dict, shop: ShopConfig | None,
-                 documents: dict[str, int] | None) -> list[str]:
+                 documents: dict[str, int] | None, mapping: CarbonMapping | None = None) -> list[str]:
     """Checks on what only some backends read back (each runs only when its key is present):
-    the approval record, the stock line, outside-processing terms and attached documents."""
+    the approval record, the stock line, outside-processing terms, the mapping the version
+    was resolved with, and attached documents."""
     out: list[str] = []
     flags = list(rb.get("flags") or [])
+    if "mapping" in rb and mapping is not None:
+        want_map = mapping_fingerprint(mapping, draft, shop)
+        if rb.get("mapping") != want_map:
+            out.append(f"released with Carbon mapping {rb.get('mapping')!r}, the mapping is now {want_map!r}")
     if "approval" in rb:
         want = approval_record(draft)
         if rb.get("approval") != want:
@@ -86,9 +91,9 @@ def _extras_diff(draft: Draft, rb: dict, shop: ShopConfig | None,
 
 
 def diff(draft: Draft, readback: dict, wc_map: dict[str, str], shop: ShopConfig | None = None,
-         documents: dict[str, int] | None = None) -> list[str]:
+         documents: dict[str, int] | None = None, mapping: CarbonMapping | None = None) -> list[str]:
     """Differences between the draft and Carbon's read-back. Empty == identical."""
-    extras = _extras_diff(draft, readback, shop, documents)
+    extras = _extras_diff(draft, readback, shop, documents, mapping)
     draft = at_carbon_precision(draft)
     out = diff_readback(draft, readback, wc_map) + extras
     seqs = [o.get("seq") for o in readback.get("operations") or []]
@@ -167,6 +172,9 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
     out: dict[str, Any] = {}
     step = "ensure_shop"
     docs: dict[str, int] | None = None
+    mapping = getattr(backend, "mapping", None)
+    if not isinstance(mapping, CarbonMapping):
+        mapping = None
     try:
         if hook is not None:
             hook(draft_id=draft.id, shop=shop, inspection_plan_id=None, draft=draft)
@@ -181,7 +189,7 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
 
         step = "check_current"
         live = backend.read_back(item_id); calls += 1
-        if live.get("make_method_id") and not diff(draft, live, wc_map, shop, docs):
+        if live.get("make_method_id") and not diff(draft, live, wc_map, shop, docs, mapping):
             res.carbon_make_method_id = live.get("make_method_id")
             res.carbon_operation_ids = list(live.get("operation_ids") or [])
             res.carbon_inspection_plan_id = live.get("inspection_plan_id")
@@ -213,7 +221,7 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
     res.carbon_operation_ids = list(after.get("operation_ids") or out.get("op_ids") or [])
     res.carbon_inspection_plan_id = after.get("inspection_plan_id")
     res.warnings = _warnings(backend, after)
-    res.readback_diff = diff(draft, after, wc_map, shop, docs)
+    res.readback_diff = diff(draft, after, wc_map, shop, docs, mapping)
     res.ok = not res.readback_diff
     if not res.ok:
         res.error = f"read-back differs from the draft ({len(res.readback_diff)} differences)"

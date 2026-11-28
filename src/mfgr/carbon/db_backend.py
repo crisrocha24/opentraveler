@@ -54,8 +54,8 @@ import pg8000.native
 from mfgr.carbon.base import CarbonBackend
 from mfgr.carbon.http_backend import fmt_num, parse_num, sampling_to_carbon, to_minutes
 from mfgr.carbon.mapping import (
-    STOCK_FLAG, CarbonMapping, approval_record, document_names, load_mapping, stock_quantity, stock_spec,
-    stock_tag,
+    STOCK_FLAG, CarbonMapping, approval_record, document_names, load_mapping, mapping_fingerprint,
+    stock_quantity, stock_spec, stock_tag,
 )
 from mfgr.model import Characteristic, Draft, Operation, PartInput, ShopConfig, WorkCenter
 
@@ -724,7 +724,9 @@ class DbBackend(CarbonBackend):
                         (make_method_id, self.company_id))
         fields = dict((row or {}).get("customFields") or {})
         ours = {"approval": approval_record(self._draft) if self._draft is not None else None,
-                "flags": list(flags)}
+                "flags": list(flags),
+                "mapping": (mapping_fingerprint(self.mapping, self._draft, self._shop)
+                            if self._draft is not None else None)}
         if fields.get(MFGR_KEY) != ours:
             fields[MFGR_KEY] = ours
             self._q('UPDATE "makeMethod" SET "customFields" = %s::jsonb, "updatedBy" = %s, "updatedAt" = now() '
@@ -1049,11 +1051,12 @@ class DbBackend(CarbonBackend):
                 'AND "status" = \'Active\' ORDER BY "version" DESC LIMIT 1',
                 (item_id, self.company_id),
             )
-            out["materials"], out["approval"], out["flags"] = [], None, []
+            out["materials"], out["approval"], out["flags"], out["mapping"] = [], None, [], None
             if mm:
                 out["make_method_id"], out["make_method_version"] = mm["id"], float(mm["version"])
                 ours_mm = (mm["customFields"] or {}).get(MFGR_KEY) or {}
                 out["approval"], out["flags"] = ours_mm.get("approval"), list(ours_mm.get("flags") or [])
+                out["mapping"] = ours_mm.get("mapping")
                 out["materials"] = [{
                     "id": r["id"], "item_id": r["itemId"], "readable_id": r["readableId"],
                     "quantity": float(r["quantity"]), "unit": r["unitOfMeasureCode"],
