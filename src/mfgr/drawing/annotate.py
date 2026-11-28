@@ -174,11 +174,27 @@ def _vec(v) -> np.ndarray | None:
     return None if v is None else np.array([v.x, v.y, v.z])
 
 
-def view_for_axis(views: dict[str, View], axis) -> View | None:
-    for name in ("top", "front", "right"):
-        if name in views and views[name].looks_along(axis):
-            return views[name]
-    return None
+VIEW_PREF = ("top", "front", "right", "bottom", "left")
+
+
+def hole_visible(view: View, ft: Feature) -> bool:
+    """True when the hole shows as a visible circle in this view."""
+    cx, cy = view.project(_vec(ft.location))
+    d = P(ft.params, "diameter", "dia", "drill_diameter", "thread_diameter", "major_diameter") or 0
+    rmax = max(d, P(ft.params, "cbore_diameter", "cb_diameter", "counterbore_diameter") or 0,
+               P(ft.params, "csink_diameter", "countersink_diameter") or 0) / 2
+    return any(c.visible and math.hypot(c.cx - cx, c.cy - cy) < 0.05 and c.r <= rmax + 0.05 for c in view.circles)
+
+
+def view_for_axis(views: dict[str, View], axis, ft: Feature | None = None) -> View | None:
+    cands = [views[n] for n in VIEW_PREF if n in views and views[n].looks_along(axis)]
+    if not cands:
+        return None
+    if ft is not None and ft.kind in HOLE_KINDS and ft.location is not None:
+        for v in cands:  # the view that sees the hole as a visible circle
+            if hole_visible(v, ft):
+                return v
+    return cands[0]
 
 
 def _extreme_point(view: View, x: float, side: str, along: str) -> tuple[float, float]:
@@ -391,7 +407,7 @@ class Builder:
                  (f.kind in HOLE_KINDS or f.kind in (FeatureKind.pocket, FeatureKind.slot, FeatureKind.step))]
         by_view: dict[str, list[Feature]] = {}
         for ft in feats:
-            v = view_for_axis(self.views, _vec(ft.axis))
+            v = view_for_axis(self.views, _vec(ft.axis), ft)
             if v is None:
                 self.reasons.append(f"{ft.id} ({ft.kind.value}): axis is not along a principal view; not dimensioned")
                 continue
@@ -575,6 +591,8 @@ class Builder:
         if not uniq:
             return
         side = "top" if axis == "x" else "left"
+        if view.name == "bottom":  # away from the front view above it
+            side = "bottom" if axis == "x" else "left"
         if self.o.family == "rotational" and view.name == "right":
             side = "bottom" if axis == "x" else "left"
         ordinate = len(uniq) > 3

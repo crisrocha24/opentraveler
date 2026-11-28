@@ -92,6 +92,33 @@ class Layout:
             self.rects.append((t.bbox(), t.owner or ""))
         return t
 
+    def _blocker(self, r: Rect, pad: float) -> str:
+        f = self.frame
+        if r[0] < f[0] + 1 or r[1] < f[1] + 1 or r[2] > f[2] - 1 or r[3] > f[3] - 1:
+            return "frame"
+        rp = rect_inflate(r, pad)
+        for q, o in self.rects:
+            if rects_overlap(rp, q):
+                return o
+        for s, o in self.segs:
+            if seg_hits_rect(*s, rp):
+                return "seg " + o.split(":")[0]
+        return "?"
+
+    def snapshot(self):
+        return (len(self.sheet.prims), len(self.rects), len(self.segs), len(self.leaders), len(self.problems),
+                set(self.placed))
+
+    def restore(self, snap) -> None:
+        n_p, n_r, n_s, n_l, n_pr, keys = snap
+        del self.sheet.prims[n_p:]
+        del self.rects[n_r:]
+        del self.segs[n_s:]
+        del self.leaders[n_l:]
+        del self.problems[n_pr:]
+        for k in set(self.placed) - keys:
+            del self.placed[k]
+
     def free(self, r: Rect, pad: float = 0.8, ignore_owner: str | None = None, check_segs: bool = True) -> bool:
         f = self.frame
         if r[0] < f[0] + 1 or r[1] < f[1] + 1 or r[2] > f[2] - 1 or r[3] > f[3] - 1:
@@ -426,6 +453,8 @@ class Layout:
 
     # ---------- leader callouts ----------
     ANGLES = [45, 135, -45, -135, 30, 150, -30, -150, 60, 120, -60, -120, 15, 165, -15, -165, 75, 105, -75, -105]
+    # leaders stay off horizontal and vertical (Y14.5 leaders are inclined)
+    FINE_ANGLES = [q * ang for ang in (20, 25, 35, 40, 50, 55, 65, 70, 80, 85) for q in (1, -1)] +                   [q * (180 - ang) for ang in (20, 25, 35, 40, 50, 55, 65, 70, 80, 85) for q in (1, -1)]
 
     def callout(self, v: View, a: Ann) -> None:
         lines = a.text_lines()
@@ -438,9 +467,14 @@ class Layout:
         r = a.target_r * v.scale
         vr = v.sheet_rect()
         best = None
-        for strict in (True, False):
+        why: dict[str, int] = {}
+
+        def no(k):
+            why[k] = why.get(k, 0) + 1
+        passes = [(True, self.ANGLES), (True, self.FINE_ANGLES), (False, self.ANGLES), (False, self.FINE_ANGLES)]
+        for strict, angles in passes:
             for d in [4 + 3 * k for k in range(45)]:
-                for ang in self.ANGLES:
+                for ang in angles:
                     ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
                     tip = (cx + r * ux, cy + r * uy)
                     el = (cx + (r + d) * ux, cy + (r + d) * uy)
@@ -455,6 +489,8 @@ class Layout:
                         block = (block[0], min(block[1], el[1] - BALLOON_R - 0.5), block[2],
                                  max(block[3], el[1] + BALLOON_R + 0.5))
                     if not self.free(block, pad=1.0):
+                        if not strict:
+                            no("block:" + self._blocker(block, 1.0))
                         continue
                     legs = [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]
                     bad = False
@@ -464,11 +500,15 @@ class Layout:
                                 continue
                             if seg_hits_rect(*s, rect_inflate(q, 0.5)):
                                 bad = True
+                                if not strict:
+                                    no("leg:" + o)
                                 break
                         if bad:
                             break
                         if any(seg_cross(s, L) for L in self.leaders):
                             bad = True
+                            if not strict:
+                                no("leader")
                             break
                         if strict and any(seg_cross(s, L) for L, _ in self.segs):
                             bad = True
@@ -479,6 +519,8 @@ class Layout:
                     for q, o in self.rects:
                         if o.startswith("view:") and o != f"view:{v.name}" and seg_hits_rect(*legs[0], q):
                             bad = True
+                            if not strict:
+                                no("through " + o)
                             break
                     if bad:
                         continue
@@ -490,7 +532,8 @@ class Layout:
                 break
         own = a.id
         if best is None:
-            self.problems.append(f"no clear space for callout '{' '.join(lines)}' in the {v.name} view")
+            top_why = ", ".join(f"{k} x{n}" for k, n in sorted(why.items(), key=lambda kv: -kv[1])[:6])
+            self.problems.append(f"no clear space for callout '{' '.join(lines)}' in the {v.name} view ({top_why})")
             ux, uy = math.cos(math.radians(45)), math.sin(math.radians(45))
             tip = (cx + r * ux, cy + r * uy)
             el = (cx + (r + 15) * ux, cy + (r + 15) * uy)
@@ -559,7 +602,10 @@ class Layout:
                 ids = a.char_ids
                 if ids:
                     b = t.bbox()
-                    rr = self.balloon_candidates(b, len(ids), (1, 0))
+                    # viewers substitute Helvetica with fonts up to ~5% wider; keep long note
+                    # text clear of its balloons whatever the viewer
+                    b = (b[0], b[1], b[2] + 0.05 * (b[2] - b[0]), b[3])
+                    rr = self.balloon_candidates(b, ids, (1, 0))
                     self.draw_balloons(a, ids, rr)
 
 

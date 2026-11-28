@@ -8,7 +8,8 @@ from fractions import Fraction
 
 from mfgr.model import Confidence, Drawing, DrawingDimension, InspectionPlan, PartGeometry, PartInput
 
-from .annotate import Ann, Builder, Val, bind, choose_orientation, is_note_characteristic
+from .annotate import (HOLE_KINDS, Ann, Builder, Val, _vec, bind, choose_orientation, hole_visible,
+                       is_note_characteristic, view_for_axis)
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
 from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
@@ -43,6 +44,31 @@ def _views(shape, orient) -> dict[str, View]:
     views = {name: project_view(shape, name, orient.A, orient.V) for name in ("front", "top", "right")}
     views["iso"] = project_view(shape, "iso", orient.A, orient.V, hidden=False)
     return views
+
+
+def _extra_views(shape, geo: PartGeometry, views: dict[str, View], orient, names: list[str]) -> list[str]:
+    """A bottom or left view when holes only show from that side (hidden in the
+    top or right view). Adds the projected views to `views`; returns their names."""
+    main = {n: views[n] for n in names}
+    want: dict[str, list] = {}
+    for ft in geo.features:
+        if ft.kind not in HOLE_KINDS or ft.axis is None or ft.location is None:
+            continue
+        v = view_for_axis(main, _vec(ft.axis), ft)
+        if v is None or hole_visible(v, ft):
+            continue
+        opp = {"top": "bottom", "right": "left"}.get(v.name)
+        if opp:
+            want.setdefault(opp, []).append(ft)
+    out = []
+    for name in ("bottom", "left"):
+        if name not in want:
+            continue
+        v = project_view(shape, name, orient.A, orient.V)
+        if any(hole_visible(v, ft) for ft in want[name]):
+            views[name] = v
+            out.append(name)
+    return out
 
 
 class Attempt:
@@ -82,32 +108,55 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         return out
 
     zero = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
+    has_bottom, has_left = "bottom" in names, "left" in names
     bf, br = bands_for("front"), bands_for("right")
     bt = bands_for("top") if has_top else zero
+    bb = bands_for("bottom") if has_bottom else zero
+    bl = bands_for("left") if has_left else zero
     f, r, iso = views["front"], views["right"], views["iso"]
     t = views["top"]
     wf, hf = f.size
     ht = t.size[1] if has_top else 0.0
     wr = r.size[0]
+    hb = views["bottom"].size[1] if has_bottom else 0.0
+    wl = views["left"].size[0] if has_left else 0.0
 
-    def envelopes(xf, yf):
+    def place(x0, y0):
+        """Third-angle arrangement with the group's lower-left envelope corner at (x0, y0)."""
+        xl = x0 + bl["left"]
+        yb = y0 + bb["bottom"]
+        xf = x0 + max(bf["left"], bt["left"], bb["left"])
+        if has_left:
+            xf = max(xf, xl + wl * s + bl["right"] + bf["left"] + VIEW_GAP)
+        yf = y0 + max(bf["bottom"], br["bottom"], bl["bottom"])
+        if has_bottom:
+            yf = max(yf, yb + hb * s + bb["top"] + bf["bottom"] + VIEW_GAP)
         xr = xf + wf * s + bf["right"] + br["left"] + VIEW_GAP
         yt = yf + hf * s + bf["top"] + bt["bottom"] + VIEW_GAP
+        pos = {"front": (xf, yf), "right": (xr, yf), "top": (xf, yt), "bottom": (xf, yb), "left": (xl, yf)}
         env = {
             "front": (xf - bf["left"], yf - bf["bottom"], xf + wf * s + bf["right"], yf + hf * s + bf["top"]),
             "right": (xr - br["left"], yf - br["bottom"], xr + wr * s + br["right"], yf + hf * s + br["top"]),
         }
         if has_top:
             env["top"] = (xf - bt["left"], yt - bt["bottom"], xf + wf * s + bt["right"], yt + ht * s + bt["top"])
-        return xr, yt, env
+        if has_bottom:
+            env["bottom"] = (xf - bb["left"], yb - bb["bottom"], xf + wf * s + bb["right"], yb + hb * s + bb["top"])
+        if has_left:
+            env["left"] = (xl - bl["left"], yf - bl["bottom"], xl + wl * s + bl["right"], yf + hf * s + bl["top"])
+        return pos, env
 
-    x_front = frame[0] + max(bf["left"], bt["left"]) + 4.0
-    y_front = frame[1] + max(bf["bottom"], br["bottom"]) + 4.0
-    x_right, y_top, env = envelopes(x_front, y_front)
     tbk = rect_inflate(tb, 3.0)
-    if rects_overlap(env["right"], tbk):
-        y_front = tb[3] + 5.0 + br["bottom"]
-        x_right, y_top, env = envelopes(x_front, y_front)
+
+    def hits_tb(env):
+        return [e for e in env.values() if rects_overlap(e, tbk)]
+
+    x0, y0 = frame[0] + 4.0, frame[1] + 4.0
+    pos, env = place(x0, y0)
+    hit = hits_tb(env)
+    if hit:
+        y0 += tb[3] + 5.0 - min(e[1] for e in hit)
+        pos, env = place(x0, y0)
     top_y = max(e[3] for e in env.values())
     right_x = max(e[2] for e in env.values())
     if top_y > frame[3] - 3.0:
@@ -117,22 +166,18 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     # spread into the free space: up to half the slack upward, a third to the right
     vslack = frame[3] - 3.0 - top_y
     if vslack > 0:
-        dy = vslack * 0.5
-        _, _, env2 = envelopes(x_front, y_front + dy)
-        if not rects_overlap(env2["right"], tbk):
-            y_front += dy
-            env = env2
+        y0 += vslack * 0.5
+        pos, env = place(x0, y0)
     hslack = frame[2] - 3.0 - max(e[2] for e in env.values())
     if hslack > 0:
         dx = min(hslack * 0.3, 40.0)
-        _, _, env2 = envelopes(x_front + dx, y_front)
-        if not rects_overlap(env2["right"], tbk):
-            x_front += dx
-    x_right, y_top, env = envelopes(x_front, y_front)
-    f.scale, f.ox, f.oy = s, x_front, y_front
-    r.scale, r.ox, r.oy = s, x_right, y_front
-    if has_top:
-        t.scale, t.ox, t.oy = s, x_front, y_top
+        pos2, env2 = place(x0 + dx, y0)
+        if not hits_tb(env2):
+            x0 += dx
+    pos, env = place(x0, y0)
+    for name in names:
+        v = views[name]
+        v.scale, (v.ox, v.oy) = s, pos[name]
     # iso: the first free region in the upper right that takes the largest scale
     regions = []
     if has_top:
@@ -190,7 +235,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     widths = [text_width("NOTES:", nsz, True)]
     for i, (sn, a) in enumerate(notes, 1):
         for k, sub in enumerate(sn.split("\n")):
-            widths.append(text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
+            widths.append(1.05 * text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
     nw = max(widths) + 2
     nh = notes_height(sum(1 + sn.count("\n") for sn, _ in notes), nsz)
     cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
@@ -217,10 +262,30 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         at.problems.append("no clear space for the notes")
     lay.rects.append((placed, "keepout"))
     for a in b.anns:
-        if a.kind == "callout" and a.view in names:
-            lay.callout(views[a.view], a)
-        elif a.kind in ("linear", "ordinate", "callout") and a.view not in names:
+        if a.kind in ("linear", "ordinate", "callout") and a.view not in names:
             at.problems.append(f"annotation for the omitted {a.view} view")
+    # callouts: a callout that finds no room goes first on the next try, since an
+    # earlier leader may have taken the only way out of the view
+    order = [a for a in b.anns if a.kind == "callout" and a.view in names]
+    snap = lay.snapshot()
+    best_try = None
+    for _ in range(4):
+        failed = []
+        for a in order:
+            n0 = len(lay.problems)
+            lay.callout(views[a.view], a)
+            if any(p.startswith("no clear space for callout") for p in lay.problems[n0:]):
+                failed.append(a)
+        if not failed:
+            best_try = None
+            break
+        if best_try is None or len(failed) < best_try[0]:
+            best_try = (len(failed), list(order))
+        order = failed + [a for a in order if a not in failed]
+        lay.restore(snap)
+    else:
+        for a in best_try[1]:
+            lay.callout(views[a.view], a)
     lay.notes(placed[0] + 1.0, placed[3] - 1.0, notes, size=nsz)
     at.sheet = sheet
     at.layout = lay
@@ -322,6 +387,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     views = _views(shape, orient)
     # a turned part needs no top view: it repeats the front view
     names = ["front", "right"] if orient.family == "rotational" else ["front", "top", "right"]
+    names += _extra_views(shape, geo, views, orient, names)
     required = names + ["iso"]
     views_ok = all(len(views[n].visible) > 0 for n in required)
     if not views_ok:
@@ -382,10 +448,18 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     wf, hf = views["front"].size
     _, ht = views["top"].size
     wr, _ = views["right"].size
+    ht = ht if "top" in names else 0.0
+    hb = views["bottom"].size[1] if "bottom" in names else 0.0
+    wl = views["left"].size[0] if "left" in names else 0.0
+    gw = 40 + (20 if wl else 0)
+    gh = 40 + (20 if hb else 0)
     attempts = []
     for s in SCALES:
-        if (wf + wr) * s > (fr[2] - fr[0]) - 40 or (hf + (ht if "top" in names else 0)) * s > (fr[3] - fr[1]) - 40:
+        if (wl + wf + wr) * s > (fr[2] - fr[0]) - gw or (hb + hf + ht) * s > (fr[3] - fr[1]) - gh:
             continue
+        # never shrink the part to a speck to dodge one clash: views must stay readable
+        if attempts and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.30:
+            break
         at = _render(part, sheet_size, views, b, notes, balloon_no, s, names)
         ov = _check_overlaps(at.sheet, fr, tbr)
         fits = _check_fits(at.sheet, fr)
