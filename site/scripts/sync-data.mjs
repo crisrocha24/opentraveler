@@ -80,6 +80,8 @@ const siteJson = join(heroDir, 'out', 'site.json');
 const soakFile = join(repo, 'docs', 'status', 'soak.json');
 // release suite against the self-hosted Carbon test instance (written on main by the DB release tests)
 const carbonFile = join(repo, 'docs', 'status', 'carbon_db.json');
+// HTTP backend against a mock validated request-by-request against Carbon's OpenAPI spec
+const carbonHttpFile = join(repo, 'docs', 'status', 'carbon_http.json');
 const pipeline = {
   placeholder: !existsSync(siteJson),
   tests: existsSync(siteJson) ? readJson(siteJson).tests : null,
@@ -87,6 +89,7 @@ const pipeline = {
   date: existsSync(siteJson) ? readJson(siteJson).date ?? null : null,
   soak: existsSync(soakFile) ? readJson(soakFile) : null,
   carbon: existsSync(carbonFile) ? readJson(carbonFile) : null,
+  carbon_http: existsSync(carbonHttpFile) ? readJson(carbonHttpFile) : null,
   drawings: drawingStatus ? { hold: !!drawingStatus.hold, status: drawingStatus.status ?? null, round: drawingStatus.round, date: drawingStatus.date ?? null, source: drawingStatus.source ?? null, checklist: drawingStatus.checklist ?? 'docs/drawing-checklist.md', rule: drawingStatus.rule, checked: drawingStatus.checked, passed: drawingStatus.hold ? 0 : drawingStatus.passed.length } : null,
 };
 // screenshots from real runs (docs/media) for the site

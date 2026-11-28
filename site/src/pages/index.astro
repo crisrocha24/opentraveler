@@ -24,7 +24,7 @@ const stats = [
   { k: 'B-rep faces analyzed', v: sum('face_count'), src: 'mfgr.geometry' },
   { k: 'Features recognized', v: sum('feature_count'), src: 'mfgr.geometry' },
   { k: 'Tests collected', v: P.tests?.total ?? null, src: 'pytest, main' },
-  { k: 'Releases to Carbon', v: P.carbon ? P.carbon.passed : null, of: P.carbon ? P.carbon.total : null, src: P.carbon ? `self-hosted Carbon, ${P.carbon.date}` : 'docs/status/carbon_db.json' },
+  { k: 'Releases to Carbon', v: P.carbon ? P.carbon.passed : null, of: P.carbon ? P.carbon.total : null, src: P.carbon ? `DB test backend, ${P.carbon.date}` : 'docs/status/carbon_db.json' },
 ];
 const part: any = hero.find((p: any) => p.id === story.part) ?? hero[0];
 const inspection: any[] = story.inspection_from === 'meta'
@@ -67,6 +67,13 @@ const showcase = [
             </div>
           ))}
         </dl>
+        {(P.carbon || P.carbon_http || P.soak) && (
+          <p class="cfoot mono">Carbon: {[
+            P.carbon && `${P.carbon.passed}/${P.carbon.total} via the DB test backend (self-hosted Carbon, direct database)`,
+            P.carbon_http && `${P.carbon_http.passed}/${P.carbon_http.total} via the HTTP backend against a mock validated request-by-request against Carbon's live OpenAPI spec`,
+            P.soak?.total != null && `soak ${P.soak.passed}/${P.soak.total} via the HTTP backend against the same mock`,
+          ].filter(Boolean).join('; ')}. No live HTTP run yet: live API keys need Carbon's API_KEYS entitlement, which the community edition lacks.</p>
+        )}
       </div>
       <HeroViewport parts={hero} />
     </div>
@@ -165,13 +172,14 @@ const showcase = [
                   <div><dt>Inspection plan</dt><dd>{carbon.hero.inspection_plan_id}</dd></div>
                   <div><dt>Read-back diff</dt><dd class={carbon.hero.readback_diff === 0 ? 'ok' : 'bad'}>{carbon.hero.readback_diff === 0 ? 'empty' : `${carbon.hero.readback_diff} differences`}</dd></div>
                   <div><dt>Release suite</dt><dd>{carbon.passed}/{carbon.total} releases · median {Math.round(carbon.ms_median)} ms · p95 {Math.round(carbon.ms_p95)} ms</dd></div>
+                  <div><dt>Backend</dt><dd>DB test backend (self-hosted Carbon, direct database)</dd></div>
                 </dl>
                 <figure class="carbon-shot">
                   <picture>
                     <source srcset={`${base}media/carbon-ot1001-bill-of-process.webp`} type="image/webp" />
                     <img src={`${base}media/carbon-ot1001-bill-of-process.jpg`} alt={`${carbon.hero.part_number} bill of process in Carbon's own interface after release`} width="1375" height="718" loading="lazy" decoding="async" />
                   </picture>
-                  <figcaption class="note">{carbon.hero.part_number}'s bill of process in Carbon's own interface, on a self-hosted Carbon test instance ({carbon.date}). The routing shown is that run's draft; routing times are still being calibrated.</figcaption>
+                  <figcaption class="note">{carbon.hero.part_number}'s bill of process in Carbon's own interface: a real self-hosted Carbon instance, released through the DB test backend ({carbon.date}). The routing shown is that run's draft; routing times are still being calibrated.</figcaption>
                 </figure>
               </>
             ) : release ? (
@@ -260,6 +268,7 @@ const showcase = [
   .state { font-size: 11px; color: var(--ink-3); margin: 4px 0 0; }
   .ip-more { margin: 6px 0 0; font-size: 12.5px; }
   .stats .na { font: 12px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+  .cfoot { font-size: 10.5px; line-height: 1.5; color: var(--ink-3); margin: 8px 0 0; }
   .story { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 32px; }
   .story-pin { position: relative; }
   .pin-inner { position: sticky; top: 132px; border: 1px solid var(--rule); background: var(--paper); padding: 8px; }
