@@ -14,6 +14,7 @@ Sources:
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 import urllib.request
@@ -29,7 +30,9 @@ SOURCES = {
 }
 
 # commercial fastener models bundled in the TDP: not ours to score, skipped on extract
-SKIP_PATTERNS = ("mcmaster", "mcm_", "91251a", "91290a", "92196a", "90128a", "94180a")
+SKIP_PATTERNS = ("mcmaster", "mcm_")
+# McMaster-Carr catalogue numbers look like 91274A118 / 90591A141
+SKIP_RE = re.compile(r"(^|[/\\_ -])\d{5}A\d{2,4}", re.I)
 
 DEFAULT_DEST = Path(__file__).resolve().parent / "data"
 
@@ -52,7 +55,7 @@ def _extract(zpath: Path, into: Path) -> int:
     with zipfile.ZipFile(zpath) as z:
         for info in z.infolist():
             name = info.filename
-            if info.is_dir() or any(p in name.lower() for p in SKIP_PATTERNS):
+            if info.is_dir() or any(p in name.lower() for p in SKIP_PATTERNS) or SKIP_RE.search(name):
                 continue
             target = (into / name).resolve()
             if into.resolve() not in target.parents:  # no path traversal

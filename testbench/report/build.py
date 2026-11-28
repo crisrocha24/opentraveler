@@ -213,6 +213,7 @@ function renderGolden(){const G=D.golden,el=document.getElementById('golden');
  (G.sections||[]).forEach(s=>{h+=`<div class="panel"><b>${esc(s.title)}</b><div class="sub">${esc(s.note||'')}</div>`;
   if(s.kpis){h+='<div class="kpis">'+s.kpis.map(k=>kpi(k.label,k.value,k.cls)).join('')+'</div>'}
   if(s.table){h+='<table><tr>'+s.table.columns.map(c=>`<th>${esc(c)}</th>`).join('')+'</tr>'+s.table.rows.map(r=>'<tr>'+r.map(c=>`<td>${esc(c)}</td>`).join('')+'</tr>').join('')+'</table>'}
+  if(s.table2){h+='<table><tr>'+s.table2.columns.map(c=>`<th>${esc(c)}</th>`).join('')+'</tr>'+s.table2.rows.map(r=>'<tr>'+r.map(c=>`<td>${esc(c)}</td>`).join('')+'</tr>').join('')+'</table>'}
   if(s.missing)h+=`<div class="ph">${esc(s.missing)}</div>`;h+='</div>'});
  el.innerHTML=h}
 function stageBox(c,name,inner){const s=(c.stages||{})[name];
