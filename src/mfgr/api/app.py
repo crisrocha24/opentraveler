@@ -1,0 +1,306 @@
+"""REST API for the review workflow.
+
+Run:  uvicorn mfgr.api.app:app --port 8000
+
+All routes are served at ``/`` and again under ``/api`` (for the web UI behind
+the same origin). The built web UI in ``web/dist`` (or ``MFGR_WEB_DIST``) is
+served at ``/`` when present.
+
+Config (env): MFGR_DATA_DIR (default ./out/data), MFGR_SHOP_CONFIG,
+CARBON_BACKEND / CARBON_API_URL / CARBON_API_KEY / CARBON_DB_URL.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import (APIRouter, BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException,
+                     Request, UploadFile)
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from mfgr.api import auth
+from mfgr.api.service import Conflict, Invalid, Service, flags
+from mfgr.api.store import FrozenDraft, NotFound, Store
+from mfgr.model import PartInput
+
+STEP_SUFFIXES = {".step", ".stp"}
+MAX_UPLOAD_BYTES = int(os.environ.get("MFGR_MAX_UPLOAD_MB", "200")) * 1024 * 1024
+MEDIA = {".glb": "model/gltf-binary", ".svg": "image/svg+xml", ".pdf": "application/pdf",
+         ".dxf": "image/vnd.dxf", ".json": "application/json"}
+FILE_KINDS = {"glb", "svg", "pdf", "dxf"}
+
+
+class ApproveBody(BaseModel):
+    user: str | None = None
+    accept: list[str] = Field(default_factory=list,
+                              description="flag refs (op:<seq>, char:<id>, drawing) accepted as drafted")
+
+
+class UserBody(BaseModel):
+    user: str | None = None
+
+
+class AnswersBody(BaseModel):
+    user: str | None = None
+    answers: dict[str, Any]
+
+
+def default_service() -> Service:
+    data = Path(os.environ.get("MFGR_DATA_DIR", "out/data"))
+    return Service(store=Store(data / "mfgr.sqlite3"), data_dir=data)
+
+
+def _find_web_dist() -> Path | None:
+    env = os.environ.get("MFGR_WEB_DIST")
+    cands = [Path(env)] if env else []
+    cands += [Path.cwd() / "web" / "dist", Path(__file__).resolve().parents[3] / "web" / "dist"]
+    return next((p for p in cands if (p / "index.html").is_file()), None)
+
+
+class SPAStatic(StaticFiles):
+    """Static files with index.html fallback so client-side routes deep-link."""
+
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            if e.status_code == 404 and "." not in Path(path).name:
+                return await super().get_response("index.html", scope)
+            raise
+
+
+def _need_user(authenticated: str | None, claimed: str | None, what: str) -> str:
+    who = auth.actor(authenticated, claimed)
+    if not who:
+        raise HTTPException(422, f"{what} needs a user name (X-User header or 'user' field)")
+    return who
+
+
+def create_app(service: Service | None = None, web_dist: Path | str | None | bool = None) -> FastAPI:
+    """``web_dist=False`` disables the UI; ``None`` looks for web/dist."""
+    svc = service or default_service()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        svc.startup()
+        yield
+
+    app = FastAPI(title="mfg-release", version="0.1.0", lifespan=lifespan)
+    app.state.service = svc
+    r = APIRouter()
+
+    def view(draft_id: str) -> dict:
+        d = svc.store.get_draft(draft_id)
+        out = d.model_dump(mode="json")
+        out["flags"] = flags(d)
+        out["lineage"] = svc.store.draft_meta(draft_id)
+        out["approval"] = svc.store.get_approval(draft_id)
+        return out
+
+    # ---------- health ----------
+
+    @r.get("/health")
+    def health():
+        return {"ok": True, "carbon": svc.carbon.public()}
+
+    # ---------- upload + drafting ----------
+
+    @r.post("/parts", status_code=202)
+    async def post_part(background: BackgroundTasks,
+                        file: UploadFile = File(...),
+                        part_number: str | None = Form(None),
+                        revision: str = Form("A"),
+                        description: str = Form(""),
+                        material: str | None = Form(None),
+                        quantity: str | None = Form(None),
+                        finish: str | None = Form(None),
+                        user: str | None = Form(None),
+                        authed: str | None = Depends(auth.current_user)):
+        name = file.filename or "part.step"
+        if Path(name).suffix.lower() not in STEP_SUFFIXES:
+            raise HTTPException(422, "upload a STEP file (.step or .stp)")
+        qty: int | None = None
+        if quantity not in (None, ""):
+            try:
+                qty = int(quantity)
+            except ValueError:
+                raise HTTPException(422, "quantity must be an integer") from None
+            if qty < 1:
+                raise HTTPException(422, "quantity must be positive")
+        sub_id = uuid.uuid4().hex[:12]
+        dest = svc.upload_path(sub_id, name)
+        size = 0
+        with dest.open("wb") as fh:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    fh.close()
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(413, "STEP file too large")
+                fh.write(chunk)
+        if size == 0:
+            raise HTTPException(422, "empty file")
+        part = PartInput(part_number=(part_number or Path(name).stem).strip(), revision=revision or "A",
+                         description=description or "", material=material or None, quantity=qty,
+                         finish=finish or None, step_path=str(dest.resolve()))
+        who = auth.actor(authed, user) or "anonymous"
+        svc.store.add_submission(sub_id, name)
+        background.add_task(svc.run_submission, sub_id, part, who)
+        return {"draft_id": sub_id, "state": "pending", "status_url": f"/parts/{sub_id}"}
+
+    @r.get("/parts/{sub_id}")
+    def get_part(sub_id: str):
+        sub = svc.store.get_submission(sub_id)
+        if sub is None:
+            raise HTTPException(404, "unknown upload")
+        return {"draft_id": sub_id, **sub}
+
+    # ---------- drafts ----------
+
+    @r.get("/drafts")
+    def list_drafts():
+        pending = [{"id": s["id"], "state": s["state"], "filename": s["filename"], "error": s["error"],
+                    "created_at": s["created_at"]} for s in svc.store.open_submissions()]
+        return {"drafts": svc.store.list_drafts(), "pending": pending}
+
+    @r.get("/drafts/{draft_id}")
+    def get_draft(draft_id: str):
+        try:
+            return view(draft_id)
+        except NotFound:
+            sub = svc.store.get_submission(draft_id)
+            if sub is None:
+                raise
+            code = 202 if sub["state"] in ("pending", "running") else 200
+            return JSONResponse({"id": draft_id, "state": sub["state"], "error": sub["error"]},
+                                status_code=code)
+
+    @r.get("/drafts/{draft_id}/flags")
+    def get_flags(draft_id: str):
+        d = svc.store.get_draft(draft_id)
+        return {"draft_id": draft_id, "status": d.status.value, "flags": flags(d)}
+
+    @r.get("/drafts/{draft_id}/audit")
+    def get_audit(draft_id: str):
+        svc.store.get_draft(draft_id)
+        return {"draft_id": draft_id, "audit": svc.store.audit_trail(draft_id)}
+
+    @r.patch("/drafts/{draft_id}/routing/operations/{seq}")
+    def patch_operation(draft_id: str, seq: int, body: dict | None = Body(None),
+                        authed: str | None = Depends(auth.current_user)):
+        body = dict(body or {})
+        who = _need_user(authed, body.pop("user", None), "an edit")
+        body.pop("accept", None)  # an empty edit with accept=true just confirms the line
+        d = svc.edit_operation(draft_id, seq, body, who)
+        return view(d.id)
+
+    @r.patch("/drafts/{draft_id}/inspection/{char_id}")
+    def patch_characteristic(draft_id: str, char_id: str, body: dict | None = Body(None),
+                             authed: str | None = Depends(auth.current_user)):
+        body = dict(body or {})
+        who = _need_user(authed, body.pop("user", None), "an edit")
+        body.pop("accept", None)
+        d = svc.edit_characteristic(draft_id, char_id, body, who)
+        return view(d.id)
+
+    @r.post("/drafts/{draft_id}/answers")
+    def post_answers(draft_id: str, body: AnswersBody, authed: str | None = Depends(auth.current_user)):
+        who = _need_user(authed, body.user, "an answer")
+        d = svc.answer(draft_id, body.answers, who)
+        return view(d.id)
+
+    @r.post("/drafts/{draft_id}/approve")
+    def approve(draft_id: str, body: ApproveBody | None = None,
+                authed: str | None = Depends(auth.current_user)):
+        body = body or ApproveBody()
+        who = _need_user(authed, body.user, "approval")
+        d = svc.approve(draft_id, who, body.accept)
+        return view(d.id)
+
+    @r.post("/drafts/{draft_id}/release", status_code=202)
+    def release(draft_id: str, background: BackgroundTasks,
+                body: UserBody | None = None,
+                authed: str | None = Depends(auth.current_user)):
+        body = body or UserBody()
+        who = _need_user(authed, body.user, "release")
+        job_id = svc.request_release(draft_id, who)
+        background.add_task(svc.run_release, job_id)
+        return {"job_id": job_id, "draft_id": draft_id, "backend": svc.carbon.backend,
+                "status_url": f"/jobs/{job_id}"}
+
+    @r.get("/jobs/{job_id}")
+    def get_job(job_id: str):
+        return svc.store.get_job(job_id)
+
+    # ---------- files ----------
+
+    @r.get("/files/{draft_id}/{name}")
+    def get_file(draft_id: str, name: str):
+        d = svc.store.get_draft(draft_id)
+        base = svc.draft_dir(draft_id).resolve()
+        kind = name.lower().rsplit(".", 1)[-1]
+        cands: list[str] = [name]
+        by_kind = {"glb": d.geometry.glb_path, "svg": d.drawing.svg_path, "pdf": d.drawing.pdf_path,
+                   "dxf": d.drawing.dxf_path}
+        if kind in FILE_KINDS:
+            if by_kind.get(kind):
+                cands.append(Path(by_kind[kind]).name)
+            cands += {"glb": ["model.glb"]}.get(kind, [f"drawing.{kind}"])
+        elif kind != "json":
+            raise HTTPException(404, "files are glb, svg, pdf, dxf or the stage json")
+        for c in cands:
+            p = (base / Path(c).name).resolve()
+            if p.parent == base and p.is_file():
+                return FileResponse(p, media_type=MEDIA.get(p.suffix.lower(), "application/octet-stream"),
+                                    filename=p.name if p.suffix.lower() in (".pdf", ".dxf") else None)
+        raise HTTPException(404, f"{name} not found for draft {draft_id}")
+
+    app.include_router(r)
+    app.include_router(r, prefix="/api", include_in_schema=False)
+
+    # ---------- errors ----------
+
+    @app.exception_handler(NotFound)
+    async def _nf(_: Request, e: NotFound):
+        return JSONResponse({"detail": f"not found: {e.args[0] if e.args else ''}"}, status_code=404)
+
+    @app.exception_handler(Conflict)
+    async def _cf(_: Request, e: Conflict):
+        return JSONResponse({"detail": e.detail}, status_code=409)
+
+    @app.exception_handler(FrozenDraft)
+    async def _fz(_: Request, e: FrozenDraft):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(Invalid)
+    async def _iv(_: Request, e: Invalid):
+        return JSONResponse({"detail": str(e)}, status_code=422)
+
+    # ---------- web UI ----------
+
+    if web_dist is not False:
+        dist = Path(web_dist) if web_dist else _find_web_dist()
+        if dist and (dist / "index.html").is_file():
+            app.mount("/", SPAStatic(directory=str(dist), html=True), name="web")
+
+    return app
+
+
+_app: FastAPI | None = None
+
+
+def __getattr__(name: str):
+    """``mfgr.api.app:app`` is built on first access, so importing this module has no side effects."""
+    global _app
+    if name == "app":
+        if _app is None:
+            _app = create_app()
+        return _app
+    raise AttributeError(name)

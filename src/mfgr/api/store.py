@@ -1,0 +1,307 @@
+"""SQLite storage for drafts, the audit trail and release jobs (stdlib only).
+
+- ``drafts``: one row per draft revision; ``data`` is the Draft JSON. A released
+  draft is frozen: the store refuses to overwrite it (``FrozenDraft``). A change
+  to a released draft goes into a new revision row (``new_revision``).
+- ``audit``: append-only. SQLite triggers abort any UPDATE or DELETE on it.
+  Every edit records who, when, which field, the old and the new value.
+- ``submissions``: uploads whose pipeline run is pending, running, done or failed.
+- ``jobs``: release jobs and their ReleaseResult.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from mfgr.model import Draft, DraftStatus
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS drafts (
+    id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    parent_id TEXT,
+    status TEXT NOT NULL,
+    part_number TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (root_id, revision)
+);
+CREATE TABLE IF NOT EXISTS audit (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    field TEXT,
+    old TEXT,
+    new TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_draft ON audit (draft_id, seq);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
+BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
+BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+CREATE TABLE IF NOT EXISTS approvals (
+    draft_id TEXT PRIMARY KEY,
+    approved_by TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    accepted TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS submissions (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    filename TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    state TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    result TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+class NotFound(KeyError):
+    pass
+
+
+class FrozenDraft(RuntimeError):
+    pass
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def content_hash(draft: Draft) -> str:
+    """Hash of what the approver signed: everything but status/approval/edit log."""
+    body = draft.model_dump(mode="json", exclude={"status", "approved_by", "approved_at", "edits"})
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def _j(v: Any) -> str | None:
+    return None if v is None else json.dumps(v, sort_keys=True, default=str)
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self._db.close()
+
+    # ---------- transactions ----------
+
+    def tx(self):
+        store = self
+
+        class _Tx:
+            def __enter__(self_inner):
+                store._lock.acquire()
+                store._db.execute("BEGIN IMMEDIATE")
+                return store
+
+            def __exit__(self_inner, et, ev, tb):
+                try:
+                    store._db.execute("ROLLBACK" if et else "COMMIT")
+                finally:
+                    store._lock.release()
+                return False
+
+        return _Tx()
+
+    def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    # ---------- drafts ----------
+
+    def insert_draft(self, draft: Draft, root_id: str | None = None, revision: int = 1,
+                     parent_id: str | None = None) -> None:
+        t = now()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO drafts (id, root_id, revision, parent_id, status, part_number, data,"
+                " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (draft.id, root_id or draft.id, revision, parent_id, draft.status.value,
+                 draft.part.part_number, draft.model_dump_json(), t, t))
+
+    def save_draft(self, draft: Draft, *, allow_frozen: bool = False) -> None:
+        """Overwrite a draft. Refused once the stored row is released (frozen)."""
+        with self._lock:
+            row = self._db.execute("SELECT status FROM drafts WHERE id=?", (draft.id,)).fetchone()
+            if row is None:
+                raise NotFound(draft.id)
+            if row["status"] == DraftStatus.released.value and not allow_frozen:
+                raise FrozenDraft(f"draft {draft.id} is released and frozen")
+            self._db.execute("UPDATE drafts SET status=?, data=?, updated_at=? WHERE id=?",
+                             (draft.status.value, draft.model_dump_json(), now(), draft.id))
+
+    def get_draft(self, draft_id: str) -> Draft:
+        rows = self._q("SELECT data FROM drafts WHERE id=?", (draft_id,))
+        if not rows:
+            raise NotFound(draft_id)
+        return Draft.model_validate_json(rows[0]["data"])
+
+    def draft_meta(self, draft_id: str) -> dict:
+        rows = self._q("SELECT id, root_id, revision, parent_id, status, created_at, updated_at"
+                       " FROM drafts WHERE id=?", (draft_id,))
+        if not rows:
+            raise NotFound(draft_id)
+        meta = dict(rows[0])
+        later = self._q("SELECT id FROM drafts WHERE root_id=? AND revision>? ORDER BY revision",
+                        (meta["root_id"], meta["revision"]))
+        meta["superseded_by"] = [r["id"] for r in later]
+        return meta
+
+    def list_drafts(self) -> list[dict]:
+        rows = self._q("SELECT id, root_id, revision, status, part_number, data, created_at,"
+                       " updated_at FROM drafts ORDER BY created_at DESC")
+        out = []
+        for r in rows:
+            d = json.loads(r["data"])
+            out.append({"id": r["id"], "root_id": r["root_id"], "revision": r["revision"],
+                        "status": r["status"], "part_number": r["part_number"],
+                        "part_revision": d["part"]["revision"],
+                        "description": d["part"].get("description", ""),
+                        "created_at": r["created_at"], "updated_at": r["updated_at"]})
+        return out
+
+    def new_revision(self, draft: Draft, actor: str) -> Draft:
+        """Copy a frozen draft into a new, editable revision."""
+        meta = self.draft_meta(draft.id)
+        with self._lock:
+            top = self._db.execute("SELECT MAX(revision) AS r FROM drafts WHERE root_id=?",
+                                   (meta["root_id"],)).fetchone()["r"]
+        rev = int(top) + 1
+        new_id = f"{meta['root_id']}-r{rev}"
+        new = draft.model_copy(update={"id": new_id, "status": DraftStatus.in_review,
+                                       "approved_by": None, "approved_at": None,
+                                       "edits": list(draft.edits)}, deep=True)
+        self.insert_draft(new, root_id=meta["root_id"], revision=rev, parent_id=draft.id)
+        self.audit(new_id, actor, "new_revision", None, draft.id, new_id)
+        self.audit(draft.id, actor, "superseded", None, None, new_id)
+        return new
+
+    # ---------- audit ----------
+
+    def audit(self, draft_id: str, actor: str, action: str, field: str | None = None,
+              old: Any = None, new: Any = None, at: str | None = None) -> dict:
+        rec = {"draft_id": draft_id, "at": at or now(), "actor": actor, "action": action,
+               "field": field, "old": old, "new": new}
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO audit (draft_id, at, actor, action, field, old, new) VALUES (?,?,?,?,?,?,?)",
+                (draft_id, rec["at"], actor, action, field, _j(old), _j(new)))
+            rec["seq"] = cur.lastrowid
+        return rec
+
+    def audit_trail(self, draft_id: str) -> list[dict]:
+        rows = self._q("SELECT * FROM audit WHERE draft_id=? ORDER BY seq", (draft_id,))
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["old"] = None if d["old"] is None else json.loads(d["old"])
+            d["new"] = None if d["new"] is None else json.loads(d["new"])
+            out.append(d)
+        return out
+
+    # ---------- approvals ----------
+
+    def record_approval(self, draft_id: str, user: str, at: str, sha: str, accepted: list[str]) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO approvals (draft_id, approved_by, approved_at, content_sha256,"
+                " accepted) VALUES (?,?,?,?,?)", (draft_id, user, at, sha, json.dumps(accepted)))
+
+    def clear_approval(self, draft_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM approvals WHERE draft_id=?", (draft_id,))
+
+    def get_approval(self, draft_id: str) -> dict | None:
+        rows = self._q("SELECT * FROM approvals WHERE draft_id=?", (draft_id,))
+        if not rows:
+            return None
+        d = dict(rows[0])
+        d["accepted"] = json.loads(d["accepted"])
+        return d
+
+    # ---------- submissions ----------
+
+    def add_submission(self, sub_id: str, filename: str) -> None:
+        t = now()
+        with self._lock:
+            self._db.execute("INSERT INTO submissions (id, state, filename, created_at, updated_at)"
+                             " VALUES (?,?,?,?,?)", (sub_id, "pending", filename, t, t))
+
+    def set_submission(self, sub_id: str, state: str, error: str | None = None) -> None:
+        with self._lock:
+            self._db.execute("UPDATE submissions SET state=?, error=?, updated_at=? WHERE id=?",
+                             (state, error, now(), sub_id))
+
+    def get_submission(self, sub_id: str) -> dict | None:
+        rows = self._q("SELECT * FROM submissions WHERE id=?", (sub_id,))
+        return dict(rows[0]) if rows else None
+
+    def open_submissions(self) -> list[dict]:
+        return [dict(r) for r in self._q(
+            "SELECT * FROM submissions WHERE state != 'done' ORDER BY created_at DESC")]
+
+    # ---------- jobs ----------
+
+    def add_job(self, draft_id: str, backend: str, user: str) -> str:
+        job_id = "job_" + uuid.uuid4().hex[:12]
+        t = now()
+        with self._lock:
+            self._db.execute("INSERT INTO jobs (id, draft_id, backend, state, requested_by,"
+                             " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                             (job_id, draft_id, backend, "queued", user, t, t))
+        return job_id
+
+    def set_job(self, job_id: str, state: str, result: dict | None = None,
+                error: str | None = None) -> None:
+        with self._lock:
+            self._db.execute("UPDATE jobs SET state=?, result=?, error=?, updated_at=? WHERE id=?",
+                             (state, _j(result), error, now(), job_id))
+
+    def get_job(self, job_id: str) -> dict:
+        rows = self._q("SELECT * FROM jobs WHERE id=?", (job_id,))
+        if not rows:
+            raise NotFound(job_id)
+        d = dict(rows[0])
+        d["result"] = None if d["result"] is None else json.loads(d["result"])
+        return d
+
+    def fail_stale(self) -> None:
+        """On startup: work that was in flight when the process died cannot finish."""
+        with self._lock:
+            self._db.execute("UPDATE jobs SET state='failed', error='server restarted during release',"
+                             " updated_at=? WHERE state IN ('queued','running')", (now(),))
+            self._db.execute("UPDATE submissions SET state='failed', error='server restarted while"
+                             " drafting', updated_at=? WHERE state IN ('pending','running')", (now(),))
