@@ -44,9 +44,18 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from mfgr.carbon.base import CarbonBackend
+from mfgr.carbon.mapping import CarbonMapping, approval_record, load_mapping
 from mfgr.model import Characteristic, Operation, PartInput, SamplingRule, ShopConfig
 
 log = logging.getLogger(__name__)
+
+HTTP_NOT_WRITTEN = (
+    "stock line: not written over the API yet (items/createMethodMaterial is not in our checked "
+    "operation table); add the material on the make method in Carbon",
+    "documents: drawing and STEP are not attached over the API (an API key cannot upload files); "
+    "attach them in Carbon's item Files tab",
+)
+"""What a release over the API leaves for a person, reported in every result."""
 
 PLAN_NAME = "Routing inspection plan (mfgr)"
 """Name of the inspection plan we own on each item (Carbon may also auto-create
@@ -179,6 +188,10 @@ class MethodOperationArgs(_Args):
     laborTime: float | None = Field(default=None, ge=0)
     machineUnit: Factor | None = None
     machineTime: float | None = Field(default=None, ge=0)
+    operationSupplierProcessId: str | None = None
+    operationMinimumCost: float | None = Field(default=None, ge=0)
+    operationUnitCost: float | None = Field(default=None, ge=0)
+    operationLeadTime: float | None = Field(default=None, ge=0)
     customFields: dict[str, Any] | None = None
     id: str | None = None
 
@@ -476,6 +489,8 @@ class HttpBackend(CarbonBackend):
         location_id: str | None = None,
         allow_create_resources: bool = False,
         draft_id_custom_field: str | None = None,
+        approval_custom_field: str | None = None,
+        mapping: CarbonMapping | None = None,
         bucket: TokenBucket | None = None,
         transport: httpx.BaseTransport | None = None,
         event_hooks: dict[str, list[Callable]] | None = None,
@@ -495,9 +510,12 @@ class HttpBackend(CarbonBackend):
         self.ambiguity_rounds = ambiguity_rounds
         self.unit_of_measure = unit_of_measure
         self.item_tracking_type = item_tracking_type
-        self.location_id = location_id
-        self.allow_create_resources = allow_create_resources
+        self.mapping = mapping or load_mapping()
+        self.location_id = location_id or self.mapping.location_id
+        self.allow_create_resources = allow_create_resources or self.mapping.create_missing
         self.draft_id_custom_field = draft_id_custom_field
+        self.approval_custom_field = approval_custom_field
+        self._draft: Any = None
         self._rng = rng or random.Random()
         self._sleep = sleep
         self._http = httpx.Client(
@@ -531,12 +549,16 @@ class HttpBackend(CarbonBackend):
         self.close()
 
     def set_release_context(self, *, draft_id: str | None = None, shop: ShopConfig | None = None,
-                            inspection_plan_id: str | None = None, **_: Any) -> None:
+                            inspection_plan_id: str | None = None, draft: Any = None, **_: Any) -> None:
         """Extra facts the base interface does not carry (used by ``release_via_queue``)."""
         self._draft_id = draft_id
         if shop is not None:
             self._wc_kind = {wc.id: wc.kind for wc in shop.work_centers}
         self._inspection_plan_id = inspection_plan_id
+        if draft is not None:
+            self._draft = draft
+        elif draft_id is not None and getattr(self._draft, "id", None) != draft_id:
+            self._draft = None
 
     def _backoff(self, attempt: int) -> float:
         cap = min(self.backoff_cap_s, self.backoff_base_s * (2 ** (attempt - 1)))
@@ -663,36 +685,97 @@ class HttpBackend(CarbonBackend):
         raise CarbonError(f"could not confirm {what} after {self.ambiguity_rounds} rounds; last: {last}")
 
     def _tag(self, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        if not self.draft_id_custom_field or not self._draft_id:
+        out: dict[str, Any] = {}
+        if self.draft_id_custom_field and self._draft_id:
+            out[self.draft_id_custom_field] = self._draft_id
+        if self.approval_custom_field and self._draft is not None:
+            a = approval_record(self._draft)
+            out[self.approval_custom_field] = (f"approved by {a['approved_by']} at {a['approved_at']}; "
+                                               f"draft {a['draft_id']}; sha256 {a['content_hash']}")
+        if not out:
             return None
-        return {self.draft_id_custom_field: self._draft_id, **(extra or {})}
+        return {**out, **(extra or {})}
 
     # ------------------------------------------------------------ shop
 
-    def ensure_shop(self, shop: ShopConfig) -> dict[str, str]:
-        """Map our processes and work centers onto Carbon's by name.
+    def _location(self) -> str:
+        """The location new work centers go into: configured, or the company's only one."""
+        if self.location_id:
+            return self.location_id
+        locs = _rows(self.call("resources/getLocationsList"))
+        if not locs:
+            raise CarbonConfigError("Carbon has no location to put new work centers in")
+        if len(locs) > 1:
+            raise CarbonConfigError(
+                f"Carbon has {len(locs)} locations ({', '.join(str(l.get('name')) for l in locs)}); "
+                "set location_id in the Carbon mapping")
+        self.location_id = locs[0]["id"]
+        return self.location_id
 
-        Returns ``{work_center_id: carbon_id, "process:<process_id>": carbon_id}``.
-        Missing records are created only with ``allow_create_resources=True``
-        (creating master data needs the customer's approval).
+    def _master_diffs(self, what: str, ours: str, row: dict, wants: dict[str, Any]) -> None:
+        for field, want in wants.items():
+            if field not in row or row[field] is None:
+                continue
+            have = row[field]
+            same = _close(float(have), float(want)) if isinstance(want, float) else have == want
+            if not same:
+                self.warnings.append(f"{what} {ours} (Carbon {row.get('id')}): {field} is {have!r} in Carbon, "
+                                     f"{want!r} in our shop config; Carbon kept")
+
+    def ensure_shop(self, shop: ShopConfig) -> dict[str, str]:
+        """Map our processes and work centers onto existing Carbon records.
+
+        The admin's mapping (``mapping.processes`` / ``mapping.work_centers``, our id ->
+        Carbon id) comes first; otherwise a record with the same name is used and a
+        warning asks for it to be mapped. Carbon's names and rates are never changed;
+        differences become warnings. Returns ``{work_center_id: carbon_id,
+        "process:<process_id>": carbon_id}``. Missing records are created only with
+        ``allow_create_resources=True`` or ``mapping.create_missing`` (creating master
+        data needs the customer's approval).
         """
         self._wc_kind = {wc.id: wc.kind for wc in shop.work_centers}
+        self.warnings = []
         out: dict[str, str] = {}
         missing: list[str] = []
 
+        def process_rows() -> list[dict]:
+            return _rows(self.call("resources/getProcessesList"))
+
+        def wc_rows() -> list[dict]:
+            return _rows(self.call("resources/getWorkCentersList"))
+
         def processes() -> dict[str, str]:
-            return {_key(p.get("name")): p["id"] for p in _rows(self.call("resources/getProcessesList"))}
+            return {_key(p.get("name")): p["id"] for p in process_rows()}
 
         def work_centers() -> dict[str, str]:
-            return {_key(w.get("name")): w["id"] for w in _rows(self.call("resources/getWorkCentersList"))}
+            return {_key(w.get("name")): w["id"] for w in wc_rows()}
 
-        procs = processes()
+        def resolve(kind: str, ours: str, name: str, rows: list[dict], mapped: dict[str, str]) -> dict | None:
+            by_id = {r.get("id"): r for r in rows}
+            cid = mapped.get(ours)
+            if cid:
+                if cid not in by_id:
+                    raise CarbonConfigError(f"mapped {kind} {ours} -> {cid} does not exist in Carbon")
+                return by_id[cid]
+            hits = [r for r in rows if _key(r.get("name")) == _key(name)]
+            if len(hits) > 1:
+                raise CarbonConfigError(f"{len(hits)} Carbon {kind}s are named {name!r}; map {ours} by id")
+            if hits:
+                self.warnings.append(f"{kind} {ours} matched Carbon {hits[0].get('id')} by name; "
+                                     "add it to the Carbon mapping")
+                return hits[0]
+            return None
+
+        prows = process_rows()
         seen: set[str] = set()
         for wc in shop.work_centers:
             if wc.process_id in seen:
                 continue
             seen.add(wc.process_id)
-            pid = procs.get(_key(wc.process_name))
+            prow = resolve("process", wc.process_id, wc.process_name, prows, self.mapping.processes)
+            pid = prow["id"] if prow else None
+            if prow is not None:
+                self._master_diffs("process", wc.process_id, prow, {"name": wc.process_name})
             if pid is None and self.allow_create_resources:
                 ptype = {"outside": "Outside Processing", "inspect": "Inspection",
                          "cmm": "Inspection"}.get(wc.kind, "Process")
@@ -707,21 +790,20 @@ class HttpBackend(CarbonBackend):
             else:
                 out[f"process:{wc.process_id}"] = pid
 
-        wcs = work_centers()
-        location: str | None = self.location_id
+        wrows = wc_rows()
         for wc in shop.work_centers:
-            wid = wcs.get(_key(wc.name))
+            wrow = resolve("work center", wc.id, wc.name, wrows, self.mapping.work_centers)
+            wid = wrow["id"] if wrow else None
+            if wrow is not None:
+                self._master_diffs("work center", wc.id, wrow, {
+                    "name": wc.name, "laborRate": float(wc.labor_rate_per_hr),
+                    "machineRate": float(wc.machine_rate_per_hr)})
             pid = out.get(f"process:{wc.process_id}")
             if wid is None and self.allow_create_resources and pid is not None:
-                if location is None:
-                    locs = _rows(self.call("resources/getLocationsList"))
-                    if not locs:
-                        raise CarbonConfigError("Carbon has no location to put new work centers in")
-                    location = locs[0]["id"]
                 args = CreateWorkCenterArgs(
                     name=wc.name, description=f"{wc.kind} work center",
                     defaultStandardFactor="Minutes/Piece", laborRate=wc.labor_rate_per_hr,
-                    machineRate=wc.machine_rate_per_hr, overheadRate=0.0, locationId=location,
+                    machineRate=wc.machine_rate_per_hr, overheadRate=0.0, locationId=self._location(),
                     processes=[pid])
                 wid = self._ensure(
                     f"work center {wc.name!r}",
@@ -827,6 +909,26 @@ class HttpBackend(CarbonBackend):
         return _rows(self.call("items/getMethodOperationsByMakeMethodId",
                                MakeMethodIdArgs(makeMethodId=make_method_id)))
 
+    def _outside_args(self, op: Operation) -> dict[str, Any]:
+        """Supplier process, lead time and costs from the mapping. The API cannot send an empty
+        number, so a value we do not know is left to Carbon's default and flagged."""
+        terms = self.mapping.outside.get(op.work_center_id)
+        where = f"op {op.seq} outside processing ({op.work_center_id})"
+        out: dict[str, Any] = {}
+        if terms is None or not terms.supplier_process_id:
+            self.warnings.append(f"{where}: no supplier process mapped; purchasing must set supplier, "
+                                 "lead time and cost in Carbon")
+            return out
+        out["operationSupplierProcessId"] = terms.supplier_process_id
+        for field, value, label in (("operationLeadTime", terms.lead_days, "lead time"),
+                                    ("operationMinimumCost", terms.minimum_cost, "minimum cost"),
+                                    ("operationUnitCost", terms.unit_cost, "unit cost")):
+            if value is None:
+                self.warnings.append(f"{where}: {label} not in the mapping; Carbon's default stands, check it")
+            else:
+                out[field] = float(value)
+        return out
+
     def _op_args(self, make_method_id: str, op: Operation, wc_map: dict[str, str]) -> dict[str, Any]:
         wc = wc_map.get(op.work_center_id)
         if wc is None:
@@ -851,6 +953,8 @@ class HttpBackend(CarbonBackend):
             machineTime=op.machine_min_per_part, machineUnit="Minutes/Piece")
         if insp:
             args["inspectionDocumentId"] = insp
+        if op_type == "Outside Processing":
+            args.update(self._outside_args(op))
         if (cf := self._tag({"mfgrSeq": op.seq})) is not None:
             args["customFields"] = cf
         return args
@@ -884,6 +988,10 @@ class HttpBackend(CarbonBackend):
             and _close(n["setup_min"], args["setupTime"])
             and _close(n["run_min_per_part"], args["laborTime"])
             and _close(n["machine_min_per_part"], args["machineTime"])
+            and all(row.get(f) == args[f] if f == "operationSupplierProcessId"
+                    else _close(parse_num(row.get(f)), args[f])
+                    for f in ("operationSupplierProcessId", "operationLeadTime",
+                              "operationMinimumCost", "operationUnitCost") if f in args)
         )
 
     def replace_operations(self, make_method_id: str, ops: list[Operation],
@@ -933,6 +1041,9 @@ class HttpBackend(CarbonBackend):
                          lambda a=args: (self.call("items/createMethodOperation",
                                                    MethodOperationArgs(**a)) or {}).get("id"))
 
+        for note in HTTP_NOT_WRITTEN:
+            if note not in self.warnings:
+                self.warnings.append(note)
         return self._verify_ops(make_method_id, wanted)
 
     def _delete_op(self, op_id: str) -> None:
