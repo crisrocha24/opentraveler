@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from test_routing_parts import bracket, compound_block, pmi, shaft, sheet_bracket, v
 
@@ -348,6 +350,9 @@ def test_no_derived_nominal_has_more_than_two_decimals():
             assert abs(c.nominal - round(c.nominal, 2)) < 1e-9, (c.id, c.description, c.nominal)
         for b in c.basic:
             assert all(abs(x - round(x, 2)) < 1e-9 for x in (b.x, b.y, b.z)), (c.id, b)
+        assert not re.search(r"\d\.\d{3}", c.description), c.description  # what the drawing prints
+    for c in _plan(*shaft()).characteristics:
+        assert not re.search(r"\d\.\d{3}", c.description), c.description
     w = next(c for c in plan.characteristics if c.feature_id == "F50" and "width" in c.description)
     assert w.nominal == 5.67 and not w.confidence.ready and any("design dimension" in x for x in w.confidence.reasons)
     fit = next(c for c in plan.characteristics if c.requirement == "Bore dia")
@@ -418,7 +423,7 @@ def test_four_holes_on_a_square_are_a_grid_not_a_bolt_circle():
     plan = _plan(part, geo.model_copy(update={"features": feats}))
     tp = next(c for c in plan.characteristics if "4X through hole true position" in c.description)
     assert "PCD" not in tp.description and "pcd" not in (tp.pattern or {})
-    assert tp.pattern == {"count_x": 2.0, "pitch_x": 32.0, "count_y": 2.0, "pitch_y": 31.99}
+    assert tp.pattern == {"count_x": 2.0, "pitch_x": 32.0, "count_y": 2.0, "pitch_y": 32.0}  # 31.99 snaps to 32
     assert not any("PCD" in c.description for c in plan.characteristics)
     assert len(tp.basic) == 1
 

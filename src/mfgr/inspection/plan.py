@@ -145,7 +145,7 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
         d.append(_Draft(f, "height", "step width", w))
     elif k == K.turned_diameter:
         dia, L = _p(f, "diameter"), _p(f, "length")
-        d.append(_Draft(f, "outside_diameter", f"dia {dia:.3f}" if dia else "dia", dia, primary=True))
+        d.append(_Draft(f, "outside_diameter", f"dia {dia:.2f}" if dia else "dia", dia, primary=True))
         if L:
             d.append(_Draft(f, "outside_size", f"length {L:g}", L))
     elif k == K.chamfer:
@@ -581,6 +581,12 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
                f"{name} true position {sym}{zone_val:g} | {' | '.join(refs)}{tail}", 0.0,
                default_kind="zone", feature_ids=[f.id for f in fs], zone=zone, datum_refs=refs,
                basic=basic, ref_size=dist, count=len(fs) if len(fs) > 1 else None)
+    if pattern is not None:
+        for key in [k for k in pattern if k.startswith(("pcd", "pitch_")) and pattern[k] is not None]:
+            pattern[key] = round(_snap(pattern[key]), NOMINAL_DP)
+            if abs(pattern[key] / SNAP_STEP - round(pattern[key] / SNAP_STEP)) > 1e-6:
+                d.reasons.append(f"pattern {key.replace('_', ' ')} {pattern[key]:g} from the model is not a clean "
+                                 "design value; confirm against the print")
     d.pattern = pattern
     if odd:
         d.reasons.append(f"basic location from the model is not a design dimension (more than {NOMINAL_DP} "
