@@ -152,6 +152,8 @@ class Gdt:
             x = min(xs, key=lambda q: min(abs(q - bb[0]), abs(q - bb[2])))
         # the face line itself (the cylinder ends short of it by the chamfer)
         outward = -1.0 if x == fl[1] else 1.0
+        self._face_out = outward
+        self._face_top = ya + fl[3]
         best = None
         for x1, y1, x2, y2 in f.lines_v:
             if abs(x1 - x2) > 1e-6 or max(y1, y2) <= ya + 1e-3:
@@ -286,7 +288,14 @@ class Gdt:
                 if pt is None:
                     continue
                 val = Fcf(0.0, unit="gdt", sym=sym, tol=tol, datums=ref, chars=[c])
-                self._frame_callout("front", pt, [[val]], "face")
+                top = getattr(self, "_face_top", None)
+                if top is not None:
+                    # on an extension line of the face, beyond the rim: it reads as the face,
+                    # never as the outside diameter at the corner (Y14.5 7.4)
+                    self.b.thread_lines.append(("front", (pt[0], top + 1.0), (pt[0], top + 9.0)))
+                    pt = (pt[0], top + 5.0)
+                a = self._frame_callout("front", pt, [[val]], "face")
+                a.cone = (0.5 * getattr(self, "_face_out", -1.0), 0.87, 50.0)
                 self.placed.append(c)
                 continue
             if kind == "flatness":

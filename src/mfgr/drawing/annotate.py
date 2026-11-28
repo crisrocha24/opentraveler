@@ -521,7 +521,14 @@ class Builder:
                 lines = [[val]]
                 if self._is_thread_undercut(r, x0, x1, sections):
                     lines.append(["THREAD UNDERCUT DIN 76"])
-                self.add(Ann(self.nid("L"), "callout", "front", lines, target=((x0 + x1) / 2, ya + r),
+                tx = (x0 + x1) / 2
+                ks = [k for f2 in self.geo.features if f2.kind == FeatureKind.slot and P(f2.params, "keyway")
+                      and not P(f2.params, "internal") and f2.location is not None
+                      for k in [fv.project(_vec(f2.location))[0]] if x0 <= k <= x1]
+                if ks and abs(tx - ks[0]) < 0.15 * (x1 - x0):
+                    # off the keyseat's centre line: one leader, one extension line, no pile-up there
+                    tx = x0 + 0.3 * (x1 - x0) if ks[0] > (x0 + x1) / 2 else x0 + 0.7 * (x1 - x0)
+                self.add(Ann(self.nid("L"), "callout", "front", lines, target=(tx, ya + r),
                              target_r=0.0))
         # axial lengths: chain between steps + overall
         xs = sorted({round(b[0], 3), round(b[2], 3)} | {s for s in steps})
@@ -938,8 +945,12 @@ class Builder:
         off = min(min(a % 90.0, 90.0 - a % 90.0) for a in angs)
         if off > 0.5:
             first = min(angs, key=lambda a: a if a <= 90 else a + 360)
-            # dimensioned as an angle from the horizontal centre line, inside the bolt circle
-            self.angle_dims.append((view.name, cx, cy, 0.0, first, max(0.6 * r, r - 9.0)))
+            if self.o.family == "rotational":
+                # dimensioned as an angle from the horizontal centre line, inside the bolt circle
+                self.angle_dims.append((view.name, cx, cy, 0.0, first, max(0.6 * r, r - 9.0)))
+            else:
+                # a prismatic part's view is crowded with hidden detail: keep the reference as a note
+                out.append([f"{num(round(first, 2))}° FROM HORIZ CL"])
         # the circle centre is located unless a feature already sits on it
         if not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in pos_pts) and \
                 not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in self.hole_pts.get(view.name, [])
@@ -967,6 +978,13 @@ class Builder:
         if P(p, "keyway") and ft.id in self.removed:
             self._across_in_section(ft, self.removed[ft.id], P(p, "depth"), P(p, "shaft_diameter") or 0,
                                     P(p, "width") or 0, keyseat=True)
+            fv = self.views.get("front")
+            if fv is not None and ft.location is not None:
+                # the keyseat's own centre line across it: its axial location is read to this line
+                kx, ky = fv.project(_vec(ft.location))
+                hw = (P(p, "width") or 0) / 2 + 3.0
+                self.centerlines.append(("front", (kx, ky - hw), (kx, ky + hw)))
+                self.keyseat_x = getattr(self, "keyseat_x", []) + [kx]
             return [["KEYSEAT ", Val(P(p, "width"), feature_ids=fid), " WIDE X ",
                      Val(P(p, "length"), feature_ids=fid), " LONG"]]
         if P(p, "keyway"):
