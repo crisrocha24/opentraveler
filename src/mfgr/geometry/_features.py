@@ -1,0 +1,646 @@
+"""Rule-based feature recognition on the face records built in `_occ`.
+
+Each recognizer claims the faces it uses (``ctx.used``) so later passes do not
+re-interpret them. Order: holes -> (rotational: turned diameters | sheet: bends |
+prismatic: pockets/slots/steps) -> chamfers -> fillets -> outer profile -> planar faces.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from mfgr.model import FeatureKind
+
+from ._occ import (
+    LIN_TOL,
+    AxisLine,
+    EdgeRec,
+    FaceRec,
+    angle_between,
+    classify_point,
+    neighbors,
+    outer_wire_area,
+    parallel,
+    perpendicular,
+    ray_blocked,
+    unit,
+)
+
+TWO_PI = 2.0 * math.pi
+K_FACTOR = 0.44  # neutral-axis factor for flat-pattern estimates
+
+# metric coarse tap drills -> nominal thread size (flag only, never asserted as a thread)
+TAP_DRILLS = {2.5: 3, 3.3: 4, 4.2: 5, 5.0: 6, 6.8: 8, 8.5: 10, 10.2: 12, 12.0: 14, 14.0: 16, 17.5: 20}
+
+
+@dataclass
+class RawFeature:
+    kind: FeatureKind
+    face_ids: list[int]
+    params: dict[str, float] = field(default_factory=dict)
+    axis: np.ndarray | None = None
+    location: np.ndarray | None = None
+
+
+@dataclass
+class SheetInfo:
+    thickness: float
+    paired_fraction: float
+    pairs: list[tuple[int, int]]
+    bends: list[tuple[int, int]]  # (inner concave cylinder, outer convex cylinder)
+
+
+@dataclass
+class Ctx:
+    shape: object
+    recs: list[FaceRec]
+    edges: dict[int, EdgeRec]
+    bb_min: np.ndarray
+    bb_max: np.ndarray
+    used: set[int] = field(default_factory=set)
+    feats: list[RawFeature] = field(default_factory=list)
+    nb: dict[int, set[int]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.nb = {r.idx: neighbors(r, self.edges) for r in self.recs}
+
+    @property
+    def size(self) -> np.ndarray:
+        return self.bb_max - self.bb_min
+
+    @property
+    def max_dim(self) -> float:
+        return float(max(self.size))
+
+    @property
+    def mid_dim(self) -> float:
+        return float(sorted(self.size)[1])
+
+    @property
+    def primary_axis(self) -> np.ndarray:
+        """Direction of the smallest bbox extent (plate thickness / setup direction)."""
+        k = int(np.argmin(self.size))
+        a = np.zeros(3)
+        a[k] = 1.0
+        return a
+
+    def add(self, f: RawFeature) -> None:
+        self.feats.append(f)
+        self.used.update(f.face_ids)
+
+
+# ---------------------------------------------------------------- helpers
+
+def _full_cylinder(faces: list[FaceRec]) -> bool:
+    r = faces[0].radius
+    t0 = min(f.t_range[0] for f in faces)
+    t1 = max(f.t_range[1] for f in faces)
+    length = t1 - t0
+    if length <= LIN_TOL:
+        return False
+    return sum(f.area for f in faces) >= 0.98 * TWO_PI * r * length
+
+
+def _group_coaxial(faces: list[FaceRec]) -> list[list[FaceRec]]:
+    """Group by (axis line, radius), then split into contiguous axial runs."""
+    groups: list[list[FaceRec]] = []
+    for f in faces:
+        for g in groups:
+            if g[0].axis.same(f.axis) and abs(g[0].radius - f.radius) < LIN_TOL:
+                g.append(f)
+                break
+        else:
+            groups.append([f])
+    runs: list[list[FaceRec]] = []
+    for g in groups:
+        g.sort(key=lambda r: (r.t_range[0], r.idx))
+        cur = [g[0]]
+        hi = g[0].t_range[1]
+        for f in g[1:]:
+            if f.t_range[0] <= hi + LIN_TOL:
+                cur.append(f)
+                hi = max(hi, f.t_range[1])
+            else:
+                runs.append(cur)
+                cur, hi = [f], f.t_range[1]
+        runs.append(cur)
+    return runs
+
+
+def _t_span(faces: list[FaceRec]) -> tuple[float, float]:
+    return min(f.t_range[0] for f in faces), max(f.t_range[1] for f in faces)
+
+
+def _plane_all_circles_on(rec: FaceRec, line: AxisLine, edges: dict[int, EdgeRec]) -> bool:
+    for k in rec.edges:
+        e = edges[k]
+        if e.kind == "degenerate":
+            continue
+        if e.kind != "circle" or e.circle_axis is None or not e.circle_axis.same(line):
+            return False
+    return True
+
+
+def _r(v) -> float:
+    return round(float(v), 6)
+
+
+# ---------------------------------------------------------------- holes
+
+@dataclass
+class _Seg:
+    line: AxisLine
+    radius: float
+    t0: float
+    t1: float
+    faces: list[FaceRec]
+
+
+def find_holes(ctx: Ctx) -> None:
+    cyl = [r for r in ctx.recs if r.stype == "cylinder" and r.concave and r.idx not in ctx.used]
+    segs = [
+        _Seg(run[0].axis, run[0].radius, *_t_span(run), run)
+        for run in _group_coaxial(cyl)
+        if _full_cylinder(run)
+    ]
+    # stacks: coaxial segments touching end to end (counterbores, stepped holes)
+    by_line: list[list[_Seg]] = []
+    for s in segs:
+        for g in by_line:
+            if g[0].line.same(s.line):
+                g.append(s)
+                break
+        else:
+            by_line.append([s])
+    stacks: list[list[_Seg]] = []
+    for g in by_line:
+        g.sort(key=lambda s: s.t0)
+        cur = [g[0]]
+        for s in g[1:]:
+            if abs(s.t0 - cur[-1].t1) < LIN_TOL:
+                cur.append(s)
+            else:
+                stacks.append(cur)
+                cur = [s]
+        stacks.append(cur)
+    for st in stacks:
+        _emit_hole(ctx, st)
+
+
+def _closure(ctx: Ctx, line: AxisLine, t_end: float, outward: float, cand: set[int]):
+    """Face closing the stack at t_end (blind floor or drill point), or None if open."""
+    q = line.at(t_end)
+    for j in sorted(cand):
+        c = ctx.recs[j]
+        if c.stype == "plane" and parallel(c.normal, line.dv) and abs(line.t(c.point) - t_end) < LIN_TOL:
+            if classify_point(c.face, q) == "in":
+                return c
+        if c.stype == "cone" and c.axis is not None and c.axis.same(line) and c.r_range[0] < 1e-3:
+            t0, t1 = c.t_range
+            if outward > 0 and abs(t0 - t_end) < LIN_TOL and t1 > t_end:
+                return c
+            if outward < 0 and abs(t1 - t_end) < LIN_TOL and t0 < t_end:
+                return c
+    return None
+
+
+def _emit_hole(ctx: Ctx, st: list[_Seg]) -> None:
+    line = st[0].line
+    seg_faces = {f.idx for s in st for f in s.faces}
+    cand: set[int] = set()
+    for i in seg_faces:
+        cand |= ctx.nb[i]
+    cand -= seg_faces
+    cand -= ctx.used
+    t0, t1 = st[0].t0, st[-1].t1
+    close0 = _closure(ctx, line, t0, -1.0, cand)
+    close1 = _closure(ctx, line, t1, +1.0, cand)
+    if close0 is not None and close1 is not None:
+        return  # enclosed void, not a machinable hole
+    through = close0 is None and close1 is None
+    if through:
+        # open toward the counterbore side; a plain through hole points along +axis
+        open_hi = len(st) == 1 or st[-1].radius > st[0].radius
+    else:
+        open_hi = close1 is None
+    ordered = list(reversed(st)) if open_hi else list(st)  # from the opening inward
+    t_open = t1 if open_hi else t0
+    axis = line.dv if open_hi else -line.dv
+    face_ids = sorted(seg_faces)
+    # counterbore floors (annular planes at internal junctions)
+    for a, b in zip(st, st[1:]):
+        tj = a.t1
+        for j in sorted(cand):
+            c = ctx.recs[j]
+            if (
+                c.stype == "plane"
+                and parallel(c.normal, line.dv)
+                and abs(line.t(c.point) - tj) < LIN_TOL
+                and _plane_all_circles_on(c, line, ctx.edges)
+            ):
+                face_ids.append(j)
+    closer = close0 if close0 is not None else close1
+    params: dict[str, float] = {}
+    radii = [s.radius for s in ordered]
+    decreasing = all(radii[k] > radii[k + 1] + LIN_TOL for k in range(len(radii) - 1))
+    if len(ordered) == 1 or not decreasing:
+        kind = FeatureKind.through_hole if through else FeatureKind.blind_hole
+        rmin = min(radii)
+        params["diameter"] = _r(2 * rmin)
+        params["depth"] = _r(t1 - t0)
+        if len(ordered) > 1:
+            params["stepped"] = 1.0
+        d = round(2 * rmin, 2)
+        for drill, m in TAP_DRILLS.items():
+            if abs(d - drill) < 0.051:
+                params["tap_drill_for_M"] = float(m)
+    else:
+        kind = FeatureKind.counterbore
+        params["cbore_diameter"] = _r(2 * ordered[0].radius)
+        params["cbore_depth"] = _r(ordered[0].t1 - ordered[0].t0)
+        params["diameter"] = _r(2 * ordered[-1].radius)
+        params["depth"] = _r(sum(s.t1 - s.t0 for s in ordered[1:]))
+        params["through"] = 1.0 if through else 0.0
+        for k, s in enumerate(ordered[1:-1], start=2):
+            params[f"step{k}_diameter"] = _r(2 * s.radius)
+            params[f"step{k}_depth"] = _r(s.t1 - s.t0)
+    if closer is not None:
+        face_ids.append(closer.idx)
+        if closer.stype == "cone":
+            params["point_angle_deg"] = _r(math.degrees(2 * closer.semi_angle))
+    ctx.add(RawFeature(kind, sorted(set(face_ids)), params, axis, line.at(t_open)))
+
+
+# ---------------------------------------------------------------- prismatic depressions
+
+def _walls(ctx: Ctx, F: FaceRec) -> list[int]:
+    out = []
+    for j in sorted(ctx.nb[F.idx]):
+        if j in ctx.used:
+            continue
+        W = ctx.recs[j]
+        if W.stype == "plane" and perpendicular(W.normal, F.normal, 1e-3):
+            pass
+        elif W.stype == "cylinder" and parallel(W.axis.dv, F.normal, 1e-3):
+            pass
+        else:
+            continue
+        if float(np.dot(W.centroid - F.point, F.normal)) > LIN_TOL:
+            out.append(j)
+    return out
+
+
+def _in_plane_extent(ctx: Ctx, F: FaceRec) -> tuple[float, float, np.ndarray]:
+    lines = [ctx.edges[k] for k in F.outer_edges if ctx.edges[k].kind == "line"]
+    if lines:
+        u = unit(max(lines, key=lambda e: e.length).direction)
+    else:
+        u = unit(np.cross(F.normal, [1.0, 0, 0]))
+        if np.linalg.norm(u) < 0.5:
+            u = unit(np.cross(F.normal, [0, 1.0, 0]))
+    v = unit(np.cross(F.normal, u))
+    pts = [p for k in F.outer_edges for p in ctx.edges[k].samples] or F.vertices
+    pu = [float(np.dot(p, u)) for p in pts]
+    pv = [float(np.dot(p, v)) for p in pts]
+    return max(pu) - min(pu), max(pv) - min(pv), u
+
+
+def find_depressions(ctx: Ctx) -> None:
+    prim = ctx.primary_axis
+    cands = []
+    for F in ctx.recs:
+        if F.stype != "plane" or F.idx in ctx.used:
+            continue
+        ws = _walls(ctx, F)
+        if ws:
+            cands.append((F, ws))
+    cands.sort(key=lambda c: (-round(abs(float(np.dot(c[0].normal, prim))), 6), -round(c[0].area, 6), c[0].idx))
+    claimed: set[int] = set()
+    for F, ws in cands:
+        if F.idx in claimed or F.idx in ctx.used:
+            continue
+        ws = [w for w in ws if w not in claimed and w not in ctx.used]
+        if not ws:
+            continue
+        if ray_blocked(ctx.shape, F.point, F.normal):
+            continue
+        wall_set = set(ws)
+        walled = sum(ctx.edges[k].length for k in F.outer_edges if wall_set & set(ctx.edges[k].faces))
+        perim = sum(ctx.edges[k].length for k in F.outer_edges)
+        closed = perim > 0 and walled >= 0.999 * perim
+        depth = max(
+            float(np.dot(v - F.point, F.normal)) for w in ws for v in ctx.recs[w].vertices
+        ) if any(ctx.recs[w].vertices for w in ws) else 0.0
+        a, b, u = _in_plane_extent(ctx, F)
+        length, width = max(a, b), min(a, b)
+        planes = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "plane"]
+        cyls = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "cylinder"]
+        params = {"length": _r(length), "width": _r(width), "depth": _r(depth)}
+        opposed = (
+            len(planes) == 2 and float(np.dot(planes[0].normal, planes[1].normal)) < -1 + 1e-6
+        )
+        if opposed:
+            gap = abs(float(np.dot(planes[1].point - planes[0].point, planes[0].normal)))
+        if closed:
+            if opposed and len(cyls) == 2 and all(abs(c.radius - gap / 2) < LIN_TOL for c in cyls):
+                kind = FeatureKind.slot
+                params["width"] = _r(gap)
+            else:
+                kind = FeatureKind.pocket
+                if cyls:
+                    params["corner_radius"] = _r(min(c.radius for c in cyls))
+        elif opposed and not cyls:
+            kind = FeatureKind.slot
+            params["width"] = _r(gap)
+            # slot length runs along the walls
+            wdir = unit(np.cross(planes[0].normal, F.normal))
+            pts = [p for k in F.outer_edges for p in ctx.edges[k].samples]
+            if pts:
+                proj = [float(np.dot(p, wdir)) for p in pts]
+                params["length"] = _r(max(proj) - min(proj))
+        else:
+            kind = FeatureKind.step
+        claimed |= {F.idx, *ws}
+        ctx.add(RawFeature(kind, sorted({F.idx, *ws}), params, F.normal.copy(), F.centroid.copy()))
+
+
+# ---------------------------------------------------------------- chamfers / fillets
+
+def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
+    for C in ctx.recs:
+        if C.idx in ctx.used:
+            continue
+        if C.stype == "cone" and C.axis is not None:
+            dt = C.t_range[1] - C.t_range[0]
+            dr = C.r_range[1] - C.r_range[0]
+            slant = math.hypot(dt, dr)
+            if slant <= 0.15 * ctx.max_dim and dt <= max(C.r_range[1], LIN_TOL) and C.r_range[0] > 1e-3:
+                tm = 0.5 * (C.t_range[0] + C.t_range[1])
+                params = {
+                    "size": _r(dt),
+                    "radial": _r(dr),
+                    "angle_deg": _r(math.degrees(C.semi_angle)),
+                    "diameter": _r(2 * C.r_range[1]),
+                }
+                ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.axis.dv, C.axis.at(tm)))
+            continue
+        if not planar or C.stype != "plane":
+            continue
+        lines = sorted(
+            (ctx.edges[k] for k in C.outer_edges if ctx.edges[k].kind == "line"),
+            key=lambda e: (-e.length, e.idx),
+        )
+        if len(lines) < 2:
+            continue
+        e1, e2 = lines[0], lines[1]
+        if not parallel(e1.direction, e2.direction, 1e-3):
+            continue
+        off = e2.mid - e1.mid
+        w = float(np.linalg.norm(off - np.dot(off, e1.direction) * e1.direction))
+        L = e1.length
+        if w <= LIN_TOL or w > 0.5 * L or w > 0.1 * ctx.max_dim + 1.0:
+            continue
+        others = []
+        for e in (e1, e2):
+            nb = [j for j in e.faces if j != C.idx]
+            if len(nb) != 1:
+                break
+            others.append(ctx.recs[nb[0]])
+        if len(others) != 2 or any(o.stype != "plane" for o in others):
+            continue
+        A, B = others
+        phi = angle_between(A.normal, B.normal)
+        ta, tb = angle_between(A.normal, C.normal), angle_between(C.normal, B.normal)
+        if not (math.radians(30) <= phi <= math.radians(150)):
+            continue
+        if abs(ta + tb - phi) > 1e-3 or ta < math.radians(5) or tb < math.radians(5):
+            continue
+        if float(np.dot(A.centroid - C.point, C.normal)) >= 0 or float(np.dot(B.centroid - C.point, C.normal)) >= 0:
+            continue
+        s = math.sin(phi)
+        params = {
+            "width": _r(w),
+            "length": _r(L),
+            "leg_a": _r(w * math.sin(tb) / s),
+            "leg_b": _r(w * math.sin(ta) / s),
+            "angle_deg": _r(math.degrees(ta)),
+        }
+        ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.normal.copy(), C.centroid.copy()))
+
+
+def find_fillets(ctx: Ctx) -> None:
+    for F in ctx.recs:
+        if F.idx in ctx.used:
+            continue
+        if F.stype == "cylinder":
+            if _full_cylinder([F]) or F.radius > 0.2 * ctx.mid_dim or F.u_span > math.pi + 1e-3:
+                continue
+            params = {
+                "radius": _r(F.radius),
+                "angle_deg": _r(math.degrees(F.u_span)),
+                "length": _r(F.t_range[1] - F.t_range[0]),
+                "concave": 1.0 if F.concave else 0.0,
+            }
+            ctx.add(RawFeature(FeatureKind.fillet, [F.idx], params, F.axis.dv, F.centroid.copy()))
+        elif F.stype == "torus":
+            params = {"radius": _r(F.minor_radius), "concave": 1.0 if F.concave else 0.0}
+            ctx.add(RawFeature(FeatureKind.fillet, [F.idx], params, F.axis.dv, F.centroid.copy()))
+        elif F.stype == "sphere" and F.radius <= 0.2 * ctx.mid_dim:
+            ctx.add(RawFeature(FeatureKind.fillet, [F.idx], {"radius": _r(F.radius)}, None, F.centroid.copy()))
+
+
+# ---------------------------------------------------------------- outer profile / planar faces
+
+def _extent_along(rec: FaceRec, d: np.ndarray) -> float:
+    if not rec.vertices:
+        return 0.0
+    p = [float(np.dot(v, d)) for v in rec.vertices]
+    return max(p) - min(p)
+
+
+def find_outer_profile(ctx: Ctx) -> None:
+    ax = ctx.primary_axis
+    ids, perim = [], 0.0
+    for F in ctx.recs:
+        side = (F.stype == "plane" and perpendicular(F.normal, ax, 1e-3)) or (
+            F.stype == "cylinder" and parallel(F.axis.dv, ax, 1e-3) and not F.concave
+        )
+        if not side:
+            continue
+        h = _extent_along(F, ax)
+        if h <= LIN_TOL:
+            continue
+        if F.idx in ctx.used:
+            if F.stype == "cylinder" and any(f.kind == FeatureKind.fillet and F.idx in f.face_ids for f in ctx.feats):
+                perim += F.area / h  # rounded corners still count toward the cut length
+            continue
+        if ray_blocked(ctx.shape, F.point, F.normal):
+            continue
+        ids.append(F.idx)
+        perim += F.area / h
+    if not ids:
+        return
+    other = [k for k in range(3) if ax[k] == 0]
+    s = ctx.size
+    a, b = sorted((float(s[other[0]]), float(s[other[1]])), reverse=True)
+    params = {"length": _r(a), "width": _r(b), "height": _r(float(np.dot(s, ax))), "perimeter": _r(perim)}
+    center = 0.5 * (ctx.bb_min + ctx.bb_max)
+    ctx.add(RawFeature(FeatureKind.outer_profile, ids, params, ax.copy(), center))
+
+
+def find_planar_extremes(ctx: Ctx, axis: np.ndarray) -> None:
+    lo = float(np.dot(ctx.bb_min, axis))
+    hi = float(np.dot(ctx.bb_max, axis))
+    if lo > hi:
+        lo, hi = hi, lo
+    for F in ctx.recs:
+        if F.idx in ctx.used or F.stype != "plane" or not parallel(F.normal, axis, 1e-3):
+            continue
+        t = float(np.dot(F.point, unit(axis)))
+        if abs(t - lo) < LIN_TOL or abs(t - hi) < LIN_TOL:
+            ctx.add(RawFeature(FeatureKind.planar_face, [F.idx], {"area": _r(F.area)}, F.normal.copy(), F.centroid.copy()))
+
+
+# ---------------------------------------------------------------- rotational
+
+def rotational_axis(ctx: Ctx) -> AxisLine | None:
+    total = sum(r.area for r in ctx.recs) or 1.0
+    lines: list[AxisLine] = []
+    for r in ctx.recs:
+        if r.axis is not None and not any(r.axis.same(L) for L in lines):
+            lines.append(r.axis)
+    best, best_frac = None, 0.0
+    for L in lines:
+        has_outer = False
+        ok = 0.0
+        for r in ctx.recs:
+            if r.stype in ("cylinder", "cone", "torus") and r.axis.same(L):
+                ok += r.area
+                has_outer |= r.stype == "cylinder" and not r.concave
+            elif r.stype == "sphere" and r.center is not None and np.linalg.norm(L.radial(r.center)) < LIN_TOL:
+                ok += r.area
+            elif r.stype == "plane" and parallel(r.normal, L.dv) and _plane_all_circles_on(r, L, ctx.edges):
+                ok += r.area
+        frac = ok / total
+        if has_outer and frac > best_frac + 1e-9:
+            best, best_frac = L, frac
+    return best if best_frac >= 0.85 else None
+
+
+def find_turned(ctx: Ctx, line: AxisLine) -> None:
+    outer = [
+        r for r in ctx.recs
+        if r.stype == "cylinder" and not r.concave and r.axis.same(line) and r.idx not in ctx.used
+    ]
+    for run in _group_coaxial(outer):
+        t0, t1 = _t_span(run)
+        params = {"diameter": _r(2 * run[0].radius), "length": _r(t1 - t0)}
+        ctx.add(RawFeature(FeatureKind.turned_diameter, sorted(f.idx for f in run), params, line.dv, line.at(0.5 * (t0 + t1))))
+
+
+# ---------------------------------------------------------------- sheet metal
+
+def sheet_analysis(ctx: Ctx) -> SheetInfo | None:
+    planes = [r for r in ctx.recs if r.stype == "plane"]
+    best_pair: dict[int, tuple[float, int]] = {}
+    for A in planes:
+        for B in planes:
+            if B.idx == A.idx or float(np.dot(A.normal, B.normal)) > -1 + 1e-6:
+                continue
+            d = float(np.dot(A.point - B.point, A.normal))
+            if d <= LIN_TOL:
+                continue
+            q = B.point + d * A.normal  # B's interior point projected onto A
+            if classify_point(A.face, q) == "out":
+                continue
+            if A.idx not in best_pair or d < best_pair[A.idx][0] - 1e-9:
+                best_pair[A.idx] = (d, B.idx)
+    by_t: dict[float, set[int]] = {}
+    for a, (d, b) in best_pair.items():
+        if best_pair.get(b, (None, None))[1] != a:
+            continue  # mutual pairs only
+        key = round(d, 3)
+        by_t.setdefault(key, set()).update((a, b))
+    if not by_t:
+        return None
+    t = max(by_t, key=lambda k: (sum(ctx.recs[i].area for i in by_t[k]), -k))
+    paired = by_t[t]
+    pairs = sorted({tuple(sorted((a, best_pair[a][1]))) for a in paired})
+    inner = [r for r in ctx.recs if r.stype == "cylinder" and r.concave and not _full_cylinder([r])]
+    outer = [r for r in ctx.recs if r.stype == "cylinder" and not r.concave and not _full_cylinder([r])]
+    bends = []
+    for i in inner:
+        for o in outer:
+            if (
+                o.axis.same(i.axis)
+                and abs(o.radius - i.radius - t) < 2 * LIN_TOL
+                and abs(o.u_span - i.u_span) < 1e-3
+                and min(i.t_range[1], o.t_range[1]) - max(i.t_range[0], o.t_range[0]) > LIN_TOL
+            ):
+                bends.append((i.idx, o.idx))
+                break
+    total = sum(r.area for r in ctx.recs) or 1.0
+    area = sum(ctx.recs[i].area for i in paired) + sum(ctx.recs[i].area + ctx.recs[o].area for i, o in bends)
+    return SheetInfo(thickness=float(t), paired_fraction=area / total, pairs=pairs, bends=bends)
+
+
+def is_sheet(info: SheetInfo | None, ctx: Ctx) -> bool:
+    if info is None:
+        return False
+    if info.thickness > 0.1 * ctx.mid_dim:
+        return False
+    if info.bends:
+        return info.paired_fraction >= 0.75
+    return info.thickness <= 3.0 and info.paired_fraction >= 0.85
+
+
+def find_bends(ctx: Ctx, info: SheetInfo) -> None:
+    for i, o in info.bends:
+        I = ctx.recs[i]
+        t0 = max(I.t_range[0], ctx.recs[o].t_range[0])
+        t1 = min(I.t_range[1], ctx.recs[o].t_range[1])
+        params = {
+            "inner_radius": _r(I.radius),
+            "thickness": _r(info.thickness),
+            "angle_deg": _r(math.degrees(I.u_span)),
+            "length": _r(t1 - t0),
+        }
+        ctx.add(RawFeature(FeatureKind.bend, [i, o], params, I.axis.dv, I.axis.at(0.5 * (t0 + t1))))
+
+
+def find_sheet_profile(ctx: Ctx, info: SheetInfo) -> None:
+    """Cut edges: faces that are neither sheet surfaces nor bends nor holes."""
+    skip = {i for p in info.pairs for i in p} | {i for b in info.bends for i in b}
+    ids = [r.idx for r in ctx.recs if r.idx not in skip and r.idx not in ctx.used]
+    if not ids:
+        return
+    perim = sum(ctx.recs[i].area for i in ids) / info.thickness
+    holes = sum(
+        math.pi * f.params.get("diameter", 0.0)
+        for f in ctx.feats
+        if f.kind in (FeatureKind.through_hole, FeatureKind.counterbore)
+    )
+    params = {"perimeter": _r(perim), "hole_perimeter": _r(holes), "thickness": _r(info.thickness)}
+    ctx.add(RawFeature(FeatureKind.outer_profile, ids, params, None, 0.5 * (ctx.bb_min + ctx.bb_max)))
+
+
+def flat_pattern(ctx: Ctx, info: SheetInfo) -> tuple[float, float]:
+    """Flat blank (length, width) estimate using the neutral-axis K factor."""
+    side = 0.0
+    for a, b in info.pairs:
+        side += 0.5 * (outer_wire_area(ctx.recs[a].face) + outer_wire_area(ctx.recs[b].face))
+    for i, o in info.bends:
+        I = ctx.recs[i]
+        side += I.u_span * (I.radius + K_FACTOR * info.thickness) * (I.t_range[1] - I.t_range[0])
+    axes = [ctx.recs[i].axis.dv for i, _ in info.bends]
+    if axes and all(parallel(a, axes[0], 1e-3) for a in axes):
+        d = axes[0]
+        p = [float(np.dot(v, d)) for r in ctx.recs for v in r.vertices]
+        width = max(p) - min(p)
+        if width > LIN_TOL:
+            return side / width, width
+    s = sorted(ctx.size, reverse=True)
+    return float(s[0]), float(s[1])

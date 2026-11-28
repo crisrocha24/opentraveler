@@ -1,0 +1,397 @@
+"""Low-level OCCT helpers (via OCP). Everything that touches OCP directly lives here
+or in the recognizers, so the rest of the module works on plain numpy data.
+
+Face numbering: face id ``i`` is index ``i + 1`` of ``TopExp.MapShapes(shape, FACE)``
+on the shape returned by :func:`load_step`. That order is the B-rep traversal order
+and is deterministic for a given file. The viewer (GLB node ``face_<i>``) and the
+drawing module use the same numbering through :func:`face_list`.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepClass import BRepClass_FaceClassifier
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepLProp import BRepLProp_SLProps
+from OCP.BRepTools import BRepTools
+from OCP.Bnd import Bnd_Box
+from OCP.GeomAbs import (
+    GeomAbs_Circle,
+    GeomAbs_Cone,
+    GeomAbs_Cylinder,
+    GeomAbs_Line,
+    GeomAbs_Plane,
+    GeomAbs_Sphere,
+    GeomAbs_Torus,
+)
+from OCP.GProp import GProp_GProps
+from OCP.gp import gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d
+from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+from OCP.TopAbs import (
+    TopAbs_EDGE,
+    TopAbs_FACE,
+    TopAbs_IN,
+    TopAbs_ON,
+    TopAbs_REVERSED,
+    TopAbs_SOLID,
+    TopAbs_VERTEX,
+)
+from OCP.TopExp import TopExp, TopExp_Explorer
+from OCP.TopoDS import TopoDS
+from OCP.TopTools import TopTools_IndexedMapOfShape
+
+ANG_TOL = 1e-4  # rad, for parallel / perpendicular tests
+LIN_TOL = 1e-3  # mm
+
+
+# ---------------------------------------------------------------- vectors
+
+def vec(p) -> np.ndarray:
+    return np.array([p.X(), p.Y(), p.Z()], dtype=float)
+
+
+def unit(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / n if n > 0 else v
+
+
+def canon_dir(d: np.ndarray) -> np.ndarray:
+    """Direction with a fixed sign: first significant component positive."""
+    d = unit(np.asarray(d, dtype=float))
+    for c in d:
+        if abs(c) > 1e-6:
+            return d if c > 0 else -d
+    return d
+
+
+def parallel(a: np.ndarray, b: np.ndarray, tol: float = ANG_TOL) -> bool:
+    return float(np.linalg.norm(np.cross(unit(a), unit(b)))) < tol
+
+
+def perpendicular(a: np.ndarray, b: np.ndarray, tol: float = ANG_TOL) -> bool:
+    return abs(float(np.dot(unit(a), unit(b)))) < tol
+
+
+def angle_between(a: np.ndarray, b: np.ndarray) -> float:
+    c = float(np.clip(np.dot(unit(a), unit(b)), -1.0, 1.0))
+    return math.acos(c)
+
+
+@dataclass(frozen=True)
+class AxisLine:
+    """An infinite line with canonical direction and the point closest to the origin."""
+
+    d: tuple[float, float, float]
+    p0: tuple[float, float, float]
+
+    @staticmethod
+    def make(direction: np.ndarray, point: np.ndarray) -> "AxisLine":
+        d = canon_dir(direction)
+        p = np.asarray(point, dtype=float)
+        p0 = p - np.dot(p, d) * d
+        return AxisLine(tuple(float(x) for x in d), tuple(float(x) for x in p0))
+
+    @property
+    def dv(self) -> np.ndarray:
+        return np.array(self.d)
+
+    @property
+    def pv(self) -> np.ndarray:
+        return np.array(self.p0)
+
+    def same(self, other: "AxisLine", tol: float = LIN_TOL) -> bool:
+        return parallel(self.dv, other.dv) and float(np.linalg.norm(self.pv - other.pv)) < tol
+
+    def t(self, p: np.ndarray) -> float:
+        return float(np.dot(np.asarray(p) - self.pv, self.dv))
+
+    def at(self, t: float) -> np.ndarray:
+        return self.pv + t * self.dv
+
+    def radial(self, p: np.ndarray) -> np.ndarray:
+        q = np.asarray(p) - self.pv
+        return q - np.dot(q, self.dv) * self.dv
+
+
+# ---------------------------------------------------------------- shape queries
+
+def bbox(shape) -> tuple[np.ndarray, np.ndarray]:
+    box = Bnd_Box()
+    try:
+        BRepBndLib.AddOptimal_s(shape, box, False, False)
+    except Exception:  # older OCP
+        BRepBndLib.Add_s(shape, box)
+    x0, y0, z0, x1, y1, z1 = box.Get()
+    return np.array([x0, y0, z0]), np.array([x1, y1, z1])
+
+
+def volume(shape) -> float:
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, props)
+    return float(props.Mass())
+
+
+def area_and_centroid(shape) -> tuple[float, np.ndarray]:
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, props)
+    return float(props.Mass()), vec(props.CentreOfMass())
+
+
+def edge_length(edge) -> float:
+    props = GProp_GProps()
+    BRepGProp.LinearProperties_s(edge, props)
+    return float(props.Mass())
+
+
+def count_solids(shape) -> int:
+    n = 0
+    exp = TopExp_Explorer(shape, TopAbs_SOLID)
+    while exp.More():
+        n += 1
+        exp.Next()
+    return n
+
+
+def face_list(shape) -> list:
+    """All faces in the canonical order. ``face_list(s)[i]`` is face id ``i``."""
+    fmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    return [TopoDS.Face_s(fmap.FindKey(i)) for i in range(1, fmap.Extent() + 1)]
+
+
+def sub_shapes(shape, kind) -> list:
+    out = []
+    exp = TopExp_Explorer(shape, kind)
+    while exp.More():
+        out.append(exp.Current())
+        exp.Next()
+    return out
+
+
+def vertices_of(shape) -> list[np.ndarray]:
+    return [vec(BRep_Tool.Pnt_s(TopoDS.Vertex_s(v))) for v in sub_shapes(shape, TopAbs_VERTEX)]
+
+
+def edge_samples(edge, n: int = 9) -> list[np.ndarray]:
+    if BRep_Tool.Degenerated_s(TopoDS.Edge_s(edge)):
+        return []
+    c = BRepAdaptor_Curve(TopoDS.Edge_s(edge))
+    a, b = c.FirstParameter(), c.LastParameter()
+    return [vec(c.Value(a + (b - a) * k / (n - 1))) for k in range(n)]
+
+
+def classify_point(face, p: np.ndarray, tol: float = 1e-4) -> str:
+    st = BRepClass_FaceClassifier(face, gp_Pnt(*map(float, p)), tol).State()
+    if st == TopAbs_IN:
+        return "in"
+    if st == TopAbs_ON:
+        return "on"
+    return "out"
+
+
+def ray_blocked(shape, origin: np.ndarray, direction: np.ndarray, start: float = 1e-2) -> bool:
+    """True if the ray origin + s*direction (s > start) hits the shape."""
+    inter = IntCurvesFace_ShapeIntersector()
+    inter.Load(shape, 1e-6)
+    d = unit(direction)
+    inter.Perform(gp_Lin(gp_Pnt(*map(float, origin)), gp_Dir(*map(float, d))), start, 1e9)
+    return inter.NbPnt() > 0
+
+
+# ---------------------------------------------------------------- face records
+
+@dataclass
+class EdgeRec:
+    idx: int
+    length: float
+    kind: str  # line / circle / other / degenerate
+    mid: np.ndarray | None
+    circle_axis: AxisLine | None = None
+    circle_radius: float | None = None
+    direction: np.ndarray | None = None  # unit direction for lines
+    samples: list[np.ndarray] = field(default_factory=list)
+    faces: list[int] = field(default_factory=list)
+
+
+@dataclass
+class FaceRec:
+    idx: int
+    face: object
+    stype: str  # plane / cylinder / cone / torus / sphere / other
+    area: float
+    centroid: np.ndarray
+    normal: np.ndarray  # outward normal at the interior point
+    point: np.ndarray  # a point inside the face
+    edges: list[int] = field(default_factory=list)
+    outer_edges: list[int] = field(default_factory=list)
+    vertices: list[np.ndarray] = field(default_factory=list)
+    # analytic parameters
+    axis: AxisLine | None = None  # cylinder / cone / torus / sphere(center on axis None)
+    radius: float = 0.0  # cylinder radius, cone ref radius, torus major radius, sphere radius
+    minor_radius: float = 0.0
+    semi_angle: float = 0.0
+    concave: bool = False  # material outside the surface (holes, inner fillets)
+    t_range: tuple[float, float] = (0.0, 0.0)  # axial extent along `axis`
+    r_range: tuple[float, float] = (0.0, 0.0)  # cone radius range
+    u_span: float = 0.0
+    center: np.ndarray | None = None  # sphere center
+    plane_d: float = 0.0  # plane: dot(normal, point)
+
+
+def _normal(ad: BRepAdaptor_Surface, face, u: float, v: float) -> np.ndarray | None:
+    props = BRepLProp_SLProps(ad, u, v, 1, 1e-6)
+    if not props.IsNormalDefined():
+        return None
+    n = vec(props.Normal())
+    if face.Orientation() == TopAbs_REVERSED:
+        n = -n
+    return unit(n)
+
+
+def _interior_uv(face, ad) -> tuple[float, float]:
+    u0, u1 = ad.FirstUParameter(), ad.LastUParameter()
+    v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
+    um, vm = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
+    candidates = [(um, vm)]
+    n = 7
+    for i in range(1, n + 1):
+        for j in range(1, n + 1):
+            candidates.append((u0 + (u1 - u0) * i / (n + 1), v0 + (v1 - v0) * j / (n + 1)))
+    for u, v in candidates:
+        st = BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), 1e-7).State()
+        if st == TopAbs_IN:
+            return u, v
+    return um, vm
+
+
+def build_records(shape) -> tuple[list[FaceRec], dict[int, EdgeRec]]:
+    faces = face_list(shape)
+    emap = TopTools_IndexedMapOfShape()
+    edges: dict[int, EdgeRec] = {}
+    recs: list[FaceRec] = []
+    for i, f in enumerate(faces):
+        ad = BRepAdaptor_Surface(f, True)
+        st = ad.GetType()
+        area, cen = area_and_centroid(f)
+        u, v = _interior_uv(f, ad)
+        p = vec(ad.Value(u, v))
+        n = _normal(ad, f, u, v)
+        if n is None:
+            n = np.zeros(3)
+        rec = FaceRec(idx=i, face=f, stype="other", area=area, centroid=cen, normal=n, point=p)
+        u0, u1 = ad.FirstUParameter(), ad.LastUParameter()
+        v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
+        rec.u_span = u1 - u0
+        if st == GeomAbs_Plane:
+            rec.stype = "plane"
+            rec.plane_d = float(np.dot(n, p))
+        elif st == GeomAbs_Cylinder:
+            cyl = ad.Cylinder()
+            ax = cyl.Axis()
+            rec.stype = "cylinder"
+            rec.axis = AxisLine.make(vec(ax.Direction()), vec(ax.Location()))
+            rec.radius = float(cyl.Radius())
+        elif st == GeomAbs_Cone:
+            cone = ad.Cone()
+            ax = cone.Axis()
+            rec.stype = "cone"
+            rec.axis = AxisLine.make(vec(ax.Direction()), vec(ax.Location()))
+            rec.radius = float(cone.RefRadius())
+            rec.semi_angle = abs(float(cone.SemiAngle()))
+        elif st == GeomAbs_Torus:
+            tor = ad.Torus()
+            ax = tor.Axis()
+            rec.stype = "torus"
+            rec.axis = AxisLine.make(vec(ax.Direction()), vec(ax.Location()))
+            rec.radius = float(tor.MajorRadius())
+            rec.minor_radius = float(tor.MinorRadius())
+        elif st == GeomAbs_Sphere:
+            sph = ad.Sphere()
+            rec.stype = "sphere"
+            rec.radius = float(sph.Radius())
+            rec.center = vec(sph.Location())
+        if rec.axis is not None:
+            um = 0.5 * (u0 + u1)
+            ts = [rec.axis.t(vec(ad.Value(um, vv))) for vv in (v0, v1)]
+            rec.t_range = (min(ts), max(ts))
+            rs = [float(np.linalg.norm(rec.axis.radial(vec(ad.Value(um, vv))))) for vv in (v0, v1)]
+            rec.r_range = (min(rs), max(rs))
+            radial = rec.axis.radial(p)
+            if rec.stype == "torus":
+                # concave if the normal points toward the tube's center circle
+                rn = unit(radial)
+                tube_c = rec.axis.at(rec.axis.t(p)) + rn * rec.radius
+                rec.concave = float(np.dot(n, p - tube_c)) < 0
+            else:
+                rec.concave = float(np.dot(n, radial)) < 0
+        elif rec.stype == "sphere" and rec.center is not None:
+            rec.concave = float(np.dot(n, p - rec.center)) < 0
+        # edges
+        for e in sub_shapes(f, TopAbs_EDGE):
+            k = emap.Add(e)
+            if k not in edges:
+                edges[k] = _edge_rec(k, e)
+            er = edges[k]
+            if i not in er.faces:
+                er.faces.append(i)
+            if k not in rec.edges:
+                rec.edges.append(k)
+        try:
+            ow = BRepTools.OuterWire_s(f)
+            for e in sub_shapes(ow, TopAbs_EDGE):
+                k = emap.FindIndex(e)
+                if k and k not in rec.outer_edges:
+                    rec.outer_edges.append(k)
+        except Exception:
+            rec.outer_edges = list(rec.edges)
+        rec.vertices = vertices_of(f)
+        recs.append(rec)
+    return recs, edges
+
+
+def _edge_rec(k: int, e) -> EdgeRec:
+    edge = TopoDS.Edge_s(e)
+    if BRep_Tool.Degenerated_s(edge):
+        return EdgeRec(idx=k, length=0.0, kind="degenerate", mid=None)
+    c = BRepAdaptor_Curve(edge)
+    a, b = c.FirstParameter(), c.LastParameter()
+    mid = vec(c.Value(0.5 * (a + b)))
+    t = c.GetType()
+    rec = EdgeRec(idx=k, length=edge_length(edge), kind="other", mid=mid)
+    rec.samples = [vec(c.Value(a + (b - a) * j / 8)) for j in range(9)]
+    if t == GeomAbs_Line:
+        rec.kind = "line"
+        rec.direction = unit(rec.samples[-1] - rec.samples[0])
+    elif t == GeomAbs_Circle:
+        circ = c.Circle()
+        ax = circ.Axis()
+        rec.kind = "circle"
+        rec.circle_axis = AxisLine.make(vec(ax.Direction()), vec(ax.Location()))
+        rec.circle_radius = float(circ.Radius())
+    return rec
+
+
+def outer_wire_area(face) -> float:
+    """Area enclosed by the outer wire of a planar face (holes filled in)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+
+    ow = BRepTools.OuterWire_s(face)
+    mk = BRepBuilderAPI_MakeFace(ow, True)
+    if not mk.IsDone():
+        return area_and_centroid(face)[0]
+    return area_and_centroid(mk.Face())[0]
+
+
+def neighbors(rec: FaceRec, edges: dict[int, EdgeRec]) -> set[int]:
+    out: set[int] = set()
+    for k in rec.edges:
+        for j in edges[k].faces:
+            if j != rec.idx:
+                out.add(j)
+    return out

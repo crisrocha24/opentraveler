@@ -1,0 +1,142 @@
+"""Geometry: STEP file -> `PartGeometry` (features, stock, GLB for the viewer).
+
+Public API
+----------
+``analyze(step_path, out_dir) -> PartGeometry``
+    Loads the STEP in a sandboxed subprocess (wall-clock timeout, memory cap on
+    POSIX), recognizes features and writes ``<out_dir>/model.glb``.
+``load_shape(step_path)`` / ``face_list(shape)``
+    The same loader and face numbering, for the drawing module. Only call these on
+    files that ``analyze`` already accepted, since they run in-process.
+
+Conventions
+-----------
+* Face id ``i`` = ``face_list(load_shape(path))[i]``; GLB node ``face_<i>``.
+* ``stock_size_mm`` = (length, width, thickness) for plate / bar_rect / sheet
+  (sheet: flat blank incl. border) and (length, diameter, diameter) for bar_round.
+* Feature ids ``F001``... are ordered by kind, then by lowest face id.
+* Thread geometry is never inferred; holes at a metric tap-drill size carry
+  ``params["tap_drill_for_M"]`` as a flag. Only a PMI callout makes a ``threaded_hole``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+from mfgr.model import PartGeometry
+
+__all__ = ["GeometryError", "analyze", "load_shape", "face_list"]
+
+DEFAULT_TIMEOUT_S = 120.0
+DEFAULT_MAX_BYTES = 200 * 1024 * 1024
+DEFAULT_MEM_MB = 8192
+
+
+class GeometryError(ValueError):
+    """The STEP file could not be analyzed. The message is safe to show a user."""
+
+
+def _check_file(step_path: str, max_bytes: int) -> None:
+    if not os.path.isfile(step_path):
+        raise GeometryError(f"STEP file not found: {step_path}")
+    size = os.path.getsize(step_path)
+    if size == 0:
+        raise GeometryError("STEP file is empty")
+    if size > max_bytes:
+        raise GeometryError(f"STEP file is {size / 1e6:.0f} MB; the limit is {max_bytes / 1e6:.0f} MB")
+    with open(step_path, "rb") as fh:
+        head = fh.read(256).lstrip(b"\xef\xbb\xbf \t\r\n")
+    if not head.startswith(b"ISO-10303-21"):
+        raise GeometryError("not a STEP Part 21 file (missing ISO-10303-21 header)")
+
+
+def _limits(mem_mb: int):
+    def apply() -> None:  # POSIX only
+        try:
+            import resource
+
+            b = mem_mb * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (b, b))
+        except Exception:
+            pass
+
+    return apply
+
+
+def analyze(
+    step_path: str,
+    out_dir: str,
+    *,
+    timeout_s: float | None = None,
+    isolate: bool = True,
+) -> PartGeometry:
+    timeout = float(timeout_s or os.environ.get("MFGR_GEOMETRY_TIMEOUT_S", DEFAULT_TIMEOUT_S))
+    max_bytes = int(os.environ.get("MFGR_GEOMETRY_MAX_BYTES", DEFAULT_MAX_BYTES))
+    mem_mb = int(os.environ.get("MFGR_GEOMETRY_MEM_MB", DEFAULT_MEM_MB))
+    step_path = os.path.abspath(step_path)
+    _check_file(step_path, max_bytes)
+    os.makedirs(out_dir, exist_ok=True)
+
+    if not isolate:
+        from ._analyze import analyze_in_process
+
+        try:
+            return analyze_in_process(step_path, out_dir)
+        except Exception as exc:
+            raise GeometryError(f"geometry analysis failed: {type(exc).__name__}: {exc}") from exc
+
+    fd, result_path = tempfile.mkstemp(prefix=".geometry-", suffix=".json", dir=out_dir)
+    os.close(fd)
+    src_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = src_root + os.pathsep + env.get("PYTHONPATH", "")
+    kwargs = {}
+    if os.name == "posix":
+        kwargs["preexec_fn"] = _limits(mem_mb)
+    try:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "mfgr.geometry._worker", step_path, os.path.abspath(out_dir), result_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=timeout,
+                env=env,
+                **kwargs,
+            )
+        except subprocess.TimeoutExpired:
+            raise GeometryError(f"STEP analysis timed out after {timeout:.0f} s") from None
+        try:
+            with open(result_path, encoding="utf-8") as fh:
+                text = fh.read()
+            payload = json.loads(text) if text.strip() else None
+        except (OSError, ValueError):
+            payload = None
+        if payload is None:
+            tail = (proc.stderr or b"").decode(errors="replace").strip().splitlines()[-3:]
+            raise GeometryError(
+                f"STEP analysis crashed (exit code {proc.returncode})" + (f": {' | '.join(tail)}" if tail else "")
+            )
+        if not payload.get("ok"):
+            raise GeometryError(f"STEP analysis failed: {payload.get('error', 'unknown error')}")
+        return PartGeometry.model_validate(payload["geometry"])
+    finally:
+        try:
+            os.remove(result_path)
+        except OSError:
+            pass
+
+
+def load_shape(step_path: str):
+    from ._step import load_shape as _load
+
+    return _load(step_path)
+
+
+def face_list(shape) -> list:
+    from ._occ import face_list as _faces
+
+    return _faces(shape)
