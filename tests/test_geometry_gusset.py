@@ -42,6 +42,13 @@ def test_gussets_are_plates_not_steps(welded):
         assert g.params["thickness"] == pytest.approx(8.0, abs=1e-3)
         assert g.params["leg_x"] == pytest.approx(80.0, abs=0.5)  # along the base, front of upright to x 30
         assert g.params["leg_z"] == pytest.approx(66.0, abs=0.5)  # up the upright
+        # dimension geometry the drawing places: heel to each leg end, plate face to face
+        for ax in "xz":
+            assert abs(g.params[f"leg_{ax}_end"] - g.params[f"heel_{ax}"]) == pytest.approx(g.params[f"leg_{ax}"],
+                                                                                          abs=1e-3)
+        assert g.params["face_hi"] - g.params["face_lo"] == pytest.approx(8.0, abs=1e-3)
+        # the heel is where the upright's front face (x -50) meets the base top (z 10)
+        assert (g.params["heel_x"], g.params["heel_z"]) == (pytest.approx(-50.0, abs=0.5), pytest.approx(10.0, abs=0.5))
         assert abs(g.axis.y) == pytest.approx(1.0)
     # the two 11 x 20 fixing slots through the 10 mm base (not the part's thinnest direction)
     slots = [f for f in geo.features if f.kind == K.slot]

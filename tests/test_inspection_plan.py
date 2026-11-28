@@ -480,3 +480,72 @@ def test_engineer_tolerances_join_the_part_requirements():
     hole = next(c for c in via_kw.characteristics if c.requirement == "Hole dia")
     assert (hole.plus, hole.minus) == (0.012, 0.0) and hole.critical and hole.sampling.kind == "all"
     assert any(c.requirement == "Face flatness" and c.plus == 0.01 for c in via_kw.characteristics)
+
+
+def test_edge_breaks_split_by_size():
+    """A 'typ' value covers only the edges that size: 1 mm and 2.5 mm chamfers are two rows."""
+    part, geo = bracket()
+    ch = [Feature(id=f"F5{i}", kind=FeatureKind.chamfer, params={"size": s, "length": 30})
+          for i, s in enumerate((1.0, 1.0, 1.0, 2.5))]
+    plan = _plan(part, _with(geo, *ch))
+    rows = {c.nominal: c for c in plan.characteristics if "chamfer" in c.description and "general note" in c.description}
+    assert rows[1.0].feature_ids == ["F50", "F51", "F52"] and rows[1.0].description.startswith("3X chamfers")
+    assert rows[2.5].feature_ids == ["F53"] and rows[2.5].description.startswith("1X chamfer ")
+    assert rows[0.5].feature_ids == ["F008"]
+    assert not any("typ" in c.description for c in plan.characteristics)
+
+
+def test_dowel_pair_primary_is_the_hole_nearest_the_corner():
+    """Two equally functional dowel holes: B is the one nearest the DRF corner, C the
+    other, clocking only; each letter names its own hole."""
+    part, geo = bracket()
+    feats = []
+    for f in geo.features:
+        if f.id == "F002":
+            f = f.model_copy(update={"location": v(90, 10, 20), "tolerance": pmi(0.05)})
+        elif f.id == "F003":
+            f = f.model_copy(update={"location": v(10, 10, 20)})
+        feats.append(f)
+    plan = _plan(part, geo.model_copy(update={"features": feats}))
+    d = {x.letter: x for x in plan.datums}
+    assert d["B"].feature_id == "F003" and not d["B"].clocking
+    assert d["C"].feature_id == "F002" and d["C"].clocking
+
+
+def test_pattern_holding_a_datum_locates_its_other_holes():
+    part, geo = bracket()
+    holes = [Feature(id=f"F6{i}", kind=FeatureKind.through_hole, axis=v(0, 0, 1),
+                     params={"diameter": 5.4, "depth": 20}, location=v(x, y, 20), tolerance=pmi(0.02))
+             for i, (x, y) in enumerate(((5, 5), (97, 5), (5, 55), (97, 55)))]
+    plan = _plan(part, _with(geo, *holes))
+    used = {x.feature_id for x in plan.datums}
+    assert used & {h.id for h in holes}
+    pos = [c for c in plan.characteristics if c.kind == "position" and set(c.feature_ids) & {h.id for h in holes}]
+    located = {fid for c in pos for fid in c.feature_ids}
+    assert located and located == {h.id for h in holes} - used
+
+
+def test_hex_vent_field_is_one_pattern():
+    import math
+
+    from mfgr.inspection.plan import _hex
+    pts = []
+    for j in range(-4, 5):
+        for i in range(-4, 5):
+            x, y = (i + 0.5 * (j % 2)) * 5.5, j * 5.5 * math.sqrt(3) / 2
+            if math.hypot(x, y) <= 16.5:
+                pts.append((50 + x, y))
+    (cx, cy), p, along, rad = _hex(pts)
+    assert (round(cx, 6), round(cy, 6), round(p, 6), along) == (50.0, 0.0, 5.5, 0)
+    assert _hex([(0, 0), (10, 0), (0, 10), (10, 10), (20, 0), (20, 10), (0, 20)]) is None
+
+
+def test_irregular_pocket_is_a_profile_not_envelope_sizes():
+    part, geo = bracket()
+    tri = Feature(id="F70", kind=FeatureKind.pocket, axis=v(0, 0, 1), location=v(30, 20, 20),
+                  params={"length": 20.2177, "width": 10.6402, "depth": 5.0, "irregular": 1.0})
+    plan = _plan(part, _with(geo, tri))
+    cs = chars_of(plan, "F70")
+    assert sorted(c.kind for c in cs) == ["depth", "profile"]
+    prof = next(c for c in cs if c.kind == "profile")
+    assert "outline profile" in prof.description and prof.datum_refs and not prof.basic

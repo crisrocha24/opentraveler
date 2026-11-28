@@ -270,6 +270,7 @@ class Datum(BaseModel):
     direction: Vec3 | None = None  # plane normal or axis direction
     source: Literal["pmi", "engineer", "draft"] = "draft"  # draft = chosen by the drafter, to confirm
     note: str = ""
+    clocking: bool = False  # an axis that only stops rotation about the previous axis datum (pattern mate)
 
 
 class InspectionPlan(BaseModel):

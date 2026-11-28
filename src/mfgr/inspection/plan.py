@@ -175,6 +175,10 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
             d.append(_Draft(f, "depth", "keyway depth", _p(f, "depth")))
         if not _p(f, "internal"):
             d.append(_Draft(f, "inside_size", "keyway length", _p(f, "length")))
+    elif k == K.pocket and _p(f, "irregular"):
+        # an outline with sides at odd angles: its envelope is no design size; the depth
+        # is a size, the outline a profile to the model (see _unit_drafts)
+        d.append(_Draft(f, "depth", f"{_label(f)} depth", _p(f, "depth"), primary=True))
     elif k in (K.pocket, K.slot):
         w, L, D = _p(f, "width"), _p(f, "length"), _p(f, "depth")
         d.append(_Draft(f, "inside_size", f"{_label(f)} width", w, primary=True))
@@ -213,7 +217,7 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
     elif k == K.gusset:
         d.append(_Draft(f, "outside_size", f"gusset thickness {_p(f, 'thickness') or 0:g}",
                         _p(f, "thickness"), primary=True))
-        for key in sorted(x for x in f.params if x.startswith("leg_")):
+        for key in sorted(x for x in f.params if re.fullmatch(r"leg_[xyz]", x)):  # heel to leg end (leg_x_end)
             d.append(_Draft(f, "outside_size", f"gusset leg {key[-1].upper()} {f.params[key]:g}", f.params[key]))
         for x in d:
             x.reasons.append("gusset of a weldment: sizes are the plate's; fit-up and weld per the weld symbols")
@@ -259,6 +263,45 @@ def _pattern_fit(pts: list[tuple[float, float]]):
         else:
             circ = None
     return grid, circ
+
+
+def _hex(pts: list[tuple[float, float]], tol: float = 0.01):
+    """(centre, pitch, row axis 0 / 1, field radius) when the points are a hexagonal
+    field: rows a pitch * sqrt(3) / 2 apart, holes a pitch apart along a row, every
+    other row shifted half a pitch (a fan grille, a vent). None otherwise."""
+    n = len(pts)
+    if n < 7:
+        return None
+    p = min(math.dist(a, b) for i, a in enumerate(pts) for b in pts[i + 1:])
+    if p < 10 * tol:
+        return None
+    h = p * math.sqrt(3) / 2
+    for along in (0, 1):
+        u = [q[along] for q in pts]
+        v = [q[1 - along] for q in pts]
+        cv = (min(v) + max(v)) / 2
+        ref = min(v, key=lambda x: abs(x - cv))
+        row = [uu for uu, vv in zip(u, v) if abs(vv - ref) < tol]
+        if len(row) < 2:
+            continue
+        cu = (min(row) + max(row)) / 2
+        ok = True
+        for uu, vv in zip(u, v):
+            j = (vv - ref) / h
+            if abs(j - round(j)) * h > tol:
+                ok = False
+                break
+            i = (uu - cu) / p - 0.5 * (round(j) % 2)
+            if abs(i - round(i)) * p > tol:
+                ok = False
+                break
+        rows = {round((vv - ref) / h) for vv in v}
+        if ok and len(rows) >= 3 and abs(cv - ref) < tol:
+            c = [0.0, 0.0]
+            c[along], c[1 - along] = cu, ref
+            rad = max(math.dist(q, c) for q in pts)
+            return (c[0], c[1]), p, along, rad
+    return None
 
 
 def _split_on_bores(fs: list[Feature], geo: PartGeometry, ai: int):
@@ -488,14 +531,24 @@ def _select_drf(geo: PartGeometry, part: PartInput) -> _DRF:
         bores.sort(key=rank)
         planes = _body_planes(geo, n)
         if bores:
-            b = bores[0]
+            # equally functional bores (a dowel pair): the primary is the one nearest the
+            # envelope's low corner in A's plane (where the DRF origin sits), the other clocks
+            top = [f for f in bores if rank(f)[:3] == rank(bores[0])[:3]]
+
+            def corner_dist(f: Feature) -> float:
+                q = [a - b for a, b in zip(_xyz(f.location), lo)]
+                t = _dot(q, n)
+                return math.sqrt(max(0.0, _dot(q, q) - t * t))
+            b = min(top, key=lambda f: (corner_dist(f), _fnum(f)))
             datums.append(Datum(letter="B", kind="axis", feature_id=b.id, origin=b.location, direction=b.axis,
-                                note=f"functional bore dia {_p(b, 'diameter') or 0:g}"))
-            far = [f for f in bores[1:] if math.dist(_xyz(f.location), _xyz(b.location)) > 1.0]
+                                note=f"functional bore dia {_p(b, 'diameter') or 0:g}"
+                                + (" (the one nearest the DRF corner)" if len(top) > 1 else "")))
+            far = [f for f in bores if f is not b and math.dist(_xyz(f.location), _xyz(b.location)) > 1.0]
             if far:
                 c = sorted(far, key=lambda f: (rank(f)[:2], -math.dist(_xyz(f.location), _xyz(b.location))))[0]
                 datums.append(Datum(letter="C", kind="axis", feature_id=c.id, origin=c.location, direction=c.axis,
-                                    note=f"clocking bore dia {_p(c, 'diameter') or 0:g}"))
+                                    clocking=True,
+                                    note=f"clocking bore dia {_p(c, 'diameter') or 0:g} (rotation about B only)"))
             elif planes:
                 datums.append(planes[0].model_copy(update={"letter": "C"}))
         else:
@@ -576,6 +629,16 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
         return []
     ids = {f.id for f in fs}
     own = sorted(L for L, fid in drf.feature_of.items() if fid in ids)
+    if own and len(fs) > 1:
+        # a datum hole of a pattern (B a standoff of four): the pattern's other features
+        # are located to the DRF it starts
+        datum_ids = set(drf.feature_of.values())
+        rest = [f for f in fs if f.id not in datum_ids]
+        if not rest:
+            return []
+        n = len(rest)
+        sub = f"{rest[0].id}{'..' + rest[-1].id if n > 1 else ''} {f'{n}X ' if n > 1 else ''}{_label(f0)}"
+        return _position_drafts(rest, geo, sub, drf)
     if own and own[0] in ("A", "B"):
         return []
     refs = [L for L in drf.letters if L not in own and not (own and L > own[0])]
@@ -596,7 +659,8 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
         plane = [i for i in range(3) if i != ai]
         pts = [tuple(_xyz(f.location)[i] for i in plane) for f in fs]
         grid, circ = _pattern_fit(pts)  # type: ignore[arg-type]
-        if grid is None and circ is None and len(fs) >= 6:
+        hexf = _hex(pts) if grid is None and circ is None and len(fs) >= 7 else None  # type: ignore[arg-type]
+        if grid is None and circ is None and hexf is None and len(fs) >= 6:
             split = _split_on_bores(fs, geo, ai)
             if split:
                 out: list[_Draft] = []
@@ -615,6 +679,12 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
                      if p is not None]
             tail += f" on {' x '.join(parts)} pitch BASIC"
             c2 = ((cols[0] + cols[-1]) / 2, (rows[0] + rows[-1]) / 2)
+        elif hexf is not None:  # a vent field: hex pitch round a centre, no per-hole location
+            c2, p, along, rad = hexf
+            field = math.ceil(2 * rad / SNAP_STEP - 1e-6) * SNAP_STEP
+            pattern = {"hex_pitch": round(p, 4), "rows_along_" + ax_n[plane[along]].lower(): 1.0,
+                       "field_dia": field}
+            tail += f" on hex pitch {p:g} BASIC, rows along {ax_n[plane[along]]}, within dia {field:g}"
         elif circ is not None:
             (cx, cy), r = circ
             angs = sorted(round(math.degrees(math.atan2(p[1] - cy, p[0] - cx)), 6) % 360.0 for p in pts)
@@ -640,7 +710,7 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
                default_kind="zone", feature_ids=[f.id for f in fs], zone=zone, datum_refs=refs,
                basic=basic, ref_size=dist, count=len(fs) if len(fs) > 1 else None)
     if pattern is not None:
-        for key in [k for k in pattern if k.startswith(("pcd", "pitch_")) and pattern[k] is not None]:
+        for key in [k for k in pattern if k.startswith(("pcd", "pitch_", "hex_pitch")) and pattern[k] is not None]:
             pattern[key] = round(_snap(pattern[key]), NOMINAL_DP)
             if abs(pattern[key] / SNAP_STEP - round(pattern[key] / SNAP_STEP)) > 1e-6:
                 d.reasons.append(f"pattern {key.replace('_', ' ')} {pattern[key]:g} from the model is not a clean "
@@ -940,29 +1010,55 @@ def _unit_drafts(fs: list[Feature], geo: PartGeometry, csk: set[str], drf: _DRF)
         d.feature_ids = ids
         d.count = n if n > 1 else None
         out.append(d)
-    if f0.kind in HOLE_KINDS | {K.pocket, K.slot} and f0.id not in csk:
+    if f0.kind == K.pocket and _p(f0, "irregular"):
+        out += _outline_profile(fs, f"{head} {prefix}{_label(f0)}", drf)
+    elif f0.kind in HOLE_KINDS | {K.pocket, K.slot} and f0.id not in csk:
         out += _position_drafts(fs, geo, f"{head} {prefix}{_label(f0)}", drf)
     return out
 
 
+def _outline_profile(fs: list[Feature], name: str, drf: _DRF) -> list[_Draft]:
+    """An irregular pocket (sides at odd angles): its outline is a profile of a surface
+    to the CAD model from the DRF. That one frame sizes and locates it: no envelope
+    sizes, no centroid location (neither is a design value)."""
+    f0 = fs[0]
+    if any(f.location is None for f in fs):
+        return []
+    dist = max(math.dist(_xyz(f.location), drf.origin) for f in fs)
+    zone = round(2 * tolerances.linear(dist), 4)
+    refs = list(drf.letters)
+    d = _Draft(f0, "profile", f"{name} outline profile {zone:g} | {' | '.join(refs)} (to the model)", 0.0,
+               default_kind="zone", feature_ids=[f.id for f in fs], datum_refs=refs, ref_size=dist,
+               count=len(fs) if len(fs) > 1 else None,
+               reasons=["outline with sides at odd angles: profile of a surface to the CAD model, which gives "
+                        "its shape and place; the envelope and centroid are not design dimensions"])
+    d.reasons += drf.reasons
+    return [d]
+
+
 def _general_note_drafts(general: dict[K, list[Feature]]) -> list[_Draft]:
+    """One row per edge-break size: "4X chamfers ... 1" and "1X chamfer ... 2.5" are
+    different callouts (a typ value covers only the edges that size)."""
     out = []
     for kind in EDGE_BREAKS:
         fs = general.get(kind, [])
         if not fs:
             continue
-        sizes = [s for f in fs if (s := _p(f, "size", "width") if kind == K.chamfer else _p(f, "radius"))]
-        nominal = max(set(round(s, 2) for s in sizes), key=lambda s: sum(1 for x in sizes if round(x, 2) == s)) \
-            if sizes else None
-        what = "chamfers" if kind == K.chamfer else "fillets / radii"
-        d = _Draft(fs[0], "chamfer" if kind == K.chamfer else "radius",
-                   f"{len(fs)}X {what} untoleranced, per general note"
-                   + (f" (typ {nominal:g})" if nominal else ""),
-                   nominal if nominal else 0.0, primary=False, default_kind="edge", feature_ids=[f.id for f in fs],
-                   count=len(fs))
-        if not nominal:
-            d.reasons.append("edge-break size not read from the geometry; the general note governs")
-        out.append(d)
+        by_size: dict[float | None, list[Feature]] = {}
+        for f in fs:
+            sz = _p(f, "size", "width") if kind == K.chamfer else _p(f, "radius")
+            by_size.setdefault(round(sz, 2) if sz else None, []).append(f)
+        for nominal in sorted(by_size, key=lambda v: (v is None, -len(by_size[v]), v or 0.0)):
+            grp = by_size[nominal]
+            n = len(grp)
+            what = ("chamfers" if n > 1 else "chamfer") if kind == K.chamfer else                 ("fillets / radii" if n > 1 else "fillet / radius")
+            d = _Draft(grp[0], "chamfer" if kind == K.chamfer else "radius",
+                       f"{n}X {what} untoleranced, per general note" + (f" ({nominal:g})" if nominal else ""),
+                       nominal if nominal else 0.0, primary=False, default_kind="edge",
+                       feature_ids=[f.id for f in grp], count=n)
+            if not nominal:
+                d.reasons.append("edge-break size not read from the geometry; the general note governs")
+            out.append(d)
     return out
 
 

@@ -446,6 +446,20 @@ def find_gussets(ctx: Ctx) -> None:
         centre[k] = (float(a.point[k]) + float(b.point[k])) / 2
         params = {"thickness": _r(t), "leg_" + "xyz"[others[0]]: _r(legs[0]), "leg_" + "xyz"[others[1]]: _r(legs[1]),
                   "slant_angle": _r(math.degrees(math.acos(min(1.0, abs(float(unit(F.normal)[others[0]]))))))}
+        # dimension geometry: the heel (the envelope corner away from the slanted edge,
+        # where the two braced plates meet), each leg's far end along its axis, and the
+        # two plate faces the thickness is taken between
+        corners = [(x, y) for x in (lo[others[0]], hi[others[0]]) for y in (lo[others[1]], hi[others[1]])]
+        heel = min(corners, key=lambda c: c[0] * F.normal[others[0]] + c[1] * F.normal[others[1]])
+        h = np.array(centre, dtype=float)
+        h[others[0]], h[others[1]] = heel
+        for i, ax in enumerate(others):
+            params["heel_" + "xyz"[ax]] = _r(float(h[ax]))
+            far = hi[ax] if abs(heel[i] - lo[ax]) < abs(heel[i] - hi[ax]) else lo[ax]
+            params["leg_" + "xyz"[ax] + "_end"] = _r(float(far))
+        params["heel_" + "xyz"[k]] = _r(float(centre[k]))
+        f0, f1 = sorted((float(a.point[k]), float(b.point[k])))
+        params["face_lo"], params["face_hi"] = _r(f0), _r(f1)
         n = np.zeros(3)
         n[k] = 1.0
         ctx.add(RawFeature(FeatureKind.gusset, sorted({F.idx, a.idx, b.idx}), params, n, centre))
@@ -491,6 +505,12 @@ def find_depressions(ctx: Ctx) -> None:
         planes = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "plane"]
         cyls = [ctx.recs[w] for w in ws if ctx.recs[w].stype == "cylinder"]
         params = {"length": _r(length), "width": _r(width), "depth": _r(depth)}
+        pw = [ctx.recs[w].normal for w in ws if ctx.recs[w].stype == "plane"]
+        if len(pw) >= 2 and any(abs(float(np.dot(unit(n), unit(pw[0])))) > 1e-3
+                                and abs(abs(float(np.dot(unit(n), unit(pw[0])))) - 1.0) > 1e-3 for n in pw[1:]):
+            # walls at odd angles (a triangle, a truss pocket): length and width are its
+            # envelope, not design sizes
+            params["irregular"] = 1.0
         if blends:
             params["floor_radius"] = _r(min(ctx.recs[b].minor_radius if ctx.recs[b].stype == "torus"
                                             else ctx.recs[b].radius for b in blends))

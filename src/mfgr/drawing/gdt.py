@@ -24,7 +24,7 @@ from .annotate import DIA, Ann, Builder, Val, _vec, fit_of
 from .fmt import num
 
 SYM = {"total runout": "⌰", "runout": "↗", "flatness": "⏥", "perpendicular": "⟂", "parallel": "∥",
-       "position": "⌖"}
+       "position": "⌖", "profile": "⌓"}
 SPACER = " "
 
 
@@ -390,14 +390,16 @@ class Gdt:
         """A true-position row of the plan (zone, datum references, basic location)
         becomes a frame under the size callout of the features it controls."""
         for c in self.chars:
-            if c in self.placed or c.kind != "position" or abs(c.nominal) > 1e-9 or not c.datum_refs:
+            if c in self.placed or c.kind not in ("position", "profile") or abs(c.nominal) > 1e-9 \
+                    or not c.datum_refs:
                 continue
+            sym = SYM["profile"] if "outline profile" in c.description else SYM["position"]
             tol = c.plus + c.minus
             fids = set(c.feature_ids or ([c.feature_id] if c.feature_id else []))
             a = self._feature_callout(fids) if fids and tol > 0 else None
             if a is None:
                 continue
-            a.lines.append([Fcf(0.0, unit="gdt", sym=SYM["position"], tol=tol, datums=" │ ".join(c.datum_refs),
+            a.lines.append([Fcf(0.0, unit="gdt", sym=sym, tol=tol, datums=" │ ".join(c.datum_refs),
                                 dia=c.zone == "diameter", chars=[c])])
             self.placed.append(c)
             self.referenced |= set(c.datum_refs)
