@@ -1,0 +1,165 @@
+"""How our shop config maps onto the records a Carbon admin owns.
+
+Carbon owns its master data: work centers and their rates, processes, locations,
+material items, suppliers. A release never rewrites them. The admin keeps a small
+mapping file (``MFGR_CARBON_MAPPING``, JSON) that says which existing Carbon record
+each of ours stands for:
+
+```json
+{
+  "location_id": "loc_...",
+  "work_centers": {"VMC-01": "wc_..."},
+  "processes": {"PRC-MILL": "pr_..."},
+  "materials": {"AL6061-T6": "AL6061-T6-PLATE"},
+  "outside": {"OSP-ANOD": {"supplier_process_id": "sp_...", "unit_cost": 4.5}},
+  "create_missing": false
+}
+```
+
+* ``work_centers`` / ``processes``: our id -> Carbon id. A record a release created
+  earlier (opt-in) is also found by the ``customFields.mfgr.id`` tag it carries.
+  Differences between our name or rates and Carbon's are reported as warnings,
+  never written.
+* ``create_missing``: allow a release to create work centers and processes that do
+  not exist yet (test instances, first setup). Off by default.
+* ``location_id``: the Carbon location new records go into. Required when the company
+  has more than one location; a release refuses to pick one.
+* ``materials``: our shop material code -> the readable id of a Carbon item of type
+  Material (the stock the part is cut from). Unmapped -> no stock line, a flag.
+* ``outside``: our outside-processing work center id -> the Carbon supplier process
+  (supplier + process, which carries Carbon's lead time and minimum cost), with
+  optional overrides. Unmapped -> the operation is released with no supplier and
+  no lead time, and flagged, so purchasing fills them in Carbon.
+
+The helpers below are pure (no Carbon access) so both backends and the read-back
+diff use the same numbers.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from mfgr.model import Draft, ShopConfig, StockKind
+
+
+class OutsideProcess(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    supplier_process_id: str | None = None  # Carbon supplierProcess id
+    lead_days: float | None = Field(default=None, ge=0)  # else Carbon's supplierProcess.leadTime
+    minimum_cost: float | None = Field(default=None, ge=0)  # else Carbon's supplierProcess.minimumCost
+    unit_cost: float | None = Field(default=None, ge=0)  # per part; Carbon has no default for it
+
+
+class CarbonMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location_id: str | None = None
+    work_centers: dict[str, str] = Field(default_factory=dict)
+    processes: dict[str, str] = Field(default_factory=dict)
+    materials: dict[str, str] = Field(default_factory=dict)
+    outside: dict[str, OutsideProcess] = Field(default_factory=dict)
+    create_missing: bool = False
+
+
+def load_mapping(path: str | os.PathLike | None = None) -> CarbonMapping:
+    """The mapping from ``path``, else ``$MFGR_CARBON_MAPPING``, else an empty one (nothing
+    mapped, nothing created)."""
+    p = path or os.environ.get("MFGR_CARBON_MAPPING")
+    if not p:
+        return CarbonMapping()
+    return CarbonMapping.model_validate_json(Path(p).read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- stock line
+
+# Carbon unit-of-measure code -> how one part's blank is counted in it.
+EACH_UOMS = {"EA", "PC", "PCS", "EACH"}
+LENGTH_UOMS_MM = {"MM": 1.0, "CM": 10.0, "M": 1000.0, "IN": 25.4, "FT": 304.8}
+MASS_UOMS_KG = {"G": 0.001, "KG": 1.0, "LB": 0.45359237}
+QTY_DP = 4
+
+STOCK_FLAG = "stock line:"  # every stock-line flag starts with this
+
+
+def stock_spec(draft: Draft, shop: ShopConfig | None) -> tuple[dict | None, str | None]:
+    """What the part is cut from: (spec, None) or (None, flag)."""
+    from mfgr.routing.shop import resolve_material
+
+    geo = draft.geometry
+    if shop is None:
+        return None, f"{STOCK_FLAG} no shop config to resolve the material"
+    mat = resolve_material(draft.part.material, shop)
+    if mat is None:
+        return None, (f"{STOCK_FLAG} material {draft.part.material!r} is not in the shop material list; "
+                      "no stock line written")
+    length, a, b = (float(x) for x in geo.stock_size_mm)
+    if geo.stock == StockKind.bar_round:
+        volume = math.pi / 4.0 * a * a * length
+    else:
+        volume = length * a * b
+    return {
+        "material_code": mat.code,
+        "stock": geo.stock.value,
+        "size_mm": [round(length, 1), round(a, 1), round(b, 1)],
+        "length_mm": round(length, 1),
+        "mass_kg": round(volume / 1000.0 * mat.density_g_cm3 / 1000.0, QTY_DP),
+    }, None
+
+
+def stock_quantity(spec: dict, uom: str | None) -> float | None:
+    """Quantity of the material item one part uses, in the item's unit; None if the unit
+    is not one we can count a blank in."""
+    u = (uom or "").strip().upper()
+    if u in EACH_UOMS:
+        return 1.0
+    if u in LENGTH_UOMS_MM:
+        return round(spec["length_mm"] / LENGTH_UOMS_MM[u], QTY_DP)
+    if u in MASS_UOMS_KG:
+        return round(spec["mass_kg"] / MASS_UOMS_KG[u], QTY_DP)
+    return None
+
+
+def stock_tag(spec: dict) -> dict:
+    """The part of the spec stored on the Carbon line (and compared on read-back)."""
+    return {"stock": True, "material_code": spec["material_code"], "kind": spec["stock"],
+            "size_mm": spec["size_mm"]}
+
+
+# ---------------------------------------------------------------- approval record
+
+def content_hash(draft: Draft) -> str:
+    """sha256 over what a release puts into Carbon: part identity, operations, characteristics,
+    stock. Machine-local paths are left out so the same draft hashes the same everywhere."""
+    body = {
+        "part": draft.part.model_dump(mode="json", exclude={"step_path"}),
+        "stock": {"kind": draft.geometry.stock.value, "size_mm": list(draft.geometry.stock_size_mm)},
+        "operations": [o.model_dump(mode="json", exclude={"confidence"})
+                       for o in sorted(draft.routing.operations, key=lambda o: o.seq)],
+        "characteristics": [c.model_dump(mode="json", exclude={"confidence"})
+                            for c in sorted(draft.inspection.characteristics, key=lambda c: c.id)],
+    }
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def approval_record(draft: Draft) -> dict:
+    """Who approved which content, written onto the Carbon make-method version."""
+    return {"draft_id": draft.id, "approved_by": draft.approved_by, "approved_at": draft.approved_at,
+            "content_hash": content_hash(draft)}
+
+
+def document_names(draft: Draft) -> dict[str, str]:
+    """Published file name -> local path, for the files that exist (drawing PDF/DXF, STEP)."""
+    pn, rev = draft.part.part_number, draft.part.revision
+    out: dict[str, str] = {}
+    for suffix, path in (("drawing.pdf", draft.drawing.pdf_path), ("drawing.dxf", draft.drawing.dxf_path),
+                         ("model.step", draft.part.step_path)):
+        if path and Path(path).is_file():
+            out[f"{pn}_rev{rev}_{suffix}".replace("/", "-")] = path
+    return out

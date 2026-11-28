@@ -23,9 +23,15 @@ Values written (sampling columns, tolerance text) and the ``read_back`` shape
 are the same as :class:`~mfgr.carbon.http_backend.HttpBackend`, so the two are
 interchangeable under ``mfgr.carbon.release`` and ``mfgr.carbon.queue``.
 
-Only routing operations and the inspection plan are managed. Bill-of-material
-lines (``methodMaterial``) are not written; a new method version starts with
-none.
+Master data stays Carbon's (see :mod:`mfgr.carbon.mapping`): work centers and
+processes are resolved through the admin's mapping (or our own earlier, opt-in
+records), never renamed or re-rated; differences are reported in ``warnings``.
+
+Besides operations and the inspection plan, a release writes one stock line
+(``methodMaterial``, our line only, tagged), outside-processing terms on outside
+operations, the approval record (approver, time, draft id, content hash) and the
+release flags on the make-method version, and, with storage access, the drawing
+and STEP as item files.
 
 Driver: pg8000 (BSD). Connection: a ``postgresql://user:pass@host:port/db`` URL
 with rights on Carbon's ``public`` schema (on the test instance the ``postgres``
@@ -39,6 +45,7 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -46,7 +53,11 @@ import pg8000.native
 
 from mfgr.carbon.base import CarbonBackend
 from mfgr.carbon.http_backend import fmt_num, parse_num, sampling_to_carbon, to_minutes
-from mfgr.model import Characteristic, Operation, PartInput, ShopConfig, WorkCenter
+from mfgr.carbon.mapping import (
+    STOCK_FLAG, CarbonMapping, approval_record, document_names, load_mapping, stock_quantity, stock_spec,
+    stock_tag,
+)
+from mfgr.model import Characteristic, Draft, Operation, PartInput, ShopConfig, WorkCenter
 
 # Our work-center kind -> Carbon operationType.
 KIND_TO_OPERATION_TYPE: dict[str, str] = {
@@ -130,13 +141,24 @@ class DbBackend(CarbonBackend):
         user_id: str | None = None,
         location_id: str | None = None,
         connect_timeout: int = 10,
+        mapping: CarbonMapping | None = None,
+        storage_url: str | None = None,
+        service_key: str | None = None,
     ) -> None:
         self.conn = connect(dsn, connect_timeout)
         self._depth = 0
         self.company_id = company_id or self._only_company()
         self.user_id = user_id or self._company_user()
-        self._location_id = location_id
+        self.mapping = mapping or load_mapping()
+        if location_id:
+            self.mapping = self.mapping.model_copy(update={"location_id": location_id})
+        self._location_id: str | None = None
+        self.storage_url = (storage_url or "").rstrip("/") or None  # e.g. http://127.0.0.1:54321/storage/v1
+        self.service_key = service_key
         self._shop_kinds: dict[str, str] = {}  # our work center id -> kind
+        self._shop: ShopConfig | None = None
+        self._draft: Draft | None = None
+        self.warnings: list[str] = []  # master-data differences seen this release (never written)
         self.calls = 0  # backend method calls, for ReleaseResult.calls
 
     # ---------- plumbing ----------
@@ -202,70 +224,112 @@ class DbBackend(CarbonBackend):
         self._q("SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(%s::text))",
                 (f"mfgr:{self.company_id}:{key}",))
 
-    def set_release_context(self, *, shop: ShopConfig | None = None, **_: Any) -> None:
-        """Same hook as HttpBackend: learn work-center kinds without re-running ensure_shop."""
+    def set_release_context(self, *, shop: ShopConfig | None = None, draft: Draft | None = None,
+                            draft_id: str | None = None, **_: Any) -> None:
+        """Same hook as HttpBackend: the shop (work-center kinds) and the draft being released
+        (stock line, approval record), without widening the backend interface."""
         if shop is not None:
+            self._shop = shop
             self._shop_kinds.update({wc.id: wc.kind for wc in shop.work_centers})
+        if draft is not None:
+            self._draft = draft
+        elif draft_id is not None and self._draft is not None and self._draft.id != draft_id:
+            self._draft = None
 
     def _location(self) -> str:
+        """The Carbon location new records go into: the mapped one, or the company's only one.
+        Never picks among several."""
         if self._location_id:
             return self._location_id
-        row = self._one(
-            'SELECT "id" FROM "location" WHERE "companyId" = %s ORDER BY "name", "id" LIMIT 1',
-            (self.company_id,),
-        )
-        if row is None:
+        rows = self._q('SELECT "id", "name" FROM "location" WHERE "companyId" = %s ORDER BY "name", "id"',
+                       (self.company_id,))
+        want = self.mapping.location_id
+        if want:
+            if want not in {r["id"] for r in rows}:
+                raise CarbonReleaseError(f"mapped location {want!r} is not a location of this company")
+            self._location_id = want
+        elif len(rows) == 1:
+            self._location_id = rows[0]["id"]
+        elif rows:
+            raise CarbonReleaseError(
+                f"the company has {len(rows)} locations ({', '.join(r['name'] for r in rows)}); "
+                "set location_id in the Carbon mapping")
+        elif self.mapping.create_missing:
             row = self._one(
                 'INSERT INTO "location" ("name", "addressLine1", "city", "postalCode", "timezone", '
                 '"companyId", "createdBy") VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING "id"',
                 ("Test Shop", "n/a", "n/a", "00000", "UTC", self.company_id, self.user_id),
             )
-        self._location_id = row["id"]
+            self._location_id = row["id"]
+        else:
+            raise CarbonReleaseError("the company has no location; create one in Carbon")
         return self._location_id
 
     # ---------- shop ----------
 
     def ensure_shop(self, shop: ShopConfig) -> dict[str, str]:
+        """Resolve our processes and work centers to existing Carbon records: the admin's
+        mapping first, then records a release created earlier (tagged with our id). Carbon's
+        names and rates are never changed; differences become ``self.warnings``. Missing
+        records are created only with ``mapping.create_missing``; otherwise the release stops
+        and names every missing record."""
         self.calls += 1
+        self.warnings = []
+        self._shop = shop
         out: dict[str, str] = {}
+        missing: list[str] = []
         with self.tx():
             self._lock("shop")
-            location_id = self._location()
             processes: dict[str, WorkCenter] = {}
             for wc in shop.work_centers:
                 processes.setdefault(wc.process_id, wc)
                 self._shop_kinds[wc.id] = wc.kind
             for pid, wc in processes.items():
-                out[PROCESS_KEY_PREFIX + pid] = self._ensure_process(pid, wc)
+                cid = self._ensure_process(pid, wc)
+                if cid is None:
+                    missing.append(f"process {pid} ({wc.process_name})")
+                else:
+                    out[PROCESS_KEY_PREFIX + pid] = cid
+            seen: set[str] = set()
             for wc in shop.work_centers:
-                if wc.id in out:
+                if wc.id in seen:
                     raise CarbonReleaseError(f"duplicate work center id {wc.id!r}")
-                wc_id = self._ensure_work_center(wc, location_id)
-                out[wc.id] = wc_id
-                proc = out[PROCESS_KEY_PREFIX + wc.process_id]
-                self._q(
-                    'INSERT INTO "workCenterProcess" ("workCenterId", "processId", "companyId", "createdBy") '
-                    'SELECT %s::text, %s::text, %s::text, %s::text WHERE NOT EXISTS (SELECT 1 FROM "workCenterProcess" '
-                    'WHERE "workCenterId" = %s AND "processId" = %s AND "companyId" = %s)',
-                    (wc_id, proc, self.company_id, self.user_id, wc_id, proc, self.company_id),
-                )
+                seen.add(wc.id)
+                proc = out.get(PROCESS_KEY_PREFIX + wc.process_id)
+                wc_id = self._ensure_work_center(wc, proc)
+                if wc_id is None:
+                    missing.append(f"work center {wc.id} ({wc.name})")
+                else:
+                    out[wc.id] = wc_id
+            if missing:
+                raise CarbonReleaseError(
+                    "not in Carbon: " + ", ".join(missing)
+                    + ". Map them to existing Carbon records in the Carbon mapping (work_centers / processes), "
+                    "or set create_missing to let a release create them")
         return out
 
-    def _ensure_process(self, pid: str, wc: WorkCenter) -> str:
+    def _ensure_process(self, pid: str, wc: WorkCenter) -> str | None:
         ptype = operation_type_for(wc.kind)
-        row = self._one(
-            'SELECT "id", "name", "processType" FROM "process" WHERE "companyId" = %s '
-            "AND \"customFields\"->'mfgr'->>'id' = %s",
-            (self.company_id, pid),
-        )
+        cid = self.mapping.processes.get(pid)
+        if cid:
+            row = self._one('SELECT "id", "name", "processType" FROM "process" WHERE "id" = %s AND "companyId" = %s',
+                            (cid, self.company_id))
+            if row is None:
+                raise CarbonReleaseError(f"mapped process {pid} -> {cid} does not exist in Carbon")
+        else:
+            row = self._one(
+                'SELECT "id", "name", "processType" FROM "process" WHERE "companyId" = %s '
+                "AND \"customFields\"->'mfgr'->>'id' = %s",
+                (self.company_id, pid),
+            )
         if row:
-            if row["name"] != wc.process_name or row["processType"] != ptype:
-                self._q(
-                    'UPDATE "process" SET "name" = %s, "processType" = %s, "updatedBy" = %s, "updatedAt" = now() '
-                    'WHERE "id" = %s AND "companyId" = %s',
-                    (wc.process_name, ptype, self.user_id, row["id"], self.company_id),
-                )
+            for field, have, want in (("name", row["name"], wc.process_name), ("processType", row["processType"], ptype)):
+                if have != want:
+                    self.warnings.append(f"process {pid} (Carbon {row['id']}): {field} is {have!r} in Carbon, "
+                                         f"{want!r} in our shop config; Carbon kept")
             return row["id"]
+        if not self.mapping.create_missing:
+            return None
         row = self._one(
             'INSERT INTO "process" ("name", "processType", "defaultStandardFactor", "customFields", '
             '"companyId", "createdBy") VALUES (%s, %s, %s, %s::jsonb, %s, %s) RETURNING "id"',
@@ -273,30 +337,54 @@ class DbBackend(CarbonBackend):
         )
         return row["id"]
 
-    def _ensure_work_center(self, wc: WorkCenter, location_id: str) -> str:
-        want = (wc.name, Decimal(str(wc.labor_rate_per_hr)), Decimal(str(wc.machine_rate_per_hr)))
-        fields = json.dumps({MFGR_KEY: {"id": wc.id, "kind": wc.kind}})
-        row = self._one(
-            'SELECT "id", "name", "laborRate", "machineRate", "customFields" FROM "workCenter" '
-            "WHERE \"companyId\" = %s AND \"customFields\"->'mfgr'->>'id' = %s",
-            (self.company_id, wc.id),
-        )
+    def _ensure_work_center(self, wc: WorkCenter, process_id: str | None) -> str | None:
+        cid = self.mapping.work_centers.get(wc.id)
+        cols = '"id", "name", "laborRate", "machineRate", "locationId", "active", "customFields"'
+        if cid:
+            row = self._one(f'SELECT {cols} FROM "workCenter" WHERE "id" = %s AND "companyId" = %s',
+                            (cid, self.company_id))
+            if row is None:
+                raise CarbonReleaseError(f"mapped work center {wc.id} -> {cid} does not exist in Carbon")
+        else:
+            row = self._one(
+                f'SELECT {cols} FROM "workCenter" '
+                "WHERE \"companyId\" = %s AND \"customFields\"->'mfgr'->>'id' = %s",
+                (self.company_id, wc.id),
+            )
         if row:
-            have = (row["name"], Decimal(str(row["laborRate"])), Decimal(str(row["machineRate"])))
-            kind = ((row["customFields"] or {}).get(MFGR_KEY) or {}).get("kind")
-            if have != want or kind != wc.kind:
-                self._q(
-                    'UPDATE "workCenter" SET "name" = %s, "laborRate" = %s, "machineRate" = %s, '
-                    '"customFields" = %s::jsonb, "updatedBy" = %s, "updatedAt" = now() '
-                    'WHERE "id" = %s AND "companyId" = %s',
-                    (*want, fields, self.user_id, row["id"], self.company_id),
-                )
+            for field, have, want in (
+                ("name", row["name"], wc.name),
+                ("laborRate", Decimal(str(row["laborRate"])), Decimal(str(wc.labor_rate_per_hr))),
+                ("machineRate", Decimal(str(row["machineRate"])), Decimal(str(wc.machine_rate_per_hr))),
+            ):
+                if have != want:
+                    self.warnings.append(f"work center {wc.id} (Carbon {row['id']}): {field} is {_jsonable(have)!r} "
+                                         f"in Carbon, {_jsonable(want)!r} in our shop config; Carbon kept")
+            if not row["active"]:
+                self.warnings.append(f"work center {wc.id} (Carbon {row['id']}) is inactive in Carbon")
+            if self.mapping.location_id and row["locationId"] != self.mapping.location_id:
+                self.warnings.append(f"work center {wc.id} (Carbon {row['id']}) is at location {row['locationId']}, "
+                                     f"not the mapped {self.mapping.location_id}")
+            if process_id and not self._one(
+                'SELECT 1 AS ok FROM "workCenterProcess" WHERE "workCenterId" = %s AND "processId" = %s '
+                'AND "companyId" = %s', (row["id"], process_id, self.company_id)):
+                self.warnings.append(f"work center {wc.id} (Carbon {row['id']}) is not set up in Carbon for "
+                                     f"process {wc.process_id} ({process_id})")
             return row["id"]
+        if not self.mapping.create_missing or process_id is None:
+            return None
+        fields = json.dumps({MFGR_KEY: {"id": wc.id, "kind": wc.kind}})
         row = self._one(
             'INSERT INTO "workCenter" ("name", "description", "locationId", "laborRate", "machineRate", '
             '"overheadRate", "defaultStandardFactor", "customFields", "companyId", "createdBy") '
             'VALUES (%s, %s, %s, %s, %s, 0, %s, %s::jsonb, %s, %s) RETURNING "id"',
-            (wc.name, wc.kind, location_id, want[1], want[2], RUN_UNIT, fields, self.company_id, self.user_id),
+            (wc.name, wc.kind, self._location(), Decimal(str(wc.labor_rate_per_hr)),
+             Decimal(str(wc.machine_rate_per_hr)), RUN_UNIT, fields, self.company_id, self.user_id),
+        )
+        self._q(
+            'INSERT INTO "workCenterProcess" ("workCenterId", "processId", "companyId", "createdBy") '
+            'VALUES (%s, %s, %s, %s)',
+            (row["id"], process_id, self.company_id, self.user_id),
         )
         return row["id"]
 
@@ -397,13 +485,62 @@ class DbBackend(CarbonBackend):
         return (row or {}).get("kind") or ""
 
     OP_COLS = ("operationType", "processId", "workCenterId", "description", "setupTime", "setupUnit",
-               "laborTime", "laborUnit", "machineTime", "machineUnit", "customFields")
+               "laborTime", "laborUnit", "machineTime", "machineUnit", "operationSupplierProcessId",
+               "operationLeadTime", "operationMinimumCost", "operationUnitCost", "customFields")
+
+    def _outside_terms(self, op: Operation, carbon_process_id: str, flags: list[str]) -> dict[str, Any]:
+        """Supplier process, lead time and costs for an outside operation. Unknown values are
+        written as NULL (never 0) and flagged for purchasing."""
+        terms = self.mapping.outside.get(op.work_center_id)
+        out: dict[str, Any] = {"operationSupplierProcessId": None, "operationLeadTime": None,
+                               "operationMinimumCost": None, "operationUnitCost": None}
+        where = f"op {op.seq} outside processing ({op.work_center_id})"
+        sp = None
+        if terms is None or not terms.supplier_process_id:
+            flags.append(f"{where}: no supplier process mapped; supplier, lead time and cost are left "
+                         "empty for purchasing to fill in Carbon")
+        else:
+            sp = self._one(
+                'SELECT "id", "processId", "leadTime", "minimumCost" FROM "supplierProcess" '
+                'WHERE "id" = %s AND "companyId" = %s',
+                (terms.supplier_process_id, self.company_id),
+            )
+            if sp is None:
+                flags.append(f"{where}: mapped supplier process {terms.supplier_process_id} does not exist in Carbon")
+            elif sp["processId"] != carbon_process_id:
+                flags.append(f"{where}: mapped supplier process {sp['id']} is for another process "
+                             f"({sp['processId']}, the operation runs {carbon_process_id})")
+                sp = None
+            else:
+                out["operationSupplierProcessId"] = sp["id"]
+        if terms is not None and terms.lead_days is not None:
+            lead = Decimal(str(terms.lead_days))
+        elif sp is not None and sp["leadTime"] is not None and Decimal(str(sp["leadTime"])) > 0:
+            lead = Decimal(str(sp["leadTime"]))
+        else:
+            lead = None
+        if sp is not None and lead is None:
+            flags.append(f"{where}: lead time is not set (Carbon supplier process has 0); left empty")
+        if terms is not None and terms.minimum_cost is not None:
+            out["operationMinimumCost"] = Decimal(str(terms.minimum_cost))
+        elif sp is not None:
+            out["operationMinimumCost"] = Decimal(str(sp["minimumCost"]))
+        if terms is not None and terms.unit_cost is not None:
+            out["operationUnitCost"] = Decimal(str(terms.unit_cost))
+        elif sp is not None:
+            flags.append(f"{where}: unit cost is not set; left empty")
+        out["operationLeadTime"] = lead
+        return out
 
     def replace_operations(self, make_method_id: str, ops: list[Operation], wc_map: dict[str, str]) -> list[str]:
+        """Make the Draft method's operations exactly ``ops`` (by Op No). In the same
+        transaction: the stock line (``methodMaterial``) and the approval record and flags on
+        the make-method version, from the draft given to :meth:`set_release_context`."""
         self.calls += 1
         seqs = [o.seq for o in ops]
         if len(set(seqs)) != len(seqs):
             raise CarbonReleaseError("operation seq numbers must be unique")
+        flags: list[str] = []
         wanted: list[dict] = []
         for op in sorted(ops, key=lambda o: o.seq):
             if op.seq <= 0:
@@ -419,15 +556,22 @@ class DbBackend(CarbonBackend):
                 if v is None or v < 0:
                     raise CarbonReleaseError(f"op {op.seq}: {label} time must be >= 0")
             kind = self._shop_kinds.get(op.work_center_id) or self._kind_of(wc_map[op.work_center_id])
+            otype = operation_type_for(kind)
+            if otype == "Outside Processing":
+                osp = self._outside_terms(op, wc_map[pkey], flags)
+            else:  # Carbon's own defaults for an in-house operation
+                osp = {"operationSupplierProcessId": None, "operationLeadTime": Decimal(0),
+                       "operationMinimumCost": Decimal(0), "operationUnitCost": Decimal(0)}
             wanted.append({
                 "order": float(op.seq),
-                "operationType": operation_type_for(kind),
+                "operationType": otype,
                 "processId": wc_map[pkey],
                 "workCenterId": wc_map[op.work_center_id],
                 "description": op.description,
                 "setupTime": Decimal(str(op.setup_min)), "setupUnit": SETUP_UNIT,
                 "laborTime": Decimal(str(op.run_min_per_part)), "laborUnit": RUN_UNIT,
                 "machineTime": Decimal(str(op.machine_min_per_part)), "machineUnit": RUN_UNIT,
+                **osp,
                 "customFields": {MFGR_KEY: {
                     "seq": op.seq,
                     "workCenterId": op.work_center_id,
@@ -497,7 +641,148 @@ class DbBackend(CarbonBackend):
                         (make_method_id, w["order"], *vals(w), self.company_id, self.user_id),
                     )
                     ids.append(row["id"])
+            self._replace_stock_line(make_method_id, flags)
+            self._record_approval(make_method_id, flags)
         return ids
+
+    # ---------- stock line and approval record ----------
+
+    def _material_item(self, readable_id: str) -> tuple[dict | None, str | None]:
+        rows = self._q(
+            'SELECT "id", "readableId", "unitOfMeasureCode" FROM "item" WHERE "readableId" = %s '
+            'AND "companyId" = %s AND "type" = \'Material\' AND "active" ORDER BY "id" LIMIT 2',
+            (readable_id, self.company_id),
+        )
+        if not rows:
+            return None, f"{STOCK_FLAG} mapped material item {readable_id!r} is not an active Material item in Carbon"
+        if len(rows) > 1:
+            return None, f"{STOCK_FLAG} more than one Material item is {readable_id!r} in Carbon; map one revision"
+        return rows[0], None
+
+    def _replace_stock_line(self, make_method_id: str, flags: list[str]) -> None:
+        """One ``methodMaterial`` line for the stock the part is cut from, tagged as ours. Other
+        lines (added in Carbon) are left alone. Unmapped material: no line, a flag."""
+        want: dict | None = None
+        if self._draft is None:
+            flags.append(f"{STOCK_FLAG} release context has no draft; not written")
+        else:
+            spec, flag = stock_spec(self._draft, self._shop)
+            if spec is not None:
+                readable = self.mapping.materials.get(spec["material_code"])
+                if not readable:
+                    flag = (f"{STOCK_FLAG} material {spec['material_code']} is not mapped to a Carbon Material "
+                            f"item (stock {spec['stock']} {' x '.join(f'{x:g}' for x in spec['size_mm'])} mm); "
+                            "no stock line written")
+                else:
+                    item, flag = self._material_item(readable)
+                    if item is not None:
+                        qty = stock_quantity(spec, item["unitOfMeasureCode"])
+                        if qty is None:
+                            flag = (f"{STOCK_FLAG} material item {readable!r} is counted in "
+                                    f"{item['unitOfMeasureCode']!r}, which a blank cannot be converted to")
+                        else:
+                            want = {"itemId": item["id"], "quantity": Decimal(str(qty)),
+                                    "unitOfMeasureCode": item["unitOfMeasureCode"],
+                                    "customFields": {MFGR_KEY: stock_tag(spec)}}
+            if flag:
+                flags.append(flag)
+        have = self._q(
+            'SELECT "id", "itemId", "quantity", "unitOfMeasureCode", "customFields" FROM "methodMaterial" '
+            "WHERE \"makeMethodId\" = %s AND \"companyId\" = %s AND (\"customFields\"->'mfgr'->>'stock') = 'true' "
+            'ORDER BY "id"',
+            (make_method_id, self.company_id),
+        )
+        keep = have[0] if (have and want) else None
+        for row in have:
+            if row is not keep:
+                self._q('DELETE FROM "methodMaterial" WHERE "id" = %s AND "companyId" = %s',
+                        (row["id"], self.company_id))
+        if want is None:
+            return
+        if keep is not None:
+            if (keep["itemId"], Decimal(str(keep["quantity"])), keep["unitOfMeasureCode"], keep["customFields"]) != (
+                    want["itemId"], want["quantity"], want["unitOfMeasureCode"], want["customFields"]):
+                self._q(
+                    'UPDATE "methodMaterial" SET "itemId" = %s, "quantity" = %s, "unitOfMeasureCode" = %s, '
+                    '"customFields" = %s::jsonb, "updatedBy" = %s, "updatedAt" = now() WHERE "id" = %s AND "companyId" = %s',
+                    (want["itemId"], want["quantity"], want["unitOfMeasureCode"], json.dumps(want["customFields"]),
+                     self.user_id, keep["id"], self.company_id),
+                )
+            return
+        self._q(
+            'INSERT INTO "methodMaterial" ("makeMethodId", "methodType", "itemType", "itemId", "quantity", '
+            '"unitOfMeasureCode", "order", "customFields", "companyId", "createdBy") '
+            "VALUES (%s, 'Pull from Inventory', 'Material', %s, %s, %s, 1, %s::jsonb, %s, %s)",
+            (make_method_id, want["itemId"], want["quantity"], want["unitOfMeasureCode"],
+             json.dumps(want["customFields"]), self.company_id, self.user_id),
+        )
+
+    def _record_approval(self, make_method_id: str, flags: list[str]) -> None:
+        """Approver, approval time, draft id and content hash, plus the release flags, on the
+        Draft make-method version (``customFields.mfgr``)."""
+        row = self._one('SELECT "customFields" FROM "makeMethod" WHERE "id" = %s AND "companyId" = %s',
+                        (make_method_id, self.company_id))
+        fields = dict((row or {}).get("customFields") or {})
+        ours = {"approval": approval_record(self._draft) if self._draft is not None else None,
+                "flags": list(flags)}
+        if fields.get(MFGR_KEY) != ours:
+            fields[MFGR_KEY] = ours
+            self._q('UPDATE "makeMethod" SET "customFields" = %s::jsonb, "updatedBy" = %s, "updatedAt" = now() '
+                    'WHERE "id" = %s AND "companyId" = %s AND "status" = \'Draft\'',
+                    (json.dumps(fields), self.user_id, make_method_id, self.company_id))
+
+    # ---------- documents ----------
+
+    def _bucket(self) -> str:
+        return self.company_id.strip().strip("/").replace("/", "-")
+
+    def _item_prefix(self, item_id: str) -> str:
+        # Carbon keeps an item's files at <companyId>/parts/<itemId>/ in the company's bucket.
+        return f"{self._bucket()}/parts/{item_id}/"
+
+    def _stored_documents(self, item_id: str) -> dict[str, dict] | None:
+        try:
+            with self.tx():
+                rows = self._q(
+                    "SELECT name, metadata FROM storage.objects WHERE bucket_id = %s AND name LIKE %s",
+                    (self._bucket(), self._item_prefix(item_id) + "%"),
+                )
+        except Exception:  # noqa: BLE001 - storage schema not readable with this role
+            return None
+        prefix = self._item_prefix(item_id)
+        return {r["name"][len(prefix):]: (r["metadata"] or {}) for r in rows}
+
+    def attach_documents(self, item_id: str, draft: Draft) -> dict[str, int]:
+        """Upload the approved drawing PDF/DXF and the STEP as item files, through Carbon's
+        storage API (the same place Carbon's own item Files tab reads). Unchanged files (same
+        MD5) are not uploaded again. Returns {file name: size} of what should be there."""
+        import hashlib
+
+        import httpx
+
+        files = document_names(draft)
+        if not files:
+            self.warnings.append("documents: no drawing or STEP file on this machine to attach")
+            return {}
+        if not (self.storage_url and self.service_key):
+            self.warnings.append("documents: not attached (no Carbon storage URL/key configured)")
+            return {}
+        stored = self._stored_documents(item_id) or {}
+        out: dict[str, int] = {}
+        headers = {"Authorization": f"Bearer {self.service_key}", "apikey": self.service_key, "x-upsert": "true"}
+        with httpx.Client(timeout=60) as http:
+            for name, path in files.items():
+                data = Path(path).read_bytes()
+                out[name] = len(data)
+                etag = str((stored.get(name) or {}).get("eTag") or "").strip('"')
+                if etag == hashlib.md5(data).hexdigest():  # noqa: S324 - S3-style ETag compare
+                    continue
+                ctype = {"pdf": "application/pdf", "dxf": "image/vnd.dxf", "step": "model/step"}[name.rsplit(".", 1)[1]]
+                r = http.post(f"{self.storage_url}/object/{self._bucket()}/{self._item_prefix(item_id)}{name}",
+                              content=data, headers={**headers, "Content-Type": ctype})
+                if r.status_code >= 300:
+                    raise CarbonReleaseError(f"uploading {name}: HTTP {r.status_code} {r.text[:200]}")
+        return out
 
     # ---------- inspection plan ----------
 
@@ -760,16 +1045,30 @@ class DbBackend(CarbonBackend):
             out["item"] = {"part_number": item["readableId"], "revision": item["revision"],
                            "name": item["name"], "description": item["description"] or ""}
             mm = self._one(
-                'SELECT "id", "version" FROM "makeMethod" WHERE "itemId" = %s AND "companyId" = %s '
+                'SELECT "id", "version", "customFields" FROM "makeMethod" WHERE "itemId" = %s AND "companyId" = %s '
                 'AND "status" = \'Active\' ORDER BY "version" DESC LIMIT 1',
                 (item_id, self.company_id),
             )
+            out["materials"], out["approval"], out["flags"] = [], None, []
             if mm:
                 out["make_method_id"], out["make_method_version"] = mm["id"], float(mm["version"])
+                ours_mm = (mm["customFields"] or {}).get(MFGR_KEY) or {}
+                out["approval"], out["flags"] = ours_mm.get("approval"), list(ours_mm.get("flags") or [])
+                out["materials"] = [{
+                    "id": r["id"], "item_id": r["itemId"], "readable_id": r["readableId"],
+                    "quantity": float(r["quantity"]), "unit": r["unitOfMeasureCode"],
+                    "mfgr": (r["customFields"] or {}).get(MFGR_KEY),
+                } for r in self._q(
+                    'SELECT m."id", m."itemId", i."readableId", m."quantity", m."unitOfMeasureCode", m."customFields" '
+                    'FROM "methodMaterial" m LEFT JOIN "item" i ON i."id" = m."itemId" '
+                    'WHERE m."makeMethodId" = %s AND m."companyId" = %s ORDER BY m."order", m."id"',
+                    (mm["id"], self.company_id),
+                )]
                 for r in self._q(
                     'SELECT "id", "order", "operationType", "description", "setupTime", "setupUnit", '
                     '"laborTime", "laborUnit", "machineTime", "machineUnit", "inspectionDocumentId", '
-                    '"workCenterId", "processId", "customFields" FROM "methodOperation" '
+                    '"workCenterId", "processId", "operationSupplierProcessId", "operationLeadTime", '
+                    '"operationMinimumCost", "operationUnitCost", "customFields" FROM "methodOperation" '
                     'WHERE "makeMethodId" = %s AND "companyId" = %s ORDER BY "order", "id"',
                     (mm["id"], self.company_id),
                 ):
@@ -788,6 +1087,10 @@ class DbBackend(CarbonBackend):
                         "mfgr_process_id": ours.get("processId"),
                         "feature_ids": list(ours.get("featureIds", [])),
                         "inspection_characteristic_ids": list(ours.get("inspectionCharacteristicIds", [])),
+                        "supplier_process_id": r["operationSupplierProcessId"],
+                        "lead_time_days": _jsonable(r["operationLeadTime"]),
+                        "minimum_cost": _jsonable(r["operationMinimumCost"]),
+                        "unit_cost": _jsonable(r["operationUnitCost"]),
                     })
                     out["operation_ids"].append(r["id"])
             active = [g for g in self._plan_group(item, lock=False) if g["status"] == "Active"]
@@ -811,4 +1114,7 @@ class DbBackend(CarbonBackend):
                         "sampling": s,
                     })
                 out["characteristics"] = sorted(chars, key=lambda c: str(c["id"]))
+        docs = self._stored_documents(item_id)
+        out["documents"] = None if docs is None else {
+            n: int((m or {}).get("size") or 0) for n, m in sorted(docs.items())}
         return out
