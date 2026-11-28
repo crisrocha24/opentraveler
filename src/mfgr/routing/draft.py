@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 
-from mfgr.model import Confidence, Material, Operation, PartGeometry, PartInput, Routing, ShopConfig
+from mfgr.model import (Confidence, Material, Operation, PartGeometry, PartInput, Routing, RoutingAlternative,
+                        ShopConfig)
 
 from .calibration import MIN_ROWS_WC, Calibrator, Estimate, as_calibrator
 from .physics import OpTimes, op_times
@@ -18,7 +19,7 @@ MAX_INTERVAL = 0.60  # max (P90 - P10) / point estimate
 MAX_NEAREST_DIST = 1.5  # nearest past op further than this (z-units RMS) -> novel part
 WC_RATIO_RANGE = (0.5, 2.0)  # standard data off by more than this at a work center -> review the data
 
-MATERIAL_TAGS = {"stock_saw", "laser", "turn", "mill", "mill5", "brake", "outside", "pack"}
+MATERIAL_TAGS = {"stock_saw", "laser", "turn", "mill", "mill5", "brake", "weld", "outside", "pack"}
 _NAMES = {"physics_cal": "physics (shop-calibrated)", "model": "history model", "nearest": "nearest past part"}
 
 
@@ -32,8 +33,11 @@ def _material(part: PartInput, shop: ShopConfig) -> tuple[Material | None, str |
     return m, None
 
 
-def _plan(part: PartInput, geo: PartGeometry, shop: ShopConfig) -> tuple[Plan, list[tuple[PlannedOp, OpTimes, list[str]]]]:
-    mat, note = _material(part, shop)
+MACHINING_TAGS = ("mill", "mill5", "turn")
+DEFAULT_LOT_FOR_COST = 25  # lot used to price setup plans when the quantity is unknown
+
+
+def _timed(part: PartInput, geo: PartGeometry, shop: ShopConfig, mat, note):
     plan = plan_operations(part, geo, shop, mat, note)
     timed = []
     for op in plan.ops:
@@ -41,6 +45,49 @@ def _plan(part: PartInput, geo: PartGeometry, shop: ShopConfig) -> tuple[Plan, l
         t.features["physics_setup_min"] = t.setup_min
         t.features["physics_run_min"] = t.run_min
         timed.append((op, t, notes))
+    return plan, timed
+
+
+def _price(label: str, timed, qty: int) -> RoutingAlternative:
+    """Per-part cost of the machining ops at the shop's rates: setup spread over the lot,
+    labor-run at the labor rate, machine-run at the machine rate."""
+    cost = machine = 0.0
+    lines, setups = [], 0
+    for op, t, _ in timed:
+        if op.tag not in MACHINING_TAGS:
+            continue
+        setups += 1
+        machine += t.machine_min
+        rate_setup = op.wc.labor_rate_per_hr + op.wc.machine_rate_per_hr
+        cost += t.setup_min / 60.0 * rate_setup / qty
+        cost += t.machine_min / 60.0 * op.wc.machine_rate_per_hr + t.labor_min / 60.0 * op.wc.labor_rate_per_hr
+        lines.append(f"{op.wc.id}: {op.description}")
+    return RoutingAlternative(label=label, operations=lines, setups=setups, machine_min_per_part=round(machine, 2),
+                              cost_per_part=round(cost, 2), lot_quantity=qty)
+
+
+def _plan_choice(part: PartInput, geo: PartGeometry, shop: ShopConfig):
+    """Price the setup plans the shop could run (one 5-axis clamping vs 3-axis op 1 /
+    op 2 / side setups) at the lot size, keep the cheaper, list the other."""
+    mat, note = _material(part, shop)
+    plan, timed = _timed(part, geo, shop, mat, note)
+    alts: list[RoutingAlternative] = []
+    if shop.rules and {"five_axis_consolidate", "price_setup_plans"} <= set(shop.rules)             and any(op.tag == "mill5" for op in plan.ops):
+        other_shop = shop.model_copy(update={"rules": [r for r in shop.rules if r != "five_axis_consolidate"]})
+        plan_b, timed_b = _timed(part, geo, other_shop, mat, note)
+        if [o.wc.id for o in plan_b.ops] != [o.wc.id for o in plan.ops]                 and set(plan_b.global_blockers) <= set(plan.global_blockers):
+            qty = part.quantity if part.quantity and part.quantity > 0 else DEFAULT_LOT_FOR_COST
+            a = _price("5-axis: side features in one clamping", timed, qty)
+            b = _price("3-axis: one setup per side", timed_b, qty)
+            if b.cost_per_part < a.cost_per_part:
+                plan, timed, a, b = plan_b, timed_b, b, a
+            a.chosen = True
+            alts = [a, b]
+    return plan, timed, alts
+
+
+def _plan(part: PartInput, geo: PartGeometry, shop: ShopConfig) -> tuple[Plan, list[tuple[PlannedOp, OpTimes, list[str]]]]:
+    plan, timed, _ = _plan_choice(part, geo, shop)
     return plan, timed
 
 
@@ -134,7 +181,7 @@ def assess(tag: str, est: dict[str, Estimate] | None, blockers: list[str]) -> tu
 def draft_routing(part: PartInput, geo: PartGeometry, shop: ShopConfig, history: list[dict] | None = None) -> Routing:
     """Draft the routing. `history` is a list of history rows (see
     `mfgr.routing.calibration`) or an already-fitted `Calibrator`."""
-    plan, timed = _plan(part, geo, shop)
+    plan, timed, alts = _plan_choice(part, geo, shop)
     cal: Calibrator | None = as_calibrator(history)
     ops: list[Operation] = []
     for i, (op, t, notes) in enumerate(timed):
@@ -163,4 +210,4 @@ def draft_routing(part: PartInput, geo: PartGeometry, shop: ShopConfig, history:
             confidence=conf,
         ))
     return Routing(part_number=part.part_number, revision=part.revision, operations=ops,
-                   questions=list(plan.questions))
+                   questions=list(plan.questions), alternatives=alts)

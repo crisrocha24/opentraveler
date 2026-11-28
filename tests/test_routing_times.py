@@ -44,6 +44,7 @@ def test_laser_speed_falls_with_thickness():
 
 def test_bracket_times_are_sane():
     shop = demo_shop()
+    shop = shop.model_copy(update={"rules": [x for x in shop.rules if x != "price_setup_plans"]})
     part, geo = bracket()
     r = draft_routing(part, geo, shop)
     for o in r.operations:
@@ -122,3 +123,15 @@ def test_pocket_corner_radius_drives_time():
         return op(r, MILLS).confidence.estimates["physics_pocket_rough"]
 
     assert pocket_min(1.5) > 2 * pocket_min(8.0)
+
+
+def test_shop_work_center_ids_keep_physics():
+    from mfgr.routing.shop import wc_data
+
+    shop = demo_shop()
+    vmc = next(w for w in shop.work_centers if w.id == "VMC-01")
+    own = vmc.model_copy(update={"id": "HAAS-VF2"})
+    d = wc_data(own)
+    assert d.spindle_kw == wc_data(vmc).spindle_kw > 0  # same kind: power limit kept, not 0
+    d = wc_data(own.model_copy(update={"physics": {"spindle_kw": 7.5, "tool_change_min": 0.2, "bogus": 1}}))
+    assert d.spindle_kw == 7.5 and d.tool_change_min == 0.2 and d.fixture_min == wc_data(vmc).fixture_min

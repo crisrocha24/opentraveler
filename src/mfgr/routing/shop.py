@@ -33,7 +33,7 @@ They are a starting prior: `mfgr.routing.calibration` corrects them from actuals
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from mfgr.model import Material, ShopConfig, WorkCenter
 
@@ -308,7 +308,7 @@ def demo_shop() -> ShopConfig:
         work_centers=[wc.model_copy(deep=True) for wc, _ in _WC],
         materials=[m.model_copy(deep=True) for m, _ in _MATERIALS],
         rules=[
-            "stock_prep", "turn_rotational", "mill_setup_per_axis", "five_axis_compound", "five_axis_consolidate",
+            "stock_prep", "turn_rotational", "mill_setup_per_axis", "five_axis_compound", "five_axis_consolidate", "price_setup_plans",
             "sheet_laser_brake", "deburr_after_cut", "wash", "outside_finish",
             "inspect_after_critical", "cmm_tight_tolerance", "final_inspect", "pack",
         ],
@@ -372,5 +372,17 @@ def cutting_data(material: Material) -> CuttingData:
                        vc_tap=20.0 * m, finish_rate_mm2_min=9000.0 * m, saw_rate_cm2_min=90.0 * m, laser_k=None)
 
 
+# what a cutting machine of each kind has when the shop gave no physics for it
+_KIND_DEFAULT = {wc.kind: d for wc, d in reversed(_WC)}
+
+
 def wc_data(wc: WorkCenter) -> WorkCenterData:
-    return WORK_CENTER_DATA.get(wc.id, WorkCenterData())
+    """Physics for a work center: the shop's own `WorkCenter.physics` (from its CSV),
+    over the demo data for the same id, over the demo data for the same kind. A shop
+    VMC with a new id therefore keeps a spindle power limit instead of none."""
+    base = WORK_CENTER_DATA.get(wc.id) or _KIND_DEFAULT.get(wc.kind) or WorkCenterData()
+    if not wc.physics:
+        return base
+    known = {f for f in WorkCenterData.__dataclass_fields__}
+    upd = {k: v for k, v in wc.physics.items() if k in known and v is not None}
+    return replace(base, **upd)

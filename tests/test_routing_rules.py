@@ -52,8 +52,15 @@ def test_material_resolution():
     assert resolve_material(None, shop) is None
 
 
-def test_bracket_routing_sequence():
+def fixed_plan_shop():
+    """The demo shop without lot-cost pricing: the consolidated plan is kept, so the
+    structure tests do not depend on rates."""
     shop = demo_shop()
+    return shop.model_copy(update={"rules": [x for x in shop.rules if x != "price_setup_plans"]})
+
+
+def test_bracket_routing_sequence():
+    shop = fixed_plan_shop()
     part, geo = bracket()
     r = draft_routing(part, geo, shop)
     assert [o.seq for o in r.operations] == [10 * (i + 1) for i in range(len(r.operations))]
@@ -106,7 +113,7 @@ def test_consolidation_can_be_switched_off():
 
 
 def test_edge_breaks_never_open_a_setup():
-    shop = demo_shop()
+    shop = fixed_plan_shop()
     part, geo = bracket()
     extra = [Feature(id="F009", kind=FeatureKind.chamfer, axis=v(0, -1, 0),
                      params={"size": 0.5, "length": 20, "nx": 0.0, "ny": -1.0, "nz": 0.0}),
@@ -117,6 +124,29 @@ def test_edge_breaks_never_open_a_setup():
     assert len(mills) == 2
     assert "F009" in mills[0].feature_ids  # vertical edge: cut with the profile in op 1
     assert "F010" in mills[0].feature_ids  # faces +Z: op 1 reaches it
+
+
+def test_setup_plans_priced_by_lot_cost():
+    shop = demo_shop()
+    for qty in (1, 25, 2000):
+        part, geo = bracket(quantity=qty)
+        r = draft_routing(part, geo, shop)
+        assert len(r.alternatives) == 2 and r.alternatives[0].chosen and not r.alternatives[1].chosen
+        a, b = r.alternatives
+        assert a.cost_per_part <= b.cost_per_part and a.lot_quantity == qty
+        five = any(o.work_center_id == "5AX-01" for o in r.operations)
+        assert five == a.label.startswith("5-axis")
+        assert {a.setups, b.setups} == {2, 3}
+    # one-off: setups dominate, the 5-axis saves a setup; big lot: run rate dominates
+    one = draft_routing(*bracket(quantity=1), shop).alternatives
+    big = draft_routing(*bracket(quantity=2000), shop).alternatives
+    assert one[0].cost_per_part > big[0].cost_per_part
+
+
+def test_workholding_in_descriptions():
+    r = draft_routing(*bracket(), fixed_plan_shop())
+    mills = [o for o in r.operations if o.work_center_id.startswith(("VMC", "5AX"))]
+    assert "fixture plate" in mills[0].description and "vise" in mills[1].description
 
 
 def test_only_existing_fitting_work_centers():
@@ -169,7 +199,7 @@ def test_sheet_part_laser_and_brake():
 
 
 def test_compound_axis_goes_to_five_axis():
-    shop = demo_shop()
+    shop = fixed_plan_shop()
     part, geo = compound_block()
     r = draft_routing(part, geo, shop)
     five = [o for o in r.operations if o.work_center_id == "5AX-01"]
