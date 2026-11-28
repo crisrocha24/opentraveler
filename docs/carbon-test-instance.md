@@ -1,0 +1,179 @@
+# Carbon ERP test instance
+
+A self-hosted Carbon used only to test the release path (`mfgr.carbon.release` with
+`DbBackend`). It runs on the shared test machine `jeranaias` (Windows, Docker Desktop,
+WSL `Ubuntu-22.04`) as one compose project, `mfgr-carbon`, next to everything else
+on that machine.
+
+Carbon is AGPL, and `packages/ee` plus `*.ee.*` files are under Carbon's commercial
+license. We never modify Carbon, never copy its code into this repo, and never touch
+its EE gate. The instance runs the `community` edition. We use Carbon's own
+Dockerfile, its pinned public images, its config files (bind-mounted read-only from
+an unmodified clone) and its own migration and seed commands. Our code knows only
+interface facts: table names, column names and enum values.
+
+## Layout
+
+| What | Where |
+|---|---|
+| Carbon clone (pristine) | WSL `~/carbon` (`up.sh` clones it with `--depth 1`) |
+| Secrets + test `.env` | WSL `~/.mfgr-carbon/` (mode 700, outside the repo) |
+| Compose file | `testbench/carbon/compose.yml` |
+| Bring-up / tear-down | `testbench/carbon/up.sh`, `testbench/carbon/down.sh` |
+| ssh helper (laptop -> jeranaias, retries flaky sshd) | `testbench/carbon/jssh.sh` |
+
+Ports are chosen so nothing else on the machine collides with them:
+
+| Service | Port | Exposure |
+|---|---|---|
+| ERP UI | 3010 | tailnet: `http://jeranaias:3010` |
+| Supabase API gateway (envoy) | 54321 | tailnet: `http://jeranaias:54321` (the browser calls it) |
+| Mail catcher UI (inbucket) | 54324 | tailnet: `http://jeranaias:54324` |
+| Postgres | 54329 | `127.0.0.1` only (tests run on the same machine) |
+
+The stack does not use Swarm, Caddy, ports 80/443, Supavisor, Realtime, imgproxy, Studio,
+edge functions or the MES app. Carbon's production recipe
+(`contrib/deploying/simple-docker-caddy`) does use these. They are left out because
+the release path does not need them.
+
+## Commands
+
+All commands run on jeranaias. Before any heavy step, check the load, and run one heavy
+job at a time. Never touch `~/cfd`, `~/cfd2d` or any process the owner runs.
+
+From the laptop:
+
+```bash
+# Check load and disk
+bash testbench/carbon/jssh.sh 60 "fsutil volume diskfree C:"
+bash testbench/carbon/jssh.sh 120 "wsl -d Ubuntu-22.04 -- bash -lc 'uptime; df -h /'"
+
+# Copy the testbench to jeranaias (jtest.sh does the same tar/ssh for tests),
+# then run it in WSL:
+bash testbench/carbon/jssh.sh 3600 "wsl -d Ubuntu-22.04 -- bash -lc 'cd ~/mfgr-runs/<run> && bash testbench/carbon/up.sh'"
+```
+
+In WSL on jeranaias:
+
+```bash
+bash testbench/carbon/up.sh          # DB tier: postgres, gotrue, postgrest, storage, gateway,
+                                     # then Carbon migrations + seed. Enough for DbBackend tests
+                                     # once a company exists.
+bash testbench/carbon/up.sh full     # adds the ERP UI, Inngest, Redis and the mail catcher
+bash testbench/carbon/down.sh        # stop, keep data
+bash testbench/carbon/down.sh --wipe # stop and delete this project's volumes only
+```
+
+`up.sh` takes these steps, in this order:
+
+1. **Preflight.** It refuses to start without enough free disk (6 GB for the DB tier,
+   20 GB for full), checking both WSL `/` and `C:`. It also refuses when the load
+   average is at or above 75 % of the CPUs, or when Docker is not reachable.
+2. **Clone.** It clones Carbon to `~/carbon` if missing, and refuses to continue if the
+   clone has local changes.
+3. **Secrets.** It generates them once into `~/.mfgr-carbon/secrets/` using the same
+   rules as Carbon's `deploy.sh init`:
+   - `postgres_password`, with `postgrest_db_uri` derived from it;
+   - the session and Inngest keys;
+   - the JWT/anon/service key trio, from Carbon's `scripts/gen-supabase-keys.sh`.
+4. **Images.** It builds them with Carbon's unmodified Dockerfile. This step is heavy,
+   needs about 8 GB of RAM, and is skipped when the image exists (`REBUILD=1` forces it):
+   - `docker build --target bootstrap -t mfgr-carbon/bootstrap:local ~/carbon`
+   - full tier only: `docker build --build-arg APP=erp -t mfgr-carbon/erp:local ~/carbon`
+5. **Services.** `docker compose -p mfgr-carbon -f testbench/carbon/compose.yml up -d --wait postgres gotrue postgrest storage gateway`.
+6. **Migrations and seed.** `docker compose ... --profile tools run --rm migrate` runs
+   Carbon's own commands in `/repo/packages/database`:
+   - `pnpm exec supabase migration up --include-all --db-url postgresql://supabase_admin:...@postgres:5432/postgres`
+   - then `pnpm exec tsx src/seed.ts`, which creates the instance admin `ADMIN_EMAIL`
+     (default `admin@test.invalid`).
+7. **Test connection file.** It writes `~/.mfgr-carbon/.env` with
+   `CARBON_DSN=postgresql://postgres:...@127.0.0.1:54329/postgres`.
+
+## Admin user and company
+
+- **Admin user.** The seed creates the admin account. Sign-up is off and sign-in uses a
+  magic link. Open `http://jeranaias:3010`, enter the admin email, and read the link in
+  the mail catcher at `http://jeranaias:54324`. All mail goes to the catcher; nothing
+  leaves the machine.
+- **Company.** Create it with Carbon's onboarding screens, the first time you sign in.
+  Onboarding sets up the company, its first location and the user's `userToCompany`
+  row. The tests then pick up the only company and an `employee` user in it. Override
+  either with `CARBON_COMPANY_ID` / `CARBON_USER_ID`.
+
+## Tests
+
+```bash
+bash scripts/jtest.sh carbon-db tests/test_carbon_db_release.py -s
+```
+
+The tests skip cleanly when there is no DSN, when Postgres is unreachable, when
+migrations are missing, or when no company exists. They cover:
+
+- a first release, with an empty read-back diff;
+- a re-release, which is a no-op with no duplicate rows and the same ids;
+- every backend step run twice on the same Draft version;
+- a changed routing, where a new version replaces the Active one, the old one is
+  archived unchanged, and only one method and one plan are Active;
+- an unapproved draft, which is refused before any write;
+- 100 releases in a loop, printing `CARBON_DB_100: N/100`.
+
+## How DbBackend writes (Carbon invariants it keeps)
+
+**General rules**
+- Every row gets `companyId` plus `createdBy`/`updatedBy`.
+- The table defaults generate the ids.
+- Our own ids are kept under `customFields.mfgr` (process, work center and operation
+  rows), so the backend finds its rows again on the next run.
+
+**Item and part**
+- Each part revision is one `item` row (`type` Part, `readableId` = part number,
+  `revision`), plus a `part` row keyed by the readable id.
+- Carbon's insert interceptors create the related item rows and the first Draft
+  `makeMethod`.
+
+**Make method**
+- Operations are written only into a Draft `makeMethod`.
+- If the item already has an Active method, a new version `max(version) + 1` is
+  created. An Active or Archived version is never edited.
+- Activation locks all versions of the item, archives the Active one, then activates
+  the Draft.
+
+**Operations**
+- Operations are `methodOperation` rows, with `order` = our seq and these times:
+  - setup in `Total Minutes`;
+  - labor and machine in `Minutes/Piece`.
+- Read-back converts every Carbon time unit back to minutes.
+
+**Inspection plan**
+- The plan is an `inspectionDocument` named `<part> rev <rev> inspection plan`, with one
+  `inspectionFeature` per characteristic (`label` = characteristic id).
+- Nominal and tolerances are written as plain decimal text.
+- Publishing a new version archives the Active one and repoints method operations and
+  item assignments, the same way Carbon's own activation does.
+
+**Sampling**
+
+| Our rule | Carbon fields |
+|---|---|
+| `all` | `All` |
+| `first_last` | `First` with a sample of 2 (Carbon has no first-plus-last plan) |
+| `every_n` | `Percentage` of 100/n |
+| `aql` | `AQL`, level II, Normal |
+
+**Not managed:** bill-of-material lines (`methodMaterial`). A new method version
+starts with none.
+
+## Status and blockers (2026-11-27)
+
+- **Not brought up yet.** None of the code above has run against a live instance.
+- **Disk.** On 2026-11-27, jeranaias `C:` had 9–38 MB free, then 5.9 GB. The DB tier
+  needs at least 6 GB and the full tier with the ERP image build about 20 GB.
+  Cleanup needs the owner's approval.
+- **WSL.** `wsl -d Ubuntu-22.04` fails with `Wsl/Service/CreateInstance/E_FAIL`
+  (error code 6, failure step 2), even after space came back.
+- **Docker.** `docker version` / `docker ps` hang. The `docker-desktop` WSL distro
+  shows as Running, but the engine does not answer.
+- **Not tried.** Restarting WSL or Docker (`wsl --shutdown`) would stop every other
+  session on the shared machine, so it was not done.
+- **Next step.** Once WSL starts and Docker answers, run `up.sh full`, onboard the
+  company in the UI, then run the tests above.
