@@ -614,7 +614,17 @@ def find_depressions(ctx: Ctx) -> None:
         if kind == FeatureKind.pocket and cyls and "radius" not in params:
             params["radius"] = _r(min(c.radius for c in cyls))
         claimed |= {F.idx, *ws, *blends}
-        ctx.add(RawFeature(kind, sorted({F.idx, *ws, *blends}), params, F.normal.copy(), F.centroid.copy()))
+        loc = F.centroid.copy()
+        if kind == FeatureKind.pocket and not params.get("irregular"):
+            # a pocket sits at the centre of its outline: the floor's centroid moves off
+            # it when bosses rise from the floor (a gear cavity round its bearing bosses)
+            pts = [p for k in F.outer_edges for p in ctx.edges[k].samples]
+            if pts:
+                v = unit(np.cross(F.normal, u))
+                for d in (u, v):
+                    proj = [float(np.dot(p, d)) for p in pts]
+                    loc = loc + ((max(proj) + min(proj)) / 2 - float(np.dot(loc, d))) * d
+        ctx.add(RawFeature(kind, sorted({F.idx, *ws, *blends}), params, F.normal.copy(), loc))
 
 
 def find_through_cutouts(ctx: Ctx) -> None:

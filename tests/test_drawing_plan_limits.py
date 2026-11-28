@@ -180,3 +180,20 @@ def test_floor_thickness_is_taken_from_the_web(tmp_path):
     (row,) = [c for c in plan.characteristics if c.requirement == "Pocket floor thickness"]
     assert row.nominal == 6.0 and row.feature_ids
     assert {f.kind.value for f in geo.features if f.id in row.feature_ids} == {"pocket"}
+
+
+def test_pocket_sits_at_its_outline_centre(tmp_path):
+    """The gearbox cavity (224 x 134, centred) is located at its outline's centre, not
+    at its floor's centroid (pulled off by the bearing bosses: the old 138.076)."""
+    _, geo, plan = _plan_only("gearbox_housing", tmp_path)
+    (cav,) = [f for f in geo.features if f.kind.value == "pocket" and f.params.get("length") == 224.0]
+    assert (cav.location.x, cav.location.y) == (pytest.approx(0.0, abs=1e-3), pytest.approx(0.0, abs=1e-3))
+    assert not any(cav.id in c.feature_ids and c.kind == "position" and abs(c.nominal - 138.08) < 0.01
+                   for c in plan.characteristics)
+    # the M6 cap screws round the two bearing bores are two bolt circles on the bore axes,
+    # not ten holes each placed at model values (61.67, 162.76, ...)
+    pcd = sorted(c.nominal for c in plan.characteristics if "bolt circle PCD" in c.description
+                 and " axis" in c.description)
+    assert 66.0 in pcd and 86.0 in pcd
+    assert not any(c.kind == "position" and abs(c.nominal * 100 - round(c.nominal * 100)) < 1e-6
+                   and abs(c.nominal * 2 - round(c.nominal * 2)) > 1e-6 for c in plan.characteristics),         [c.description for c in plan.characteristics if c.kind == "position" and c.nominal * 2 % 1]

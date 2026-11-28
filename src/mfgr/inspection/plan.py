@@ -974,12 +974,25 @@ def _pm_locations(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF | N
         pts = [tuple(_xyz(f.location)[i] for i in plane) for f in fs]
         grid, circ = _pattern_fit(pts)  # type: ignore[arg-type]
         hexf = _hex(pts) if grid is None and circ is None and len(fs) >= 7 else None  # type: ignore[arg-type]
+        if grid is None and circ is None and hexf is None and len(fs) >= 6:
+            split = _split_on_bores(fs, geo, ai)
+            if split:  # cap screws round two bearing bores: a bolt circle round each
+                for bore, g in split:
+                    out += _pm_locations(g, geo, f"{g[0].id}..{g[-1].id} {len(g)}X {_label(f0)}", drf, why)
+                return out
         centre = list(_xyz(f0.location))
         if circ is not None:
             (cx, cy), r = circ
             pcd = round(_snap(2 * r), NOMINAL_DP)
-            out.append(_Draft(f0, "position", f"{name} bolt circle PCD {pcd:g}", pcd, feature_ids=ids,
+            d0 = _p(f0, "diameter") or 0.0
+            hub = next((b for b in geo.features if b.kind in HOLE_KINDS and b.id not in ids and b.location is not None
+                        and _axis_index(b) == ai and (_p(b, "diameter") or 0.0) > 2 * d0
+                        and math.dist((cx, cy), tuple(_xyz(b.location)[i] for i in plane)) <= SAME_MM), None)
+            out.append(_Draft(f0, "position", f"{name} bolt circle PCD {pcd:g}"
+                              + (f" on the {hub.id} axis" if hub is not None else ""), pcd, feature_ids=ids,
                               match_kind="pcd", reasons=[reason]))
+            if hub is not None:
+                return out  # centred on a bore: the bore's own location places it
             centre[plane[0]], centre[plane[1]] = cx, cy
             for i in plane:
                 loc_row(f0, centre, i, f"{name} bolt circle centre", ids)
