@@ -1,0 +1,98 @@
+# Releasing into Carbon
+
+A release writes an approved draft into Carbon ERP and reads it back. It succeeds only
+if the read-back diff is empty.
+
+## Backends
+
+| Backend | Who it is for | Path |
+|---|---|---|
+| `http` (HttpBackend) | Customers, including carbon.ms | Carbon's official API v1 with an API key (`crbn_...`) |
+| `db` (DbBackend) | **Our self-hosted test instance only** | Direct Postgres, plus the storage service-role key for files |
+| `mock` | Development and tests | In-process fake |
+
+Evidence produced with DbBackend is labelled **"DB test backend"** wherever it is shown
+(`docs/status/carbon_db.json`, `docs/carbon-test-instance.md`). It shows our records satisfy
+Carbon's schema and invariants. It does not show the API path a customer uses.
+
+## What a release writes over the API
+
+All of these are checked against the live OpenAPI document of the pinned Carbon
+(`78c72afe1`). `scripts/gen_carbon_ops.py --spec openapi.json --check` reports 0 problems
+for the 31 operations HttpBackend calls; `tests/test_carbon_http_gen.py` runs that check
+whenever the document is on the machine.
+
+**Part and revision.** The part is matched by part number and revision. It is created with
+`items/createPart`, or a new revision with `items/createRevision`, which takes the item
+record from `items/getItem`.
+
+**Operations.** `items/createMethodOperation` and `items/updateMethodOperation` write into
+a Draft make-method version, matched by Op No. Times are rounded to Carbon's 2 decimals
+before they are sent.
+
+**Inspection plan.** Written with `quality/*`, then activated.
+
+**Stock line.** One `methodMaterial` line:
+- written with `items/createMethodMaterial`, `items/updateMethodMaterial` and
+  `items/deleteMethodMaterial`;
+- tagged `customFields.mfgr.stock`;
+- the mapped Material item comes from `items/getMaterials` and is confirmed with `items/getItem`;
+- quantity and unit follow the same rules as DbBackend.
+
+**Outside processing.** The supplier process comes from the mapping, and is confirmed with
+`purchasing/getSupplierProcessesByProcess`. Lead time and minimum cost come from it unless
+the mapping overrides them.
+- The API takes no empty number. A value we don't know is not sent, so Carbon shows its
+  column default (0), and a flag says so.
+- The read-back diff accepts a 0 lead time only when that flag is present.
+- If the terms a version carried are no longer sent, the operation is replaced, not
+  updated, so old terms are not carried over.
+
+**Approval record, flags, mapping fingerprint.** The API has no write for a make method's
+custom fields. These go into `customFields.mfgr.release` on the first operation of the
+Draft version, and are read back and compared like DbBackend's record on the make method.
+
+**Documents.** The drawing PDF/DXF and the STEP are attached as item files over the API:
+1. `items/createItemDocumentUploadUrl {itemId, name}` returns a presigned upload URL. Carbon
+   signs it with upsert, in the company bucket under `<companyId>/parts/<itemId>/<name>`,
+   which is what the item Files tab shows.
+2. The bytes are PUT to that URL. The token in the URL is the grant, so the API key is not sent.
+3. `items/getItemFiles {itemId}` lists the files with their ETag and size. A file whose MD5
+   equals the stored ETag is not sent again, and the read-back compares the sizes.
+
+A self-hosted Carbon may sign the URL with a host only its own containers can reach. For that
+case, `signed_url_origin` (or `CARBON_SIGNED_URL_ORIGIN`) replaces the scheme and host.
+
+## What is not proven against a live Carbon yet
+
+**No HTTP release has run against a live Carbon.** Our test instance runs Carbon's community
+edition (`CARBON_EDITION: community`). Carbon creates an API key only with the `API_KEYS`
+entitlement, and the community edition does not have it. We do not change the edition or work
+around the check.
+
+What we have instead (`testbench/carbon/http_hero_soak.py`, evidence in
+`docs/status/carbon_http.json`, labelled "HTTP backend, Carbon API mock"):
+- the hero part, OT-1001 (9 operations, 66 characteristics), is released over HTTP against the Carbon API mock 31 times, all passing: a new release,
+  routing changes and identical re-releases, with random HTTP faults, read back after each;
+- every request body is also validated against the live OpenAPI document of the pinned Carbon (886 bodies, 0 invalid; 0 drift).
+
+Still open until a run against a live API key:
+- Carbon's server-side rules beyond the published schema;
+- whether Carbon keeps unknown keys in `customFields` on operations and material lines;
+- the host in the signed upload URL;
+- whether the materials list's `id` is the item id.
+
+To close this, the owner picks one of:
+- an Enterprise or Test edition licence for the self-hosted instance;
+- a carbon.ms account with an API key.
+
+Then the soak runs against it with `CARBON_API_URL` and `CARBON_API_KEY` set.
+
+## Release warnings
+
+`ReleaseResult.warnings` lists two kinds of entry:
+- master-data differences, which are never written to Carbon;
+- the flags stored with the release, such as an unmapped material, missing outside terms,
+  or Carbon's default 0 standing in for an unknown lead time.
+
+An API release no longer reports missing stock lines or documents, because both are written.

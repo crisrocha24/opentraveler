@@ -121,7 +121,7 @@ migrations are missing, or when no company exists. They cover:
 
 Driver: pg8000 (BSD). `DbBackend.read_back` returns the same shape as `HttpBackend.read_back`,
 so `mfgr.carbon.release.release` and `mfgr.carbon.queue.release_via_queue` drive either backend,
-and both use the queue's `diff_readback`.
+and both use the same read-back diff (`mfgr.carbon.release.diff`).
 
 **General rules**
 - Every row gets `companyId` plus `createdBy`/`updatedBy`.
@@ -203,7 +203,9 @@ mapping file and points `MFGR_CARBON_MAPPING` at it (format in
   `operationMinimumCost` and `operationUnitCost`.
 - Lead time and minimum cost come from Carbon's supplier process unless the mapping
   overrides them.
-- A value we don't know is written as NULL and flagged, never as 0.
+- DbBackend writes a value we don't know as NULL and flags it, never as 0. Over the API a
+  number can't be sent empty, so Carbon's column default (0) shows and the flag says so; the
+  read-back diff accepts a 0 lead time only with that flag.
 
 **Approval record.**
 - The Draft make-method version gets `customFields.mfgr.approval`: approver, approval time,
@@ -212,25 +214,22 @@ mapping file and points `MFGR_CARBON_MAPPING` at it (format in
   because an Active version is never edited.
 
 **Documents.**
-- With a storage URL and key (on the test instance, the service-role key in
-  `~/.mfgr-carbon/secrets`), the drawing PDF/DXF and the STEP are uploaded through Carbon's
-  storage API into the item's files: company bucket, `<companyId>/parts/<itemId>/`. That is
-  where Carbon's item Files tab reads.
+- DbBackend (test instance only): the drawing PDF/DXF and the STEP are uploaded through
+  Carbon's storage API with the service-role key in `~/.mfgr-carbon/secrets`. That key
+  bypasses row-level security, so DbBackend refuses it unless the config marks a test
+  instance (`test_instance=True` or `MFGR_CARBON_TEST_INSTANCE=1`).
+- HttpBackend: the same files go up over the API (below), with no storage key.
+- Either way the files land in the company bucket under `<companyId>/parts/<itemId>/`,
+  which is where Carbon's item Files tab reads.
 - A file whose MD5 matches what is already stored is not uploaded again.
 - The read-back checks the names and sizes.
 
-**Over the API (HttpBackend), what's missing:**
-- An API key can't upload files, so documents aren't attached.
-- `items/createMethodMaterial` exists in Carbon's manifest, but we haven't checked its
-  input schema against a live spec yet, so the stock line isn't written.
-- The make method has no update operation, so the approval goes into a customer-defined
-  custom field on each operation (`approval_custom_field`).
-- Every API release lists these gaps in its warnings.
-- Outside-processing fields are sent from the mapping. The API can't send an empty number,
-  so a value the mapping doesn't have keeps Carbon's default, with a warning to check it.
+**Over the API (HttpBackend).** Same records as DbBackend, through operations checked
+against the live OpenAPI document of the pinned Carbon (`scripts/gen_carbon_ops.py --check`:
+0 problems). Details and what is still unproven live: [docs/carbon.md](carbon.md).
 
-**Queue path.** `release_via_queue` passes the draft to the backend, so the stock line and
-the approval record land the same way. It has no documents step; `release()` does.
+**Queue path.** `release_via_queue` runs the same steps as `release()`, documents included,
+and uses the same read-back diff.
 
 ## Status (2026-11-27, 20:10)
 
@@ -240,10 +239,12 @@ the approval record land the same way. It has no documents step; `release()` doe
 - **Reachable.** The ERP login page answers at `http://jeranaias:3010`. The sign-in mail
   (6-digit code plus magic link) arrives in the catcher at `http://jeranaias:54324`.
 - **Company onboarded** through Carbon's own screens: "OpenTraveler Test Shop", no demo data.
-- **DB tests.** 100/100 releases pass (`docs/status/carbon_db.json` has the timings).
-- **Hero part released.** `testbench/carbon/release_hero.py` takes `examples/hero/robot_elbow_bracket`
-  through the real pipeline (STEP, geometry, routing, inspection), answers the two routing
-  questions as the reviewer, and releases it with DbBackend. The result is OT-1001 rev A, 11
+- **DB test backend.** 100/100 releases pass with DbBackend, the direct-Postgres test path
+  (`docs/status/carbon_db.json`, labelled "DB test backend", has the timings). This is not the
+  path a customer has; see [docs/carbon.md](carbon.md) for the API path.
+- **Hero part released (DB test backend).** `testbench/carbon/release_hero.py` takes
+  `examples/hero/robot_elbow_bracket` through the real pipeline (STEP, geometry, routing,
+  inspection), answers the two routing questions as the reviewer, and releases it with DbBackend. The result is OT-1001 rev A, 11
   operations and a 95-characteristic inspection plan, with an empty read-back diff. To view it,
   open `/x/part/<item id>/details` and `/x/part/<item id>/make/<make method id>`; the script
   prints both ids.

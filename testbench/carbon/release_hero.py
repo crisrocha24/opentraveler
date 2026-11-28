@@ -41,10 +41,10 @@ def dsn() -> str:
     raise SystemExit("no CARBON_DSN (run testbench/carbon/up.sh first)")
 
 
-def main(name: str) -> int:
+def hero_draft(name: str, approver: str = "testbench/release_hero.py"):
+    """(approved draft, shop) for a hero part through the real pipeline, or (None, shop) when
+    the routing still has open questions."""
     from mfgr import pipeline
-    from mfgr.carbon.db_backend import DbBackend
-    from mfgr.carbon.release import release
     from mfgr.model import DraftStatus, PartInput
 
     meta = json.loads((HERO / f"{name}.meta.json").read_text())
@@ -101,17 +101,25 @@ def main(name: str) -> int:
         print("OPEN QUESTIONS (not released):")
         for q in draft.routing.questions:
             print("  -", q)
-        return 2
+        return None, shop
+    return draft.model_copy(update={"status": DraftStatus.approved, "approved_by": approver}), shop
 
-    approved = draft.model_copy(update={"status": DraftStatus.approved,
-                                        "approved_by": "testbench/release_hero.py"})
+
+def main(name: str) -> int:
+    from mfgr.carbon.db_backend import DbBackend
+    from mfgr.carbon.release import release
+
+    approved, shop = hero_draft(name)
+    if approved is None:
+        return 2
+    part = approved.part
     # Mapping: $MFGR_CARBON_MAPPING if set (else nothing mapped, nothing created; the hero's work
     # centers already exist from its first release). Storage: the test instance's own key, so the
     # drawing and STEP land in the item's Files tab.
     key_file = Path(os.environ.get("MFGR_CARBON_STATE", Path.home() / ".mfgr-carbon")) / "secrets" / "service_role_key"
     key = key_file.read_text().strip() if key_file.exists() else None
     with DbBackend(dsn(), storage_url="http://127.0.0.1:54321/storage/v1" if key else None,
-                   service_key=key) as be:
+                   service_key=key, test_instance=True) as be:
         r = release(approved, be, shop=shop)
         with be.tx():
             scales = be._q("SELECT column_name, numeric_precision, numeric_scale FROM "
