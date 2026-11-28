@@ -53,8 +53,8 @@ def _mock_matches(srv, d, wc_map) -> list[str]:
         ops = sorted((o for o in co.ops.values() if o["makeMethodId"] == active[0]["id"]), key=lambda o: o["order"])
         got = [(int(o["order"]), o["description"], o["workCenterId"], round(o["setupTime"], 6),
                 round(o["laborTime"], 6), round(o["machineTime"], 6)) for o in ops]
-        want = [(o.seq, o.description, wc_map[o.work_center_id], round(o.setup_min, 6),
-                 round(o.run_min_per_part, 6), round(o.machine_min_per_part, 6)) for o in d.routing.operations]
+        want = [(o.seq, o.description, wc_map[o.work_center_id], round(o.setup_min, 2),
+                 round(o.run_min_per_part, 2), round(o.machine_min_per_part, 2)) for o in d.routing.operations]
         if got != want:
             out.append(f"ops {got} != {want}")
         plans = [p for p in co.docs.values() if p["partId"] == iid and p["name"] == PLAN_NAME]

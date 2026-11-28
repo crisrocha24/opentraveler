@@ -89,6 +89,26 @@ _METHOD_OP = {
 }
 _METHOD_OP_REQ = ("makeMethodId", "order", "operationOrder", "operationType", "processId", "description")
 _EMPTY = _obj({})
+METHOD_TYPES = ["Make to Order", "Pull from Inventory", "Purchase to Order"]
+SOURCING = ["Drop Ship", "Ship from Inventory", "Specified"]
+_METHOD_MATERIAL = {
+    "makeMethodId": _s(), "order": _n(), "itemType": _e(["Consumable", "Material", "Part"]),
+    "methodType": _e(METHOD_TYPES), "sourcingType": _e(SOURCING), "quantity": _n(), "unitOfMeasureCode": _s(),
+    "id": _s(), "kit": {"type": "boolean"}, "itemId": _s(), "methodOperationId": _s(),
+    "storageUnitIds": {"type": ["object", "null"]}, "customFields": {},
+}
+_METHOD_MATERIAL_REQ = ("makeMethodId", "order", "itemType", "methodType", "sourcingType", "quantity",
+                        "unitOfMeasureCode")
+_REVISION_ITEM = _obj({
+    "companyId": _null(_s()), "id": _s(), "name": _s(),
+    "type": _e(["Consumable", "Fixture", "Material", "Part", "Service", "Tool"]),
+    "modelUploadId": _null(_s()), "description": _null(_s()), "unitOfMeasureCode": _null(_s()),
+    "readableId": _s(), "defaultMethodType": _null(_e(METHOD_TYPES)),
+    "itemTrackingType": _e(["Batch", "Inventory", "Non-Inventory", "Serial"]), "mpn": _null(_s()),
+    "replenishmentSystem": _e(["Buy", "Buy and Make", "Make"]), "sourcingType": _e(SOURCING),
+    "thumbnailPath": _null(_s())},
+    ("companyId", "id", "name", "type", "modelUploadId", "description", "unitOfMeasureCode", "readableId",
+     "defaultMethodType", "itemTrackingType", "mpn", "replenishmentSystem", "sourcingType", "thumbnailPath"))
 
 SPEC: dict[str, dict] = {
     "items/getParts": _obj({"limit": {"type": "integer"}, "offset": {"type": "integer"},
@@ -103,8 +123,18 @@ SPEC: dict[str, dict] = {
         "lotSize": _n(minimum=0), "modelUploadId": _s(), "customFields": {},
     }, ("id", "revision", "name", "replenishmentSystem", "defaultMethodType", "itemTrackingType",
         "unitOfMeasureCode")),
-    "items/createRevision": _obj({"id": _s(), "type": _e(["Part", "Material", "Tool", "Consumable", "Service"]),
-                                  "copyFromId": _s(), "revision": _s(minLength=1)}, ("type", "revision")),
+    "items/createRevision": _obj({"item": _REVISION_ITEM, "revision": _s(), "active": {"type": "boolean"}},
+                                 ("item", "revision")),
+    "items/getItem": _obj({"id": _s()}, ("id",)),
+    "items/getMaterials": _obj({"limit": _n(), "offset": _n(), "search": _null(_s()), "supplierId": _null(_s()),
+                                "filters": {"type": "array"}, "sorts": {"type": "array"}}),
+    "items/getMethodMaterialsByMakeMethod": _obj({"makeMethodId": _s()}, ("makeMethodId",)),
+    "items/createMethodMaterial": _obj(_METHOD_MATERIAL, _METHOD_MATERIAL_REQ),
+    "items/updateMethodMaterial": _obj(_METHOD_MATERIAL, _METHOD_MATERIAL_REQ + ("id",)),
+    "items/deleteMethodMaterial": _obj({"id": _s()}, ("id",)),
+    "items/getItemFiles": _obj({"itemId": _s()}, ("itemId",)),
+    "items/createItemDocumentUploadUrl": _obj({"itemId": _s(), "name": _s()}, ("itemId", "name")),
+    "purchasing/getSupplierProcessesByProcess": _obj({"processId": _s()}, ("processId",)),
     "items/getMakeMethods": _obj({"itemId": _s()}, ("itemId",)),
     "items/createMethodVersion": _obj({"copyFromId": _s(minLength=1), "activeVersionId": _s(),
                                        "version": _n(minimum=0)}, ("copyFromId", "version"), additional=False),
@@ -147,7 +177,8 @@ SPEC: dict[str, dict] = {
     }, ("name", "description", "defaultStandardFactor", "laborRate", "locationId", "machineRate", "overheadRate")),
 }
 
-PAGED = {"items/getParts"}
+PAGED = {"items/getParts", "items/getMaterials", "items/getMethodMaterialsByMakeMethod", "items/getItemFiles",
+         "purchasing/getSupplierProcessesByProcess"}
 
 
 def _type_ok(t: str, v: Any) -> bool:
@@ -378,6 +409,11 @@ class Company:
         self.work_centers: dict[str, dict] = {}
         self.locations: dict[str, dict] = {}
         self.gauge_types: dict[str, dict] = {}
+        self.materials: dict[str, dict] = {}  # methodMaterial lines
+        self.supplier_processes: dict[str, dict] = {}
+        self.files: dict[str, dict] = {}  # storage key "<cid>/parts/<itemId>/<name>" -> {data, eTag, ...}
+        self.upload_tokens: dict[str, str] = {}  # token -> storage key
+        self.blobs: dict[str, bytes] = {}  # storage key -> bytes
 
 
 class CarbonState:
@@ -429,6 +465,27 @@ class CarbonState:
                                     "eventId": str(next(self._event_ids)), "record": copy.deepcopy(record),
                                     "old": copy.deepcopy(old)})
 
+    def seed_material(self, cid: str, readable_id: str, uom: str = "EA", revision: str = "") -> str:
+        """A Material item (stock the shop buys), as a customer's Carbon would have it."""
+        co = self.company(cid)
+        with self.lock:
+            item = self._new_item(co, readable_id, revision, {"name": readable_id, "unitOfMeasureCode": uom,
+                                                               "replenishmentSystem": "Buy",
+                                                               "defaultMethodType": "Pull from Inventory",
+                                                               "itemTrackingType": "Inventory"})
+            item["type"] = "Material"
+            return item["id"]
+
+    def seed_supplier_process(self, cid: str, process_id: str, lead_time: float = 0.0,
+                              minimum_cost: float = 0.0) -> str:
+        co = self.company(cid)
+        with self.lock:
+            sid = self._id("sp")
+            co.supplier_processes[sid] = {"id": sid, "supplierId": self._id("sup"), "processId": process_id,
+                                          "processName": co.processes.get(process_id, {}).get("name"),
+                                          "leadTime": lead_time, "minimumCost": minimum_cost}
+            return sid
+
     # -------------------------------------------------------------- dispatch
 
     def dispatch(self, cid: str, op: str, body: Any) -> tuple[int, Any]:
@@ -478,6 +535,8 @@ class CarbonState:
         iid = self._id("item")
         item = {"id": iid, "readableId": pn, "revision": rev, "type": "Part", "active": True,
                 "readableIdWithRevision": pn if self._rev(rev) == "" else f"{pn}.{rev}",
+                "companyId": co.id, "modelUploadId": None, "mpn": None, "sourcingType": "Specified",
+                "thumbnailPath": None, "description": None,
                 "_seq": next(self._seq), "createdAt": _now_iso(), **fields}
         co.items[iid] = item
         return item
@@ -493,6 +552,9 @@ class CarbonState:
         for op in sorted((o for o in co.ops.values() if o["makeMethodId"] == src_mm), key=lambda o: o["_seq"]):
             nid = self._id("mop")
             co.ops[nid] = {**copy.deepcopy(op), "id": nid, "makeMethodId": dst_mm, "_seq": next(self._seq)}
+        for m in sorted((m for m in co.materials.values() if m["makeMethodId"] == src_mm), key=lambda m: m["_seq"]):
+            nid = self._id("mmat")
+            co.materials[nid] = {**copy.deepcopy(m), "id": nid, "makeMethodId": dst_mm, "_seq": next(self._seq)}
 
     def op_items_createPart(self, co: Company, a: dict) -> dict:
         pn = a["id"]
@@ -507,11 +569,13 @@ class CarbonState:
         return {"id": item["id"]}
 
     def op_items_createRevision(self, co: Company, a: dict) -> dict:
-        src = co.items.get(a.get("copyFromId") or a.get("id") or "")
+        given = a["item"]
+        src = co.items.get(given["id"])
         if src is None:
             raise ApiRefusal(404, "Item not found")
-        if src["type"] != a["type"]:
-            raise ApiRefusal(422, f"Item is a {src['type']}, not a {a['type']}")
+        if src["type"] != given["type"] or src["readableId"] != given["readableId"]:
+            raise ApiRefusal(422, f"Item {given['id']} is {src['type']} {src['readableId']}, "
+                                  f"not {given['type']} {given['readableId']}")
         if any(i["readableId"] == src["readableId"] and self._rev(i["revision"]) == self._rev(a["revision"])
                for i in co.items.values()):
             raise ApiRefusal(409, f"Revision {a['revision']} already exists")
@@ -529,6 +593,123 @@ class CarbonState:
     @staticmethod
     def _pub(row: dict) -> dict:
         return {k: v for k, v in row.items() if not k.startswith("_")}
+
+    def op_items_getItem(self, co: Company, a: dict) -> dict:
+        item = co.items.get(a["id"])
+        if item is None:
+            raise ApiRefusal(404, "Item not found")
+        return self._pub(item)
+
+    def op_items_getMaterials(self, co: Company, a: dict) -> list:
+        s = (a.get("search") or "").casefold()
+        mats = sorted((i for i in co.items.values() if i["type"] == "Material"
+                       and s in i["readableIdWithRevision"].casefold()), key=lambda i: i["_seq"])
+        rows = []
+        for i in mats:
+            revs = [{"id": j["id"], "revision": j["revision"]} for j in co.items.values()
+                    if j["type"] == "Material" and j["readableId"] == i["readableId"]]
+            rows.append({k: i.get(k) for k in ("id", "readableId", "readableIdWithRevision", "revision", "name",
+                                                "unitOfMeasureCode", "active", "companyId")} | {"revisions": revs})
+        off = int(a.get("offset") or 0)
+        lim = a.get("limit")
+        return rows[off:] if lim is None else rows[off:off + int(lim)]
+
+    # -------------------------------------------------------------- method materials
+
+    def op_items_getMethodMaterialsByMakeMethod(self, co: Company, a: dict) -> list:
+        out = []
+        for m in sorted(co.materials.values(), key=lambda m: (m["order"], m["_seq"])):
+            if m["makeMethodId"] == a["makeMethodId"]:
+                item = co.items.get(m.get("itemId") or "")
+                out.append({**self._pub(m), "item": ({"readableId": item["readableId"], "name": item["name"]}
+                                                     if item else None)})
+        return out
+
+    def _check_material(self, co: Company, a: dict) -> None:
+        mm = co.methods.get(a["makeMethodId"])
+        if mm is None:
+            raise ApiRefusal(404, "Make method not found")
+        if mm["status"] != "Draft":
+            raise ApiRefusal(422, "Only a Draft make method can be edited; create a new version")
+        item = co.items.get(a.get("itemId") or "")
+        if item is None:
+            raise ApiRefusal(422, f"Item {a.get('itemId')} does not exist")
+        if item["type"] != a["itemType"]:
+            raise ApiRefusal(422, f"Item {item['id']} is a {item['type']}, not a {a['itemType']}")
+        if a["quantity"] <= 0:
+            raise ApiRefusal(422, "Quantity must be positive")
+
+    _MAT_FIELDS = tuple(k for k in _METHOD_MATERIAL if k != "id")
+
+    def op_items_createMethodMaterial(self, co: Company, a: dict) -> dict:
+        self._check_material(co, a)
+        mid = a.get("id") or self._id("mmat")
+        co.materials[mid] = {**{k: a.get(k) for k in self._MAT_FIELDS}, "kit": bool(a.get("kit")), "id": mid,
+                             "_seq": next(self._seq)}
+        return {"id": mid}
+
+    def op_items_updateMethodMaterial(self, co: Company, a: dict) -> dict:
+        old = co.materials.get(a["id"])
+        if old is None:
+            raise ApiRefusal(404, "Method material not found")
+        self._check_material(co, a)
+        if old["makeMethodId"] != a["makeMethodId"]:
+            raise ApiRefusal(422, "A method material cannot move to another make method")
+        old.update({k: a[k] for k in self._MAT_FIELDS if k in a})
+        return {"id": a["id"]}
+
+    def op_items_deleteMethodMaterial(self, co: Company, a: dict) -> dict:
+        old = co.materials.get(a["id"])
+        if old is None:
+            raise ApiRefusal(404, "Method material not found")
+        if co.methods[old["makeMethodId"]]["status"] != "Draft":
+            raise ApiRefusal(422, "Only a Draft make method can be edited")
+        del co.materials[a["id"]]
+        return {"results": [], "count": 0}
+
+    # -------------------------------------------------------------- item files (storage)
+
+    def _file_key(self, co: Company, item_id: str, name: str) -> str:
+        return f"{co.id}/parts/{item_id}/{name}"
+
+    def op_items_getItemFiles(self, co: Company, a: dict) -> list:
+        prefix = self._file_key(co, a["itemId"], "")
+        return [{"name": k[len(prefix):], "id": f["id"], "bucket_id": co.id, "metadata": dict(f["metadata"])}
+                for k, f in sorted(co.files.items()) if k.startswith(prefix)]
+
+    def op_items_createItemDocumentUploadUrl(self, co: Company, a: dict) -> dict:
+        if a["itemId"] not in co.items:
+            raise ApiRefusal(404, "Item not found")
+        key = self._file_key(co, a["itemId"], a["name"])
+        token = f"tok_{next(self._ids):06d}_{random.Random(key).getrandbits(48):012x}"
+        co.upload_tokens[token] = key
+        return {"signedUrl": f"/storage/v1/object/upload/sign/{co.id}/{key}?token={token}", "token": token,
+                "path": key}
+
+    def upload(self, token: str, path: str, data: bytes, mimetype: str) -> tuple[int, dict]:
+        """PUT to a presigned URL: the token must have been minted for exactly this path."""
+        import hashlib
+
+        with self.lock:
+            for co in self.companies.values():
+                key = co.upload_tokens.get(token)
+                if key is None:
+                    continue
+                if path != f"{co.id}/{key}":
+                    return 400, {"statusCode": "400", "error": "InvalidSignature", "message": "path mismatch"}
+                old = co.files.get(key)
+                co.files[key] = {"id": old["id"] if old else self._id("obj"), "metadata": {
+                    "eTag": f'"{hashlib.md5(data).hexdigest()}"', "size": len(data), "mimetype": mimetype,  # noqa: S324
+                    "cacheControl": "max-age=3600", "lastModified": _now_iso(), "contentLength": len(data),
+                    "httpStatusCode": 200}}
+                co.blobs[key] = data
+                return 200, {"Key": key}
+        return 400, {"statusCode": "403", "error": "Unauthorized", "message": "invalid token"}
+
+    # -------------------------------------------------------------- purchasing
+
+    def op_purchasing_getSupplierProcessesByProcess(self, co: Company, a: dict) -> list:
+        return [dict(s) for s in co.supplier_processes.values() if s["processId"] == a["processId"]]
 
     def op_items_getMakeMethods(self, co: Company, a: dict) -> list:
         return [self._pub(m) for m in sorted(co.methods.values(), key=lambda m: m["version"])
@@ -582,9 +763,19 @@ class CarbonState:
 
     _OP_FIELDS = tuple(k for k in _METHOD_OP if k != "id")
 
-    def _write_op(self, co: Company, oid: str, a: dict, seq: int | None = None) -> dict:
+    _OSP_NUMBERS = ("operationLeadTime", "operationMinimumCost", "operationUnitCost")
+
+    def _write_op(self, co: Company, oid: str, a: dict, seq: int | None = None, old: dict | None = None) -> dict:
         row = {k: a.get(k) for k in self._OP_FIELDS}
         row["order"] = float(row["order"])
+        for k in ("setupTime", "laborTime", "machineTime"):  # NUMERIC(.., 2) in Carbon
+            if row[k] is not None:
+                row[k] = round(float(row[k]), 2)
+        # Outside-processing columns default to 0 (supplier process to NULL); an update that
+        # leaves one out keeps what the row had.
+        for k in self._OSP_NUMBERS + ("operationSupplierProcessId",):
+            if k not in a:
+                row[k] = old.get(k) if old is not None else (None if k == "operationSupplierProcessId" else 0)
         row["id"] = oid
         row["_seq"] = seq if seq is not None else next(self._seq)
         co.ops[oid] = row
@@ -610,7 +801,7 @@ class CarbonState:
         if co.methods[old["makeMethodId"]]["status"] != "Draft":
             raise ApiRefusal(422, "Only a Draft make method can be edited")
         self._check_op(co, a)
-        self._write_op(co, a["id"], a, old["_seq"])
+        self._write_op(co, a["id"], a, old["_seq"], old)
         return {"id": a["id"]}
 
     def op_items_deleteMethodOperation(self, co: Company, a: dict) -> dict:
@@ -801,6 +992,10 @@ class CarbonState:
                     orders = [o["order"] for o in co.ops.values() if o["makeMethodId"] == m["id"]]
                     if len(orders) != len(set(orders)):
                         out.append(f"make method {m['id']}: duplicate Op Nos {sorted(orders)}")
+                    stock = [x for x in co.materials.values() if x["makeMethodId"] == m["id"]
+                             and ((x.get("customFields") or {}).get("mfgr") or {}).get("stock")]
+                    if len(stock) > 1:
+                        out.append(f"make method {m['id']}: {len(stock)} stock lines")
                 docs = [d for d in co.docs.values() if d["partId"] == iid]
                 roots = {d["rootInspectionDocumentId"] or d["id"] for d in docs}
                 if len(roots) > 1:
@@ -843,6 +1038,7 @@ class CarbonMock:
         self.limits = RateLimiter(self.cfg)
         self.faults = Faults(self.cfg.seed)
         self.requests = 0
+        self.uploads = 0
         self.fastapi = self._build_fastapi()
         self.asgi = _FaultLayer(self.fastapi, self)
 
@@ -870,13 +1066,23 @@ class CarbonMock:
             status, result = mock.state.dispatch(company, f"{module}/{operation}", body)
             if status == 200 and f"{module}/{operation}" in PAGED and not isinstance(result, dict):
                 result = {"results": result, "count": len(result)}
+            if status == 200 and isinstance(result, dict) and str(result.get("signedUrl", "")).startswith("/"):
+                result = {**result, "signedUrl": str(request.base_url).rstrip("/") + result["signedUrl"]}
             return JSONResponse(result, status_code=status)
+
+        @app.put("/storage/v1/object/upload/sign/{path:path}")
+        async def signed_upload(path: str, request: Request):
+            st, body = mock.state.upload(request.query_params.get("token", ""), path, await request.body(),
+                                         request.headers.get("content-type", "application/octet-stream"))
+            mock.uploads += st == 200
+            return JSONResponse(body, status_code=st)
 
         @app.get("/_mock/state")
         def state() -> JSONResponse:
             with mock.state.lock:
                 return JSONResponse({cid: {k: list(v.values()) if isinstance(v, dict) else v
-                                           for k, v in vars(co).items() if k != "id"}
+                                           for k, v in vars(co).items()
+                                           if k not in ("id", "blobs", "upload_tokens")}
                                      for cid, co in mock.state.companies.items()})
 
         @app.get("/_mock/stats")

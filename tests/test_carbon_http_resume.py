@@ -136,7 +136,7 @@ def test_one_release_per_draft_at_a_time(tmp_path):
             with pytest.raises(ReleaseBusy):
                 release_via_queue(q, be, d, shop(), worker_id="worker-b")
         st = q.status(rid)
-        assert st.state == "running" and st.label.startswith("step 1 of 8")
+        assert st.state == "running" and st.label.startswith("step 1 of 9")
         q.abandon(rid, "worker-a")
         with fast_backend(srv) as be:
             r = release_via_queue(q, be, release_id=rid, worker_id="worker-b")
@@ -155,10 +155,10 @@ def test_status_after_failure_and_retry(tmp_path):
             r = release_via_queue(q, be, d, shop())
         assert not r.ok and "items/getMakeMethods" in r.error
         st = q.latest_for_draft(d.id)
-        assert st.state == "failed" and st.label.startswith("failed: ") and st.step == 2
+        assert st.state == "failed" and st.label.startswith("failed: ") and st.step == 3  # check_current, after attach_documents
         srv.faults()
         q.retry(st.release_id)
-        assert q.status(st.release_id).label.startswith("queued (resumes at step 3 of 8")
+        assert q.status(st.release_id).label.startswith("queued (resumes at step 4 of 9")
         with fast_backend(srv) as be:
             r = release_via_queue(q, be, release_id=st.release_id)
         assert r.ok

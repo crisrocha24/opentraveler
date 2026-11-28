@@ -49,6 +49,7 @@ from mfgr.model import Draft, ReleaseResult, ShopConfig
 STEPS: tuple[str, ...] = (
     "ensure_shop",
     "upsert_part",
+    "attach_documents",
     "check_current",
     "draft_make_method",
     "replace_inspection_plan",
@@ -56,8 +57,9 @@ STEPS: tuple[str, ...] = (
     "activate",
     "read_back",
 )
-"""Release steps in order. ``check_current`` reads what Carbon has live; when it
-already equals the draft, the writing steps are recorded as skipped."""
+"""Release steps in order. ``attach_documents`` is skipped on a backend without it.
+``check_current`` reads what Carbon has live; when it already equals the draft, the
+writing steps are recorded as skipped."""
 
 State = Literal["queued", "running", "done", "failed"]
 
@@ -512,6 +514,18 @@ def _run(queue: ReleaseQueue, backend: CarbonBackend, release_id: int, worker_id
     return result
 
 
+def _full_diff(draft: Draft, readback: dict, out: dict[str, Any], shop: ShopConfig,
+               backend: CarbonBackend) -> list[str]:
+    """The same comparison as :func:`mfgr.carbon.release.diff`: operations, characteristics,
+    and (where the backend reads them back) approval, stock line, outside terms, documents."""
+    from mfgr.carbon.mapping import CarbonMapping
+    from mfgr.carbon.release import diff
+
+    mapping = getattr(backend, "mapping", None)
+    return diff(draft, readback, out["ensure_shop"], shop, out.get("attach_documents") or None,
+                mapping if isinstance(mapping, CarbonMapping) else None)
+
+
 def _execute(queue: ReleaseQueue, backend: CarbonBackend, release_id: int, worker_id: str,
              draft: Draft, shop: ShopConfig) -> ReleaseResult:
     done = {s["name"]: s for s in queue.steps(release_id)}
@@ -536,9 +550,15 @@ def _execute(queue: ReleaseQueue, backend: CarbonBackend, release_id: int, worke
             value: Any = backend.ensure_shop(shop)
         elif name == "upsert_part":
             value = backend.upsert_part(draft.part)
+        elif name == "attach_documents":
+            attach = getattr(backend, "attach_documents", None)
+            if attach is None:
+                value, skipped = None, True
+            else:  # item files, not versioned: safe before check_current
+                value = attach(out["upsert_part"], draft)
         elif name == "check_current":
             live = backend.read_back(out["upsert_part"])
-            unchanged = bool(live.get("make_method_id")) and not diff_readback(draft, live, out["ensure_shop"])
+            unchanged = bool(live.get("make_method_id")) and not _full_diff(draft, live, out, shop, backend)
             value = {"unchanged": unchanged}
         elif name in ("draft_make_method", "replace_inspection_plan", "replace_operations", "activate") \
                 and unchanged:
@@ -562,9 +582,12 @@ def _execute(queue: ReleaseQueue, backend: CarbonBackend, release_id: int, worke
                           calls=_calls(backend) - before)
 
     readback = out["read_back"]
-    diff = diff_readback(draft, readback, out["ensure_shop"])
+    diff = _full_diff(draft, readback, out, shop, backend)
     calls = sum(s["calls"] for s in queue.steps(release_id))
+    from mfgr.carbon.release import _warnings
+
     return ReleaseResult(
+        warnings=_warnings(backend, readback),
         draft_id=draft.id,
         ok=not diff,
         carbon_item_id=out["upsert_part"],

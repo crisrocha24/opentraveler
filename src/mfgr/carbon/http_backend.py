@@ -25,11 +25,18 @@ Design points:
   trail; correctness never depends on it.
 * **Draft first, activate last.** Operations and characteristics are written
   into Draft versions, verified by reading them back, and only then activated.
+* **Same record as the DB backend.** The stock line is a ``methodMaterial``
+  tagged ``customFields.mfgr.stock``; the approval record, release flags and
+  mapping fingerprint go into ``customFields.mfgr.release`` on the first
+  operation (the API has no write for a make method's custom fields); the
+  drawing and STEP are uploaded as item files through
+  ``items/createItemDocumentUploadUrl`` (a presigned URL; no storage key).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -38,24 +45,23 @@ import threading
 import time
 from collections.abc import Callable
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from mfgr.carbon.base import CarbonBackend
-from mfgr.carbon.mapping import CarbonMapping, approval_record, load_mapping
+from mfgr.carbon.mapping import (STOCK_FLAG, CarbonMapping, approval_record, document_names, load_mapping,
+                                 mapping_fingerprint, stock_quantity, stock_spec, stock_tag)
 from mfgr.model import Characteristic, Operation, PartInput, SamplingRule, ShopConfig
 
 log = logging.getLogger(__name__)
 
-HTTP_NOT_WRITTEN = (
-    "stock line: not written over the API yet (items/createMethodMaterial is not in our checked "
-    "operation table); add the material on the make method in Carbon",
-    "documents: drawing and STEP are not attached over the API (an API key cannot upload files); "
-    "attach them in Carbon's item Files tab",
-)
-"""What a release over the API leaves for a person, reported in every result."""
+MFGR_KEY = "mfgr"  # our key inside customFields (the DB backend uses the same)
+TIME_DP = 2  # methodOperation setupTime/laborTime/machineTime are NUMERIC(.., 2) in Carbon
+OSP_FIELDS = ("operationSupplierProcessId", "operationLeadTime", "operationMinimumCost", "operationUnitCost")
 
 PLAN_NAME = "Routing inspection plan (mfgr)"
 """Name of the inspection plan we own on each item (Carbon may also auto-create
@@ -149,10 +155,34 @@ class CreatePartArgs(_Args):
     customFields: dict[str, Any] | None = None
 
 
+MethodType = Literal["Make to Order", "Pull from Inventory", "Purchase to Order"]
+SourcingType = Literal["Drop Ship", "Ship from Inventory", "Specified"]
+
+
+class RevisionItem(_Args):
+    """The item a new revision is copied from, as ``items/getItem`` returns it (every field
+    is required by ``items/createRevision``; most may be null)."""
+    model_config = ConfigDict(extra="ignore")
+    companyId: str | None
+    id: str
+    name: str
+    type: Literal["Consumable", "Fixture", "Material", "Part", "Service", "Tool"]
+    modelUploadId: str | None
+    description: str | None
+    unitOfMeasureCode: str | None
+    readableId: str
+    defaultMethodType: MethodType | None
+    itemTrackingType: Literal["Batch", "Inventory", "Non-Inventory", "Serial"]
+    mpn: str | None
+    replenishmentSystem: Literal["Buy", "Buy and Make", "Make"]
+    sourcingType: SourcingType
+    thumbnailPath: str | None
+
+
 class CreateRevisionArgs(_Args):
-    type: Literal["Part", "Material", "Tool", "Consumable", "Service"] = "Part"
-    copyFromId: str
+    item: RevisionItem
     revision: str = Field(min_length=1)
+    active: bool | None = None
 
 
 class ItemIdArgs(_Args):
@@ -161,6 +191,39 @@ class ItemIdArgs(_Args):
 
 class IdArgs(_Args):
     id: str
+
+
+class GetMaterialsArgs(_Args):
+    limit: int | None = None
+    offset: int = 0
+    search: str | None = None
+
+
+class MethodMaterialArgs(_Args):
+    makeMethodId: str
+    order: float = Field(ge=0)
+    itemType: Literal["Consumable", "Material", "Part"]
+    methodType: MethodType
+    sourcingType: SourcingType
+    quantity: float = Field(gt=0)
+    unitOfMeasureCode: str = Field(min_length=1)
+    itemId: str
+    kit: bool | None = None
+    customFields: dict[str, Any] | None = None
+    id: str | None = None
+
+
+class UpdateMethodMaterialArgs(MethodMaterialArgs):
+    id: str
+
+
+class ItemDocumentArgs(_Args):
+    itemId: str
+    name: str = Field(min_length=1)
+
+
+class ProcessIdArgs(_Args):
+    processId: str
 
 
 class CreateMethodVersionArgs(_Args):
@@ -290,6 +353,15 @@ OPERATIONS: dict[str, tuple[type[_Args], Kind]] = {
     "items/createMethodOperation": (MethodOperationArgs, "create"),
     "items/updateMethodOperation": (UpdateMethodOperationArgs, "write"),
     "items/deleteMethodOperation": (IdArgs, "write"),
+    "items/getItem": (IdArgs, "read"),
+    "items/getMaterials": (GetMaterialsArgs, "read"),
+    "items/getMethodMaterialsByMakeMethod": (MakeMethodIdArgs, "read"),
+    "items/createMethodMaterial": (MethodMaterialArgs, "create"),
+    "items/updateMethodMaterial": (UpdateMethodMaterialArgs, "write"),
+    "items/deleteMethodMaterial": (IdArgs, "write"),
+    "items/getItemFiles": (ItemIdArgs, "read"),
+    "items/createItemDocumentUploadUrl": (ItemDocumentArgs, "write"),  # mints a URL; safe to repeat
+    "purchasing/getSupplierProcessesByProcess": (ProcessIdArgs, "read"),
     "quality/getInspectionDocumentsForItem": (ItemIdArgs, "read"),
     "quality/upsertInspectionDocument": (UpsertInspectionDocumentArgs, "create"),
     "quality/createInspectionDocumentVersion": (CopyFromIdArgs, "create"),
@@ -461,6 +533,25 @@ def _close(a: float | None, b: float | None, tol: float = 1e-6) -> bool:
     return abs(a - b) <= tol * max(1.0, abs(a), abs(b))
 
 
+def _fields(v: Any) -> dict:
+    """A ``customFields`` value as a dict (Carbon may hand JSON back as text)."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return {}
+    return dict(v) if isinstance(v, dict) else {}
+
+
+def _ours(row: dict) -> dict:
+    """Our part of a row's ``customFields``."""
+    v = _fields(row.get("customFields")).get(MFGR_KEY)
+    return v if isinstance(v, dict) else {}
+
+
+_CTYPES = {"pdf": "application/pdf", "dxf": "image/vnd.dxf", "step": "model/step"}
+
+
 # ---------------------------------------------------------------- backend
 
 
@@ -491,6 +582,7 @@ class HttpBackend(CarbonBackend):
         draft_id_custom_field: str | None = None,
         approval_custom_field: str | None = None,
         mapping: CarbonMapping | None = None,
+        signed_url_origin: str | None = None,
         bucket: TokenBucket | None = None,
         transport: httpx.BaseTransport | None = None,
         event_hooks: dict[str, list[Callable]] | None = None,
@@ -516,6 +608,11 @@ class HttpBackend(CarbonBackend):
         self.draft_id_custom_field = draft_id_custom_field
         self.approval_custom_field = approval_custom_field
         self._draft: Any = None
+        self._shop: ShopConfig | None = None
+        # A presigned upload URL is used as Carbon returns it. A self-hosted Carbon may sign
+        # with an origin only its own containers can reach; ``signed_url_origin`` (e.g.
+        # "https://carbon.example.com:54321") replaces scheme and host for the upload.
+        self.signed_url_origin = signed_url_origin or os.environ.get("CARBON_SIGNED_URL_ORIGIN") or None
         self._rng = rng or random.Random()
         self._sleep = sleep
         self._http = httpx.Client(
@@ -525,6 +622,9 @@ class HttpBackend(CarbonBackend):
             transport=transport,
             event_hooks=event_hooks or {},
         )
+        # Uploads go to the presigned URL with no API key: the token in the URL is the grant.
+        self._upload_http = httpx.Client(timeout=max(timeout_s, 60.0), transport=transport)
+        self.uploads = 0  # files sent (for tests and the soak evidence)
         # counters (for ReleaseResult.calls and tests)
         self.calls = 0
         self.rate_limited = 0
@@ -541,6 +641,7 @@ class HttpBackend(CarbonBackend):
 
     def close(self) -> None:
         self._http.close()
+        self._upload_http.close()
 
     def __enter__(self) -> HttpBackend:
         return self
@@ -553,6 +654,7 @@ class HttpBackend(CarbonBackend):
         """Extra facts the base interface does not carry (used by ``release_via_queue``)."""
         self._draft_id = draft_id
         if shop is not None:
+            self._shop = shop
             self._wc_kind = {wc.id: wc.kind for wc in shop.work_centers}
         self._inspection_plan_id = inspection_plan_id
         if draft is not None:
@@ -734,6 +836,7 @@ class HttpBackend(CarbonBackend):
         data needs the customer's approval).
         """
         self._wc_kind = {wc.id: wc.kind for wc in shop.work_centers}
+        self._shop = shop
         self.warnings = []
         out: dict[str, str] = {}
         missing: list[str] = []
@@ -854,9 +957,9 @@ class HttpBackend(CarbonBackend):
 
         def create() -> str | None:
             _, other = self._find_item(pn, rev)
-            if other is not None:  # part exists, this revision does not
+            if other is not None:  # part exists, this revision does not: copy that item
                 res = self.call("items/createRevision",
-                                CreateRevisionArgs(type="Part", copyFromId=other, revision=rev))
+                                CreateRevisionArgs(item=RevisionItem(**self._item(other)), revision=rev))
             else:
                 kw: dict[str, Any] = dict(
                     id=pn, revision=rev, name=(part.description or pn)[:255],
@@ -872,6 +975,14 @@ class HttpBackend(CarbonBackend):
             return (res or {}).get("id")
 
         return self._ensure(f"item {pn} rev {rev}", lookup, create)
+
+    def _item(self, item_id: str) -> dict:
+        rec = self.call("items/getItem", IdArgs(id=item_id))
+        if isinstance(rec, dict) and "id" not in rec and isinstance(rec.get("data"), dict):
+            rec = rec["data"]
+        if not isinstance(rec, dict) or not rec.get("id"):
+            raise CarbonApiError("items/getItem", None, f"item {item_id} not returned")
+        return rec
 
     # ------------------------------------------------------------ make method
 
@@ -909,27 +1020,50 @@ class HttpBackend(CarbonBackend):
         return _rows(self.call("items/getMethodOperationsByMakeMethodId",
                                MakeMethodIdArgs(makeMethodId=make_method_id)))
 
-    def _outside_args(self, op: Operation) -> dict[str, Any]:
-        """Supplier process, lead time and costs from the mapping. The API cannot send an empty
-        number, so a value we do not know is left to Carbon's default and flagged."""
+    def _supplier_processes(self, carbon_process_id: str) -> dict[str, dict]:
+        rows = _rows(self.call("purchasing/getSupplierProcessesByProcess",
+                               ProcessIdArgs(processId=carbon_process_id)))
+        return {r["id"]: r for r in rows if r.get("id")}
+
+    def _outside_args(self, op: Operation, carbon_process_id: str, flags: list[str]) -> dict[str, Any]:
+        """Supplier process, lead time and costs for an outside operation: the mapping first,
+        then the Carbon supplier process. The API takes no empty number, so a value we do not
+        know is not sent; Carbon then shows its default (0) and a flag says so."""
         terms = self.mapping.outside.get(op.work_center_id)
         where = f"op {op.seq} outside processing ({op.work_center_id})"
         out: dict[str, Any] = {}
         if terms is None or not terms.supplier_process_id:
-            self.warnings.append(f"{where}: no supplier process mapped; purchasing must set supplier, "
-                                 "lead time and cost in Carbon")
+            flags.append(f"{where}: no supplier process mapped; supplier, lead time and cost are not sent "
+                         "(Carbon shows 0) for purchasing to fill in Carbon")
             return out
-        out["operationSupplierProcessId"] = terms.supplier_process_id
-        for field, value, label in (("operationLeadTime", terms.lead_days, "lead time"),
-                                    ("operationMinimumCost", terms.minimum_cost, "minimum cost"),
-                                    ("operationUnitCost", terms.unit_cost, "unit cost")):
-            if value is None:
-                self.warnings.append(f"{where}: {label} not in the mapping; Carbon's default stands, check it")
-            else:
-                out[field] = float(value)
+        sp = self._supplier_processes(carbon_process_id).get(terms.supplier_process_id)
+        if sp is None:
+            flags.append(f"{where}: mapped supplier process {terms.supplier_process_id} is not a supplier "
+                         f"process for Carbon process {carbon_process_id}")
+        else:
+            out["operationSupplierProcessId"] = sp["id"]
+        lead = None
+        if terms.lead_days is not None:
+            lead = float(terms.lead_days)
+        elif sp is not None and (parse_num(sp.get("leadTime")) or 0) > 0:
+            lead = parse_num(sp.get("leadTime"))
+        if lead is None:
+            flags.append(f"{where}: lead time is not set (not mapped, Carbon supplier process has 0); "
+                         "not sent, Carbon shows 0")
+        else:
+            out["operationLeadTime"] = lead
+        if terms.minimum_cost is not None:
+            out["operationMinimumCost"] = float(terms.minimum_cost)
+        elif sp is not None and parse_num(sp.get("minimumCost")) is not None:
+            out["operationMinimumCost"] = parse_num(sp.get("minimumCost"))
+        if terms.unit_cost is not None:
+            out["operationUnitCost"] = float(terms.unit_cost)
+        else:
+            flags.append(f"{where}: unit cost is not set; not sent, Carbon shows 0")
         return out
 
-    def _op_args(self, make_method_id: str, op: Operation, wc_map: dict[str, str]) -> dict[str, Any]:
+    def _op_args(self, make_method_id: str, op: Operation, wc_map: dict[str, str],
+                 flags: list[str] | None = None) -> dict[str, Any]:
         wc = wc_map.get(op.work_center_id)
         if wc is None:
             raise CarbonConfigError(f"op {op.seq}: work center {op.work_center_id!r} is not mapped to Carbon")
@@ -948,15 +1082,16 @@ class HttpBackend(CarbonBackend):
         args: dict[str, Any] = dict(
             makeMethodId=make_method_id, order=op.seq, operationOrder="After Previous",
             operationType=op_type, processId=proc, workCenterId=wc, description=op.description,
-            setupTime=op.setup_min, setupUnit="Total Minutes",
-            laborTime=op.run_min_per_part, laborUnit="Minutes/Piece",
-            machineTime=op.machine_min_per_part, machineUnit="Minutes/Piece")
+            setupTime=round(op.setup_min, TIME_DP), setupUnit="Total Minutes",
+            laborTime=round(op.run_min_per_part, TIME_DP), laborUnit="Minutes/Piece",
+            machineTime=round(op.machine_min_per_part, TIME_DP), machineUnit="Minutes/Piece")
         if insp:
             args["inspectionDocumentId"] = insp
         if op_type == "Outside Processing":
-            args.update(self._outside_args(op))
-        if (cf := self._tag({"mfgrSeq": op.seq})) is not None:
-            args["customFields"] = cf
+            args.update(self._outside_args(op, proc, flags if flags is not None else []))
+        cf = self._tag({"mfgrSeq": op.seq}) or {}
+        cf[MFGR_KEY] = {"workCenterId": op.work_center_id, "processId": op.process_id}
+        args["customFields"] = cf
         return args
 
     @staticmethod
@@ -972,11 +1107,16 @@ class HttpBackend(CarbonBackend):
             "setup_min": to_minutes(row.get("setupTime"), row.get("setupUnit"), "Total Hours"),
             "run_min_per_part": to_minutes(row.get("laborTime"), row.get("laborUnit"), "Hours/Piece"),
             "machine_min_per_part": to_minutes(row.get("machineTime"), row.get("machineUnit"), "Hours/Piece"),
+            "supplier_process_id": row.get("operationSupplierProcessId"),
+            "lead_time_days": parse_num(row.get("operationLeadTime")),
+            "minimum_cost": parse_num(row.get("operationMinimumCost")),
+            "unit_cost": parse_num(row.get("operationUnitCost")),
         }
 
     @staticmethod
     def _op_matches(row: dict, args: dict[str, Any]) -> bool:
         n = HttpBackend.normalize_operation(row)
+        have_cf = _fields(row.get("customFields"))
         return (
             n["seq"] == int(args["order"])
             and n["work_center_id"] == args["workCenterId"]
@@ -990,25 +1130,48 @@ class HttpBackend(CarbonBackend):
             and _close(n["machine_min_per_part"], args["machineTime"])
             and all(row.get(f) == args[f] if f == "operationSupplierProcessId"
                     else _close(parse_num(row.get(f)), args[f])
-                    for f in ("operationSupplierProcessId", "operationLeadTime",
-                              "operationMinimumCost", "operationUnitCost") if f in args)
+                    for f in OSP_FIELDS if f in args)
+            and all(have_cf.get(k) == v for k, v in (args.get("customFields") or {}).items())
         )
+
+    @staticmethod
+    def _stale_osp(row: dict, args: dict[str, Any]) -> bool:
+        """The row carries outside-processing terms we no longer send (the API cannot clear a
+        number), so it is replaced rather than updated."""
+        return any(f not in args and row.get(f) not in (None, "", 0, 0.0, "0") for f in OSP_FIELDS)
+
+    def _update_op(self, row: dict, args: dict[str, Any]) -> None:
+        """Update by id, keeping custom fields that are not ours (set in Carbon)."""
+        cf = {**_fields(row.get("customFields")), **(args.get("customFields") or {})}
+        self.call("items/updateMethodOperation",
+                  UpdateMethodOperationArgs(**{**args, "customFields": cf, "id": row["id"]}))
+
+    def _release_record(self, flags: list[str]) -> dict[str, Any]:
+        """Approval, flags and mapping fingerprint (``customFields.mfgr.release`` on the first op)."""
+        d = self._draft
+        return {"approval": approval_record(d) if d is not None else None, "flags": list(flags),
+                "mapping": mapping_fingerprint(self.mapping, d, self._shop) if d is not None else None}
 
     def replace_operations(self, make_method_id: str, ops: list[Operation],
                            wc_map: dict[str, str]) -> list[str]:
-        """Make the Draft method's operations exactly ``ops``, matched by Op No (``order``)."""
+        """Make the Draft method's operations exactly ``ops`` (matched by Op No, ``order``), write
+        the stock line, and put the release record on the first operation."""
         desired = sorted(ops, key=lambda o: o.seq)
         seqs = [o.seq for o in desired]
         if len(set(seqs)) != len(seqs):
             raise CarbonConfigError(f"duplicate operation sequence numbers: {seqs}")
-        wanted = {o.seq: self._op_args(make_method_id, o, wc_map) for o in desired}
+        flags: list[str] = []
+        stock = self._stock_want(make_method_id, flags)
+        wanted = {o.seq: self._op_args(make_method_id, o, wc_map, flags) for o in desired}
+        if wanted:
+            wanted[min(wanted)]["customFields"][MFGR_KEY]["release"] = self._release_record(flags)
 
         existing = self._list_ops(make_method_id)
         by_seq: dict[int, dict] = {}
         extras: list[dict] = []
         for row in sorted(existing, key=lambda r: (float(r.get("order") or 0), str(r.get("id")))):
             s = int(round(float(row.get("order") or 0)))
-            if s in wanted and s not in by_seq:
+            if s in wanted and s not in by_seq and not self._stale_osp(row, wanted[s]):
                 by_seq[s] = row
             else:
                 extras.append(row)
@@ -1020,7 +1183,7 @@ class HttpBackend(CarbonBackend):
             row = by_seq.get(seq)
             if row is not None:
                 if not self._op_matches(row, args):
-                    self.call("items/updateMethodOperation", UpdateMethodOperationArgs(**args, id=row["id"]))
+                    self._update_op(row, args)
                 continue
 
             def lookup(seq=seq) -> str | None:
@@ -1041,10 +1204,114 @@ class HttpBackend(CarbonBackend):
                          lambda a=args: (self.call("items/createMethodOperation",
                                                    MethodOperationArgs(**a)) or {}).get("id"))
 
-        for note in HTTP_NOT_WRITTEN:
-            if note not in self.warnings:
-                self.warnings.append(note)
+        self._write_stock_line(make_method_id, stock)
         return self._verify_ops(make_method_id, wanted)
+
+    # ------------------------------------------------------------ stock line
+
+    def _material_item(self, readable: str) -> tuple[dict | None, str | None]:
+        """The active Material item the mapping names (by readable id, or id with revision)."""
+        rows: list[dict] = []
+        offset, page = 0, 100
+        while True:
+            got = _rows(self.call("items/getMaterials", GetMaterialsArgs(search=readable, limit=page, offset=offset)))
+            rows += got
+            if len(got) < page:
+                break
+            offset += page
+        exact = [r for r in rows if r.get("readableIdWithRevision") == readable]
+        hits = exact or [r for r in rows if r.get("readableId") == readable]
+        missing = f"{STOCK_FLAG} mapped material item {readable!r} is not an active Material item in Carbon"
+        if not hits:
+            return None, missing
+        revs = hits[0].get("revisions")
+        if len(hits) > 1 or (not exact and isinstance(revs, list) and len(revs) > 1):
+            return None, f"{STOCK_FLAG} more than one Material item is {readable!r} in Carbon; map one revision"
+        rec = self._item(hits[0].get("itemId") or hits[0]["id"])
+        if rec.get("type") != "Material" or rec.get("active") is False:
+            return None, missing
+        return rec, None
+
+    def _stock_want(self, make_method_id: str, flags: list[str]) -> dict | None:
+        """The stock line to write, or None with a flag saying why not."""
+        if self._draft is None:
+            flags.append(f"{STOCK_FLAG} release context has no draft; not written")
+            return None
+        spec, flag = stock_spec(self._draft, self._shop)
+        want = None
+        if spec is not None:
+            readable = self.mapping.materials.get(spec["material_code"])
+            if not readable:
+                flag = (f"{STOCK_FLAG} material {spec['material_code']} is not mapped to a Carbon Material "
+                        f"item (stock {spec['stock']} {' x '.join(f'{x:g}' for x in spec['size_mm'])} mm); "
+                        "no stock line written")
+            else:
+                item, flag = self._material_item(readable)
+                if item is not None:
+                    uom = item.get("unitOfMeasureCode")
+                    qty = stock_quantity(spec, uom)
+                    if qty is None:
+                        flag = (f"{STOCK_FLAG} material item {readable!r} is counted in {uom!r}, which a "
+                                "blank cannot be converted to")
+                    else:
+                        want = dict(makeMethodId=make_method_id, order=1, itemType="Material",
+                                    methodType="Pull from Inventory", sourcingType="Specified",
+                                    quantity=qty, unitOfMeasureCode=uom, itemId=item["id"],
+                                    customFields={**(self._tag() or {}), MFGR_KEY: stock_tag(spec)})
+        if flag:
+            flags.append(flag)
+        return want
+
+    def _stock_lines(self, make_method_id: str) -> list[dict]:
+        rows = _rows(self.call("items/getMethodMaterialsByMakeMethod",
+                               MakeMethodIdArgs(makeMethodId=make_method_id)))
+        return sorted((r for r in rows if _ours(r).get("stock") is True), key=lambda r: str(r.get("id")))
+
+    def _delete_material(self, line_id: str) -> None:
+        try:
+            self.call("items/deleteMethodMaterial", IdArgs(id=line_id))
+        except CarbonApiError as e:
+            if e.status != 404:
+                raise
+
+    @staticmethod
+    def _line_matches(row: dict, want: dict) -> bool:
+        return (row.get("itemId") == want["itemId"] and _close(parse_num(row.get("quantity")), want["quantity"])
+                and row.get("unitOfMeasureCode") == want["unitOfMeasureCode"]
+                and all(_fields(row.get("customFields")).get(k) == v for k, v in want["customFields"].items()))
+
+    def _write_stock_line(self, make_method_id: str, want: dict | None) -> None:
+        """One ``methodMaterial`` line, tagged as ours, for the stock the part is cut from. Lines
+        added in Carbon are left alone; a line of ours goes when there is nothing to write."""
+        have = self._stock_lines(make_method_id)
+        keep = have[0] if (have and want) else None
+        for row in have:
+            if row is not keep:
+                self._delete_material(row["id"])
+        if want is None:
+            return
+        if keep is not None:
+            if not self._line_matches(keep, want):
+                cf = {**_fields(keep.get("customFields")), **want["customFields"]}
+                self.call("items/updateMethodMaterial",
+                          UpdateMethodMaterialArgs(**{**want, "customFields": cf, "id": keep["id"]}))
+            return
+        first = [True]
+
+        def lookup() -> str | None:
+            if first[0]:  # we just listed
+                first[0] = False
+                return None
+            lines = self._stock_lines(make_method_id)
+            return lines[0]["id"] if lines else None
+
+        self._ensure(f"stock line on make method {make_method_id}", lookup,
+                     lambda: (self.call("items/createMethodMaterial", MethodMaterialArgs(**want)) or {}).get("id"))
+        lines = self._stock_lines(make_method_id)  # an ambiguous create may have landed twice
+        for row in lines[1:]:
+            self._delete_material(row["id"])
+        if not lines or not self._line_matches(lines[0], want):
+            raise CarbonVerifyError(f"make method {make_method_id}: stock line not as written")
 
     def _delete_op(self, op_id: str) -> None:
         try:
@@ -1079,8 +1346,7 @@ class HttpBackend(CarbonBackend):
                 elif not any(self._op_matches(r, args) for r in rs):
                     problems.append(f"op {s} differs")
                     if round_ == 0:
-                        self.call("items/updateMethodOperation",
-                                  UpdateMethodOperationArgs(**args, id=rs[0]["id"]))
+                        self._update_op(rs[0], args)
             if not problems:
                 return [by_seq[s][0]["id"] for s in sorted(wanted)]
         raise CarbonVerifyError(f"make method {make_method_id} operations do not match: {problems}")
@@ -1222,11 +1488,76 @@ class HttpBackend(CarbonBackend):
                 "samplingInspectionLevel", "samplingSeverity")},
         }
 
+    # ------------------------------------------------------------ documents
+
+    def _item_files(self, item_id: str) -> dict[str, dict]:
+        rows = _rows(self.call("items/getItemFiles", ItemIdArgs(itemId=item_id)))
+        return {r["name"]: (r.get("metadata") or {}) for r in rows
+                if r.get("name") and not str(r["name"]).startswith(".")}
+
+    def _signed(self, url: str) -> str:
+        if not urlsplit(url).scheme:
+            url = urljoin(self.base_url + "/", url.lstrip("/"))
+        if self.signed_url_origin:
+            o, u = urlsplit(self.signed_url_origin), urlsplit(url)
+            url = urlunsplit((o.scheme, o.netloc, (o.path.rstrip("/") + u.path) if o.path.strip("/") else u.path,
+                              u.query, u.fragment))
+        return url
+
+    def _upload(self, name: str, url: str, data: bytes) -> None:
+        """PUT the bytes to a presigned upload URL (Carbon signs it with upsert), with retries."""
+        ctype = _CTYPES.get(name.rsplit(".", 1)[-1].lower(), "application/octet-stream")
+        last = ""
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                r = self._upload_http.put(self._signed(url), content=data,
+                                          headers={"Content-Type": ctype, "x-upsert": "true"})
+            except httpx.TransportError as e:
+                last = f"{type(e).__name__}: {e}"
+            else:
+                if r.status_code < 300:
+                    self.uploads += 1
+                    return
+                last = f"HTTP {r.status_code}: {r.text[:200]}"
+                if r.status_code != 429 and r.status_code < 500:
+                    raise CarbonApiError("storage upload", r.status_code, f"{name}: {r.text[:300]}")
+            self.retries += 1
+            self._sleep(self._backoff(attempt))
+        raise CarbonRetriesExhausted("storage upload", None, f"{name}: {last}")
+
+    def attach_documents(self, item_id: str, draft: Any) -> dict[str, int]:
+        """Upload the approved drawing PDF/DXF and the STEP as item files: ask Carbon for a
+        presigned upload URL (``items/createItemDocumentUploadUrl``, the item's Files tab),
+        then PUT the bytes there. A file whose MD5 equals the stored ETag is not sent again.
+        Returns {file name: size} of what should be there."""
+        files = document_names(draft)
+        if not files:
+            self.warnings.append("documents: no drawing or STEP file on this machine to attach")
+            return {}
+        stored = self._item_files(item_id)
+        out: dict[str, int] = {}
+        for name, path in files.items():
+            data = Path(path).read_bytes()
+            out[name] = len(data)
+            etag = str((stored.get(name) or {}).get("eTag") or "").strip('"')
+            if etag == hashlib.md5(data).hexdigest():  # noqa: S324 - S3-style ETag compare
+                continue
+            signed = self.call("items/createItemDocumentUploadUrl", ItemDocumentArgs(itemId=item_id, name=name))
+            url = (signed or {}).get("signedUrl") if isinstance(signed, dict) else None
+            if not url:
+                raise CarbonApiError("items/createItemDocumentUploadUrl", None, f"no signedUrl for {name}")
+            self._upload(name, url, data)
+        return out
+
+    # ------------------------------------------------------------ read back
+
     def read_back(self, item_id: str) -> dict:
-        """The item's Active make method and our Active plan, normalized (minutes, floats)."""
+        """The item's Active make method and our Active plan, normalized (minutes, floats), plus
+        the stock line(s), the release record (approval, flags, mapping) and the item files."""
         out: dict[str, Any] = {"item_id": item_id, "make_method_id": None, "make_method_version": None,
                                "operations": [], "operation_ids": [], "inspection_plan_id": None,
-                               "characteristics": []}
+                               "characteristics": [], "materials": [], "approval": None, "flags": [],
+                               "mapping": None}
         active = [m for m in self._methods(item_id) if m.get("status") == "Active"]
         if active:
             mm = max(active, key=lambda m: float(m.get("version") or 0))
@@ -1234,6 +1565,17 @@ class HttpBackend(CarbonBackend):
             rows = sorted(self._list_ops(mm["id"]), key=lambda r: float(r.get("order") or 0))
             out["operations"] = [self.normalize_operation(r) for r in rows]
             out["operation_ids"] = [r["id"] for r in rows]
+            rec = next((_ours(r)["release"] for r in rows if isinstance(_ours(r).get("release"), dict)), None)
+            if rec is not None:
+                out["approval"], out["mapping"] = rec.get("approval"), rec.get("mapping")
+                out["flags"] = list(rec.get("flags") or [])
+            mats = _rows(self.call("items/getMethodMaterialsByMakeMethod", MakeMethodIdArgs(makeMethodId=mm["id"])))
+            out["materials"] = [{
+                "id": r.get("id"), "item_id": r.get("itemId"),
+                "readable_id": (r.get("item") or {}).get("readableId") if isinstance(r.get("item"), dict) else None,
+                "quantity": parse_num(r.get("quantity")), "unit": r.get("unitOfMeasureCode"),
+                "mfgr": _ours(r) or None,
+            } for r in sorted(mats, key=lambda r: (float(r.get("order") or 0), str(r.get("id"))))]
         plans = [d for d in self._plans(item_id) if d.get("status") == "Active"]
         if plans:
             plan = max(plans, key=lambda d: float(d.get("version") or 0))
@@ -1242,4 +1584,5 @@ class HttpBackend(CarbonBackend):
                                    InspectionDocumentIdArgs(inspectionDocumentId=plan["id"])))
             out["characteristics"] = sorted((self.normalize_feature(r) for r in rows),
                                             key=lambda c: str(c["id"]))
+        out["documents"] = {n: int(parse_num(m.get("size")) or 0) for n, m in sorted(self._item_files(item_id).items())}
         return out

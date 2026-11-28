@@ -111,4 +111,40 @@ def test_a_mapping_change_makes_the_released_version_stale():
 
 def test_backends_without_extras_are_not_held_to_them():
     d = make_draft("U-5")
-    assert _extras(d, {"operations": []}) == []  # InMemoryBackend / HttpBackend read-back shape
+    assert _extras(d, {"operations": []}) == []  # InMemoryBackend read-back shape
+
+
+def test_api_default_zero_lead_time_needs_its_flag():
+    """Over the API an unknown lead time cannot be sent empty and Carbon shows 0: that passes
+    only with the flag that says so, never silently."""
+    d = make_draft("U-7")
+    osp = {"seq": 35, "operation_type": "Outside Processing", "lead_time_days": 0, "supplier_process_id": None,
+           "unit_cost": 0}
+    assert any("lead time written as 0" in x for x in _extras(d, _rb(d, operations=[osp])))
+    vague = ["op 35 outside processing (T-OSP): mapped supplier process sp_9 is not a supplier process"]
+    assert any("lead time written as 0" in x for x in _extras(d, _rb(d, operations=[osp], flags=vague)))
+    said = ["op 35 outside processing (T-OSP): no supplier process mapped; supplier, lead time and cost are "
+            "not sent (Carbon shows 0) for purchasing to fill in Carbon"]
+    assert not [x for x in _extras(d, _rb(d, operations=[osp], flags=said)) if "outside" in x]
+
+
+def test_service_role_key_refused_unless_test_instance(monkeypatch):
+    """G046: the storage service-role key bypasses RLS; DbBackend refuses it before connecting
+    unless the config marks a test instance."""
+    from mfgr.carbon.db_backend import CarbonReleaseError, DbBackend
+
+    monkeypatch.delenv("MFGR_CARBON_TEST_INSTANCE", raising=False)
+    nowhere = "postgresql://u:p@127.0.0.1:1/none"
+    with pytest.raises(CarbonReleaseError, match="service-role key"):
+        DbBackend(nowhere, storage_url="http://127.0.0.1:1/storage/v1", service_key="k")
+    with pytest.raises(CarbonReleaseError, match="service-role key"):
+        DbBackend(nowhere, service_key="k", test_instance=False)
+    monkeypatch.setenv("MFGR_CARBON_TEST_INSTANCE", "0")
+    with pytest.raises(CarbonReleaseError, match="service-role key"):
+        DbBackend(nowhere, service_key="k")
+    # Marked as a test instance (flag or env), the key passes the check and the connect is tried.
+    for kw, env in (({"test_instance": True}, "0"), ({}, "1")):
+        monkeypatch.setenv("MFGR_CARBON_TEST_INSTANCE", env)
+        with pytest.raises(Exception) as ei:
+            DbBackend(nowhere, service_key="k", connect_timeout=1, **kw)
+        assert "service-role key" not in str(ei.value)

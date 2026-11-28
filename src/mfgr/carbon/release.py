@@ -3,10 +3,10 @@
 ``release(draft, backend, shop=None)`` runs the same steps, in the same order,
 as the durable queue (:data:`mfgr.carbon.queue.STEPS`):
 
-    ensure_shop -> upsert_part -> check_current -> draft_make_method
+    ensure_shop -> upsert_part -> attach_documents -> check_current -> draft_make_method
     -> replace_inspection_plan -> replace_operations -> activate (last) -> read_back
 
-(plus ``attach_documents`` after ``upsert_part`` on a backend that has it), then
+(``attach_documents`` only on a backend that has it), then
 diffs the read-back against the draft with the queue's own
 :func:`~mfgr.carbon.queue.diff_readback`, two structural checks, and the checks
 on the approval record, stock line, outside-processing terms and documents when
@@ -74,10 +74,13 @@ def _extras_diff(draft: Draft, rb: dict, shop: ShopConfig | None,
     for o in rb.get("operations") or []:
         if o.get("operation_type") != "Outside Processing" or "lead_time_days" not in o:
             continue
-        if o.get("lead_time_days") == 0:
+        mine = [f for f in flags if f.startswith(f"op {o.get('seq')} outside processing")]
+        # 0 days is never a lead time we write. Over the API an unknown number cannot be sent
+        # empty, so Carbon's default 0 shows; that is only acceptable with a flag saying so.
+        if o.get("lead_time_days") == 0 and not any("lead time" in f and "Carbon shows 0" in f for f in mine):
             out.append(f"op {o.get('seq')}: outside processing lead time written as 0")
         complete = o.get("supplier_process_id") and o.get("lead_time_days") and o.get("unit_cost") is not None
-        if not complete and not any(f.startswith(f"op {o.get('seq')} outside processing") for f in flags):
+        if not complete and not mine:
             out.append(f"op {o.get('seq')}: outside processing terms incomplete and not flagged")
     if documents and rb.get("documents") is not None:
         for name, size in documents.items():

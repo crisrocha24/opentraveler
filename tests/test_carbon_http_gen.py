@@ -90,6 +90,16 @@ def test_manifest_names(tmp_path):
         assert gen.check_manifest(real) == []
 
 
+def test_live_spec_if_present():
+    """Our request models against a live Carbon OpenAPI document (the self-hosted pin), when
+    one is on this machine: $CARBON_OPENAPI, or the copy testbench/carbon/up.sh saves."""
+    p = Path(os.environ.get("CARBON_OPENAPI") or Path.home() / "mfgr-runs" / "carbon-up" / "out" / "openapi.json")
+    if not p.exists():
+        pytest.skip("no live Carbon OpenAPI document on this machine")
+    gen = _gen()
+    assert gen.check(gen.load_spec(str(p))) == []
+
+
 def test_mock_serves_spec():
     from testbench.carbon_mock.server import serve
     import httpx
