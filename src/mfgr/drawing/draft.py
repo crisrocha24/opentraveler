@@ -521,35 +521,51 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
 
     best: Attempt | None = None
     best_score = None
+    best_size = sheet_size
+    attempts = []
+    # an A3 sheet that only takes the part at 1:5 or smaller (or not cleanly) goes up a
+    # size: ASME C (the Drawing record's sheet sizes are A3, A4, B and C)
+    for size in [sheet_size] + (["C"] if sheet_size == "A3" else []):
+        if size != sheet_size and best is not None and best_score == 0 and best.scale >= 0.5:
+            break
+        W, H = SHEETS[size]
+        fr = frame_rect(Sheet(W, H))
+        tbr = title_rect(Sheet(W, H))
+        wf, hf = views["front"].size
+        _, ht = views["top"].size
+        wr, _ = views["right"].size
+        ht = ht if "top" in names else 0.0
+        hb = views["bottom"].size[1] if "bottom" in names else 0.0
+        wl = views["left"].size[0] if "left" in names else 0.0
+        wl += wf if "rear" in names else 0.0
+        gw = 40 + (20 if wl else 0)
+        gh = 40 + (20 if hb else 0)
+        tried = 0
+        for s in SCALES:
+            if (wl + wf + wr) * s > (fr[2] - fr[0]) - gw or (hb + hf + ht) * s > (fr[3] - fr[1]) - gh:
+                continue
+            # never shrink the part to a speck to dodge one clash: views must stay readable
+            if tried and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.18:
+                break
+            tried += 1
+            at = _render(part, size, views, b, notes, balloon_no, s, names)
+            ov = _check_overlaps(at.sheet, fr, tbr)
+            fits = _check_fits(at.sheet, fr)
+            score = len(ov) + len(fits) + len(at.problems)
+            at.overlaps, at.fits = ov, fits
+            attempts.append({"sheet": size, "scale": s, "problems": at.problems, "overlaps": ov[:10],
+                             "fits": fits[:10]})
+            better = best is None or score < best_score or (score == best_score and s > best.scale)
+            if size != sheet_size and best is not None and score == best_score:
+                better = s > best.scale  # the bigger sheet only for a bigger, readable scale
+            if better:
+                best, best_score, best_size = at, score, size
+            if score == 0:
+                break
+    sheet_size = best_size
     W, H = SHEETS[sheet_size]
     fr = frame_rect(Sheet(W, H))
     tbr = title_rect(Sheet(W, H))
-    wf, hf = views["front"].size
-    _, ht = views["top"].size
-    wr, _ = views["right"].size
-    ht = ht if "top" in names else 0.0
-    hb = views["bottom"].size[1] if "bottom" in names else 0.0
-    wl = views["left"].size[0] if "left" in names else 0.0
-    wl += wf if "rear" in names else 0.0
-    gw = 40 + (20 if wl else 0)
-    gh = 40 + (20 if hb else 0)
-    attempts = []
-    for s in SCALES:
-        if (wl + wf + wr) * s > (fr[2] - fr[0]) - gw or (hb + hf + ht) * s > (fr[3] - fr[1]) - gh:
-            continue
-        # never shrink the part to a speck to dodge one clash: views must stay readable
-        if attempts and max((wl + wf + wr) * s / (fr[2] - fr[0]), (hb + hf + ht) * s / (fr[3] - fr[1])) < 0.18:
-            break
-        at = _render(part, sheet_size, views, b, notes, balloon_no, s, names)
-        ov = _check_overlaps(at.sheet, fr, tbr)
-        fits = _check_fits(at.sheet, fr)
-        score = len(ov) + len(fits) + len(at.problems)
-        at.overlaps, at.fits = ov, fits
-        attempts.append({"scale": s, "problems": at.problems, "overlaps": ov[:10], "fits": fits[:10]})
-        if best is None or score < best_score or (score == best_score and s > best.scale):
-            best, best_score = at, score
-        if score == 0:
-            break
     if best is None:
         best = _render(part, sheet_size, views, b, notes, balloon_no, SCALES[-1], names)
         best.overlaps = _check_overlaps(best.sheet, fr, tbr)

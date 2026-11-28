@@ -162,7 +162,13 @@ class Gdt:
                 best = (key, x1, lo, hi)
         if best is None:
             return None
-        return (best[1], (best[2] + best[3]) / 2)
+        y = (best[2] + best[3]) / 2
+        if groove is not None:
+            # the face between the groove and the rim (the groove is open in the section)
+            go = (groove.params.get("outer_diameter") or 0) / 2
+            if ya + go < best[3]:
+                y = (max(best[2], ya + go) + best[3]) / 2
+        return (best[1], y)
 
     def _face_point(self, low: bool):
         """A point on the longest visible horizontal edge at the top (or bottom) of the
