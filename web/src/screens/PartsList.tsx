@@ -61,7 +61,7 @@ function UploadDialog(props: { onClose: () => void; onUploaded: (id: string | nu
     <Dialog title="New part" onClose={props.onClose}
       footer={<>
         <button className="btn" onClick={props.onClose}>Cancel</button>
-        <button className="btn primary" disabled={!valid || busy} onClick={submit}>{busy ? "Drafting…" : "Upload and draft"}</button>
+        <button className="btn primary" disabled={!valid || busy} onClick={submit}>{busy ? "Uploading…" : "Upload and draft"}</button>
       </>}>
       {err && <div className="err-box">{err}</div>}
       <div className="form">
@@ -104,15 +104,23 @@ export function PartsList(props: { toast: (m: string, err?: boolean) => void }) 
     { accessorKey: "part_number", header: "Part number", cell: (c) => <a href={`#/drafts/${encodeURIComponent(c.row.original.id)}`}><b>{c.getValue<string>()}</b></a> },
     { accessorKey: "revision", header: "Rev", cell: (c) => <span className="num">{c.getValue<string>()}</span> },
     { accessorKey: "description", header: "Description", cell: (c) => <span className="muted">{c.getValue<string>()}</span> },
-    { accessorKey: "status", header: "Status", cell: (c) => <StatusChip s={c.row.original.status} /> },
+    {
+      accessorKey: "status", header: "Status", cell: (c) => {
+        const pend = c.row.original.pending;
+        if (!pend) return <StatusChip s={c.row.original.status} />;
+        return pend.state === "failed"
+          ? <span className="chip err" title={pend.error ?? ""}>Drafting failed</span>
+          : <span className="chip neutral">Drafting…</span>;
+      },
+    },
     {
       accessorKey: "flags", header: "Flags", cell: (c) => {
         const r = c.row.original;
-        if (r.status === "released" || r.status === "approved") return <span className="faint">—</span>;
+        if (r.status === "released" || r.status === "approved" || r.flags == null || r.pending) return <span className="faint">—</span>;
         return (
           <span style={{ display: "inline-flex", gap: 4 }}>
             {r.flags > 0 ? <span className="chip warn" style={{ cursor: "inherit" }}>{r.flags} flagged</span> : <span className="chip ok">0</span>}
-            {r.questions > 0 && <span className="chip neutral">{r.questions} question{r.questions > 1 ? "s" : ""}</span>}
+            {!!r.questions && <span className="chip neutral">{r.questions} question{r.questions > 1 ? "s" : ""}</span>}
           </span>
         );
       },
@@ -131,7 +139,7 @@ export function PartsList(props: { toast: (m: string, err?: boolean) => void }) 
 
   const onUploaded = (id: string | null) => {
     setUpload(null);
-    props.toast("Part uploaded. Draft created.");
+    props.toast("Uploaded. Drafting started.");
     if (id) location.hash = `#/drafts/${encodeURIComponent(id)}`;
     else void load();
   };

@@ -1,27 +1,39 @@
 import { useState } from "react";
 import type { Draft } from "../types";
+import { ANSWER_FIELDS, questionField, type AnswerField } from "../flags";
 
-function Question(props: { q: string; onAnswer: (a: string) => Promise<void>; locked: boolean }) {
+type OnAnswer = (field: AnswerField, value: string | number) => Promise<unknown>;
+
+function Question(props: { q: string; onAnswer: OnAnswer; locked: boolean }) {
+  const [field, setField] = useState<AnswerField>(() => questionField(props.q));
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
+  const isQty = field === "quantity";
+  const valid = v.trim() !== "" && (!isQty || /^[1-9]\d*$/.test(v.trim()));
   return (
     <div className="q">
       <p>{props.q}</p>
       <form onSubmit={async (e) => {
         e.preventDefault();
-        if (!v.trim()) return;
+        if (!valid) return;
         setBusy(true);
-        try { await props.onAnswer(v.trim()); } finally { setBusy(false); }
+        try { await props.onAnswer(field, isQty ? Number(v.trim()) : v.trim()); } finally { setBusy(false); }
       }}>
-        <input value={v} onChange={(e) => setV(e.target.value)} placeholder="Answer" disabled={busy || props.locked}
+        <select className="search" style={{ width: 130 }} value={field} disabled={busy || props.locked}
+          title="Part field this answer sets" onChange={(e) => setField(e.target.value as AnswerField)}>
+          {ANSWER_FIELDS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+        </select>
+        <input value={v} onChange={(e) => setV(e.target.value)} disabled={busy || props.locked}
+          placeholder={isQty ? "pcs" : "Answer"} inputMode={isQty ? "numeric" : undefined}
           onKeyDown={(e) => { if (e.key === "Escape") (e.target as HTMLInputElement).blur(); e.stopPropagation(); }} />
-        <button className="btn primary" disabled={busy || !v.trim() || props.locked}>Save</button>
+        <button className="btn primary" disabled={busy || !valid || props.locked}>{busy ? "Re-drafting…" : "Save"}</button>
       </form>
+      <p className="faint" style={{ margin: "6px 0 0", fontSize: 12 }}>Saving re-drafts routing, inspection plan and drawing with the new value.</p>
     </div>
   );
 }
 
-export function QuestionsTab(props: { draft: Draft; onAnswer: (q: string, a: string) => Promise<void>; locked: boolean }) {
+export function QuestionsTab(props: { draft: Draft; onAnswer: OnAnswer; locked: boolean }) {
   const { draft } = props;
   const qs = draft.routing.questions;
   const p = draft.part;
@@ -31,7 +43,7 @@ export function QuestionsTab(props: { draft: Draft; onAnswer: (q: string, a: str
     <div className="tabbody">
       <div className="qlist">
         {qs.length === 0 && <div className="muted">No open questions.</div>}
-        {qs.map((q) => <Question key={q} q={q} locked={props.locked} onAnswer={(a) => props.onAnswer(q, a)} />)}
+        {qs.map((q) => <Question key={q} q={q} locked={props.locked} onAnswer={props.onAnswer} />)}
       </div>
       <dl className="facts">
         <dt>Part</dt><dd>{p.part_number} rev {p.revision}</dd>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MOCK } from "./api";
+import { MOCK, setUser } from "./api";
 import { PartsList } from "./screens/PartsList";
 import { DraftReview } from "./screens/DraftReview";
 
@@ -24,6 +24,7 @@ export function App() {
   const m = /^#\/drafts\/([^/?]+)/.exec(hash);
   const draftId = m ? decodeURIComponent(m[1]) : null;
   const [reviewer, setReviewer] = useState(loadReviewer);
+  setUser(reviewer); // sent as X-User and `user` on every API call
   const [toast, setToast] = useState<{ msg: string; err: boolean } | null>(null);
   const timer = useRef<number | undefined>(undefined);
 

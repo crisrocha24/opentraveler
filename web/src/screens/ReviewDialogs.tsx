@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { Draft, JobState } from "../types";
-import type { LineRef } from "../flags";
+import { acceptableRefs, type LineRef } from "../flags";
 import { Dialog } from "../components/Dialog";
 
 export function ShortcutsDialog(props: { onClose: () => void }) {
@@ -43,12 +43,13 @@ export function ApproveDialog(props: {
   flagged: LineRef[];
   reviewer: string;
   onClose: () => void;
-  onApprove: (acceptFlagged: boolean) => Promise<void>;
+  onApprove: (accept: string[]) => Promise<void>;
 }) {
   const { draft, flagged } = props;
   const questions = draft.routing.questions;
   const drawingFlag = !draft.drawing.confidence.ready;
-  const needsAccept = flagged.length > 0 || questions.length > 0 || drawingFlag;
+  const needsAccept = flagged.length > 0 || drawingFlag;
+  const blocked = questions.length > 0; // questions cannot be accepted, only answered
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -59,16 +60,22 @@ export function ApproveDialog(props: {
       wide={needsAccept}
       footer={<>
         <button className="btn" onClick={props.onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || (needsAccept && !ack)}
-          onClick={async () => { setBusy(true); try { await props.onApprove(needsAccept); } finally { setBusy(false); } }}>
+        <button className="btn primary" disabled={busy || blocked || (needsAccept && !ack)}
+          onClick={async () => { setBusy(true); try { await props.onApprove(acceptableRefs(draft)); } finally { setBusy(false); } }}>
           {needsAccept ? "Accept flagged and approve" : "Approve"}
         </button>
       </>}
     >
       <p style={{ marginTop: 0 }}>
         {draft.part.part_number} rev {draft.part.revision}: {draft.routing.operations.length} operations, {draft.inspection.characteristics.length} characteristics.
-        Approved by <b>{props.reviewer}</b>. Approval locks the draft for release.
+        Approved by <b>{props.reviewer}</b>. The approval is signed with a hash of the draft; any later edit revokes it.
       </p>
+      {blocked && (
+        <div className="err-box">
+          Answer the open question{questions.length > 1 ? "s" : ""} on the Questions tab first. Questions cannot be accepted as drafted.
+          <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{questions.map((q) => <li key={q}>{q}</li>)}</ul>
+        </div>
+      )}
       {needsAccept && (
         <>
           <div className="warn-box">These items are still flagged. Approving records that you accept them as drafted.</div>
@@ -83,7 +90,6 @@ export function ApproveDialog(props: {
               );
             })}
             {drawingFlag && <li style={{ marginBottom: 6 }}>Drawing<ul className="reasons" style={{ fontSize: 12 }}>{draft.drawing.confidence.reasons.map((r, j) => <li key={j}>{r}</li>)}</ul></li>}
-            {questions.map((q) => <li key={q} style={{ marginBottom: 6 }}>Open question: {q}</li>)}
           </ul>
           <label className="check">
             <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
@@ -111,7 +117,7 @@ export function ReleaseDialog(props: { draft: Draft; onClose: () => void; onDone
     setErr(null);
     try {
       const { job_id } = await (await api()).release(draft.id);
-      setJob({ id: job_id, state: "queued", step: 0, total: 0, label: "Queued", result: null, error: null });
+      setJob({ id: job_id, state: "queued", step: 0, total: 0, label: "Queued", steps: null, result: null, error: null });
     } catch (e) {
       setErr(String((e as Error).message ?? e));
       setStarted(false);
@@ -175,7 +181,7 @@ export function ReleaseDialog(props: { draft: Draft; onClose: () => void; onDone
                 return (
                   <li key={i} className={st}>
                     <span className="mark">{st === "done" ? "✓" : st === "cur" ? "›" : "·"}</span>
-                    {labels.current[i] ?? `Step ${i + 1}`}
+                    {job.steps?.[i] ?? labels.current[i] ?? `Step ${i + 1}`}
                   </li>
                 );
               })}

@@ -1,40 +1,64 @@
-import type { Draft } from "../types";
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import type { AuditRow, Draft } from "../types";
 import { fmtTime } from "../format";
 
-const show = (v: unknown) => (v == null ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
+function show(v: unknown): string {
+  if (v == null) return "—";
+  if (typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    // confidence objects: summarise instead of dumping JSON
+    if ("ready" in o && "score" in o) return `${o.ready ? "ready" : "flagged"} ${Number(o.score).toFixed(2)}`;
+    return JSON.stringify(v);
+  }
+  return String(v);
+}
 
-const KNOWN = new Set(["at", "timestamp", "time", "by", "user", "action", "kind", "target", "field", "old", "new", "detail"]);
-
+/** Audit trail from GET /drafts/{id}/audit, newest first. Falls back to draft.edits. */
 export function HistoryTab(props: { draft: Draft }) {
-  const rows = [...props.draft.edits].reverse();
+  const { draft } = props;
+  const [rows, setRows] = useState<AuditRow[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const stamp = `${draft.status}|${draft.edits.length}|${draft.approved_at ?? ""}`;
+
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      try { const r = await (await api()).getAudit(draft.id); if (!off) { setRows(r); setErr(null); } }
+      catch (e) {
+        if (off) return;
+        setErr(String((e as Error).message ?? e));
+        setRows(draft.edits.map((e) => ({ ...e, at: String(e.at ?? ""), action: String(e.action ?? "edit") })));
+      }
+    })();
+    return () => { off = true; };
+  }, [draft.id, stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const list = rows ? [...rows].reverse() : [];
   return (
     <div className="tabbody">
+      {err && <div className="warn-box" style={{ margin: 10 }}>Audit trail unavailable ({err}); showing draft edits.</div>}
       <table className="grid">
-        <colgroup><col style={{ width: 128 }} /><col style={{ width: 90 }} /><col style={{ width: 76 }} /><col style={{ width: 80 }} /><col /></colgroup>
+        <colgroup><col style={{ width: 128 }} /><col style={{ width: 96 }} /><col style={{ width: 108 }} /><col style={{ width: "34%" }} /><col /></colgroup>
         <thead>
-          <tr><th>Time</th><th>By</th><th>Action</th><th>Target</th><th>Change</th></tr>
+          <tr><th>Time</th><th>By</th><th>Action</th><th>Field</th><th>Change</th></tr>
         </thead>
         <tbody>
-          {rows.map((e, i) => {
-            const extra = Object.entries(e).filter(([k]) => !KNOWN.has(k));
-            return (
-              <tr key={i}>
-                <td className="num">{fmtTime((e.at ?? e.timestamp ?? e.time) as string | undefined)}</td>
-                <td>{show(e.by ?? e.user)}</td>
-                <td>{show(e.action ?? e.kind)}</td>
-                <td className="num">{show(e.target)}</td>
-                <td>
-                  {e.field != null && <span className="num" style={{ marginRight: 6 }}>{show(e.field)}</span>}
-                  {"old" in e && <span className="num diff-old">{show(e.old)}</span>}
-                  {"old" in e && " → "}
-                  {"new" in e && <span className="num diff-new">{show(e.new)}</span>}
-                  {e.detail != null && <span className="muted">{show(e.detail)}</span>}
-                  {extra.length > 0 && <span className="faint num"> {extra.map(([k, v]) => `${k}=${show(v)}`).join(" ")}</span>}
-                </td>
-              </tr>
-            );
-          })}
-          {rows.length === 0 && <tr><td colSpan={5} className="empty">No edits yet.</td></tr>}
+          {list.map((e, i) => (
+            <tr key={e.seq ?? i}>
+              <td className="num">{fmtTime(e.at)}</td>
+              <td>{show(e.actor ?? e.by)}</td>
+              <td>{e.action}</td>
+              <td className="num" style={{ wordBreak: "break-all" }}>{e.field ?? "—"}</td>
+              <td>
+                {e.old != null && <><span className="num diff-old">{show(e.old)}</span>{" → "}</>}
+                {e.new != null && <span className={`num${e.old != null ? " diff-new" : ""}`}>{show(e.new)}</span>}
+                {e.detail != null && <span className="muted"> {show(e.detail)}</span>}
+              </td>
+            </tr>
+          ))}
+          {rows && list.length === 0 && <tr><td colSpan={5} className="empty">No history yet.</td></tr>}
+          {!rows && <tr><td colSpan={5} className="empty">Loading…</td></tr>}
         </tbody>
       </table>
     </div>

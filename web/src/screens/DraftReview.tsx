@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, fileName } from "../api";
+import { DraftPending, api, fileName } from "../api";
 import type { CharacteristicPatch, Draft, OperationPatch } from "../types";
 import { countFlags, facesFor, flaggedLines, lineKey, type LineRef } from "../flags";
 import { Viewer } from "../components/Viewer";
@@ -39,11 +39,21 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<null | "approve" | "release" | "keys">(null);
 
+  const [pending, setPending] = useState<{ state: string; error: string | null } | null>(null);
   const load = useCallback(async () => {
-    try { setDraft(await (await api()).getDraft(id)); setLoadErr(null); }
-    catch (e) { setLoadErr(String((e as Error).message ?? e)); }
+    try { setDraft(await (await api()).getDraft(id)); setLoadErr(null); setPending(null); }
+    catch (e) {
+      if (e instanceof DraftPending) setPending({ state: e.state, error: e.error });
+      else setLoadErr(String((e as Error).message ?? e));
+    }
   }, [id]);
   useEffect(() => { void load(); }, [load]);
+  // an upload is drafted in the background; poll until the draft exists
+  useEffect(() => {
+    if (!pending || pending.state === "failed") return;
+    const t = setTimeout(() => void load(), 1500);
+    return () => clearTimeout(t);
+  }, [pending, load]);
 
   const run = useCallback(async (fn: () => Promise<Draft>) => {
     try { setDraft(await fn()); return true; }
@@ -54,7 +64,9 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const flagged = useMemo(() => (draft ? flaggedLines(draft) : []), [draft]);
   const sel = parseKey(selected);
   const faces = useMemo(() => (draft ? facesFor(draft, sel) : []), [draft, selected]); // eslint-disable-line react-hooks/exhaustive-deps
-  const locked = !draft || ["approved", "releasing", "released"].includes(draft.status);
+  // The API lets an approved draft be edited (the approval is revoked); a draft
+  // being released, or already released, is frozen here.
+  const locked = !draft || ["releasing", "released"].includes(draft.status);
 
   const select = useCallback((key: string | null) => {
     setSelected(key);
@@ -144,6 +156,16 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   }, [draft, flagged, selected, tab, locked, goto, accept]);
 
   if (loadErr) return <div className="page"><div className="err-box">Could not load draft {id}: {loadErr}</div><a href="#/">Back to parts</a></div>;
+  if (pending) {
+    return (
+      <div className="page">
+        {pending.state === "failed"
+          ? <div className="err-box">Drafting failed: {pending.error ?? "no detail"}</div>
+          : <p className="muted">Drafting {id}: {pending.state}. Geometry, routing, inspection plan and drawing are being generated; this page opens the draft when it is ready.</p>}
+        <a href="#/">Back to parts</a>
+      </div>
+    );
+  }
   if (!draft || !flags) return <div className="page muted">Loading draft…</div>;
 
   const p = draft.part;
@@ -212,9 +234,9 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
         </span>
         {flags.questions > 0 && <span className="flagcount has" title="Open questions">{flags.questions} question{flags.questions > 1 ? "s" : ""}</span>}
         <button className="btn ghost" title="Keyboard shortcuts (?)" onClick={() => setDialog("keys")}><kbd>?</kbd></button>
-        {(draft.status === "drafted" || draft.status === "in_review" || draft.status === "failed") && (
+        {(draft.status === "drafted" || draft.status === "in_review") && (
           <>
-            {blockers > 0 && (
+            {flags.total > 0 && (
               <button className="btn warn" onClick={() => setDialog("approve")}>Accept flagged…</button>
             )}
             <span className="tip" data-tip={blockers ? `Resolve first: ${approveTip}` : undefined}>
@@ -222,7 +244,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
             </span>
           </>
         )}
-        {(draft.status === "approved" || draft.status === "releasing") && (
+        {(draft.status === "approved" || draft.status === "releasing" || (draft.status === "failed" && !!draft.approved_by)) && (
           <button className="btn primary" onClick={() => setDialog("release")}>Release…</button>
         )}
       </div>
@@ -257,7 +279,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           )}
           {tab === "questions" && (
             <QuestionsTab draft={draft} locked={locked}
-              onAnswer={async (q, a) => { await run(async () => (await api()).answer(id, [{ question: q, answer: a }])); }} />
+              onAnswer={async (field, value) => run(async () => (await api()).answer(id, { [field]: value }))} />
           )}
           {tab === "history" && <HistoryTab draft={draft} />}
         </div>
@@ -270,8 +292,8 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           flagged={flagged}
           reviewer={props.reviewer}
           onClose={() => setDialog(null)}
-          onApprove={async (acceptFlagged) => {
-            const ok = await run(async () => (await api()).approve(id, props.reviewer, acceptFlagged));
+          onApprove={async (accept) => {
+            const ok = await run(async () => (await api()).approve(id, accept));
             if (ok) { setDialog(null); setSelected(null); toast("Draft approved"); }
           }}
         />

@@ -2,6 +2,13 @@ import type { Confidence, DraftStatus } from "../types";
 
 export function ConfidenceChip(props: { c: Confidence; expanded?: boolean; onToggle?: () => void }) {
   const { c } = props;
+  if (c.ready && c.reasons.includes("engineer confirmed")) {
+    return (
+      <span className="chip ok" title={`Confirmed by the engineer · drafted score ${c.score.toFixed(2)}`}>
+        <span className="dot" />Confirmed
+      </span>
+    );
+  }
   if (c.ready) {
     return (
       <span className="chip ok" title={`Ready · score ${c.score.toFixed(2)}`}>

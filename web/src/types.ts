@@ -144,9 +144,25 @@ export interface DraftSummary {
   revision: string;
   description: string;
   status: DraftStatus;
-  flags: number;
-  questions: number;
+  /** null when the list endpoint does not report it */
+  flags: number | null;
+  questions: number | null;
   updated_at: string | null;
+  /** set for an upload that is still being drafted (or failed drafting) */
+  pending: { state: string; error: string | null } | null;
+}
+
+/** Row of GET /drafts/{id}/audit (append-only). */
+export interface AuditRow {
+  seq?: number;
+  at: string;
+  actor?: string;
+  by?: string;
+  action: string;
+  field?: string | null;
+  old?: unknown;
+  new?: unknown;
+  [k: string]: unknown;
 }
 
 /** Normalised view of GET /jobs/{id}. */
@@ -156,6 +172,7 @@ export interface JobState {
   step: number;
   total: number;
   label: string;
+  steps: string[] | null;
   result: ReleaseResult | null;
   error: string | null;
 }

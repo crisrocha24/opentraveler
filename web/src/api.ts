@@ -1,7 +1,20 @@
+// Client for the FastAPI app in src/mfgr/api/app.py.
+//
+// Contract notes (from the API):
+// - The acting user goes in the X-User header and the body's `user` field.
+// - Any PATCH to a line confirms it (ready=True, "engineer confirmed"); an
+//   empty PATCH just confirms the line as drafted.
+// - Answers set part fields: {answers: {material|quantity|finish|description|revision: value}}.
+// - Approve takes {user, accept: [flag refs]}, refs "op:<seq>", "char:<id>", "drawing".
+//   Open questions cannot be accepted; they must be answered.
+// - Mutations return the draft view (Draft + flags + lineage + approval).
+// - POST /parts returns {draft_id, state: "pending"}; GET /drafts/{id} answers
+//   202 {id, state} until drafting finishes.
+
 import type {
-  CharacteristicPatch, Draft, DraftSummary, JobState, OperationPatch, ReleaseResult,
+  AuditRow, CharacteristicPatch, Draft, DraftSummary, JobState, OperationPatch, ReleaseResult,
 } from "./types";
-import { countFlags } from "./flags";
+import { countFlags, type AnswerField } from "./flags";
 
 export interface UploadFields {
   file: File;
@@ -14,44 +27,65 @@ export interface UploadFields {
 
 export interface Api {
   listDrafts(): Promise<DraftSummary[]>;
+  /** Throws DraftPending while the upload is still being drafted. */
   getDraft(id: string): Promise<Draft>;
   uploadPart(f: UploadFields): Promise<{ id: string | null }>;
   patchOperation(id: string, seq: number, patch: OperationPatch): Promise<Draft>;
   patchCharacteristic(id: string, charId: string, patch: CharacteristicPatch): Promise<Draft>;
-  answer(id: string, answers: { question: string; answer: string }[]): Promise<Draft>;
-  approve(id: string, by: string, acceptFlagged: boolean): Promise<Draft>;
+  answer(id: string, answers: Partial<Record<AnswerField, string | number>>): Promise<Draft>;
+  approve(id: string, accept: string[]): Promise<Draft>;
   release(id: string): Promise<{ job_id: string }>;
   getJob(jobId: string): Promise<JobState>;
+  getAudit(id: string): Promise<AuditRow[]>;
   /** GET /files/{draft_id}/{name}. kind selects the body decoding. */
   getFile(id: string, name: string, kind: "binary"): Promise<ArrayBuffer>;
   getFile(id: string, name: string, kind: "text"): Promise<string>;
 }
 
 export const MOCK = import.meta.env.VITE_MOCK === "1" || import.meta.env.VITE_MOCK === "true";
-const BASE: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? "/api";
+export const BASE: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? "/api";
+
+let currentUser = "engineer";
+export function setUser(name: string) { currentUser = name.trim() || "engineer"; }
+export function getUser() { return currentUser; }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-async function req(path: string, init?: RequestInit): Promise<unknown> {
-  const r = await fetch(BASE + path, init);
+export class DraftPending extends Error {
+  constructor(public state: string, public error: string | null) { super(`draft is ${state}`); }
+}
+
+function detailText(d: unknown): string {
+  if (typeof d === "string") return d;
+  if (d && typeof d === "object" && "message" in d) return String((d as { message: unknown }).message);
+  if (Array.isArray(d)) return d.map((x) => (x && typeof x === "object" && "msg" in x ? String(x.msg) : JSON.stringify(x))).join("; ");
+  return JSON.stringify(d);
+}
+
+async function reqRaw(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
+  const headers = new Headers(init?.headers);
+  headers.set("X-User", currentUser);
+  const r = await fetch(BASE + path, { ...init, headers });
   const text = await r.text();
   let body: unknown = text;
   try { body = text ? JSON.parse(text) : null; } catch { /* plain text */ }
   if (!r.ok) {
     const detail = body && typeof body === "object" && "detail" in body
-      ? JSON.stringify((body as { detail: unknown }).detail)
+      ? detailText((body as { detail: unknown }).detail)
       : String(text || r.statusText);
-    throw new ApiError(r.status, `${r.status} ${detail}`);
+    throw new ApiError(r.status, `${r.status}: ${detail}`);
   }
-  return body;
+  return { status: r.status, body };
 }
 
-const json = (method: string, body: unknown): RequestInit => ({
+const req = async (path: string, init?: RequestInit) => (await reqRaw(path, init)).body;
+
+const json = (method: string, body: Record<string, unknown>): RequestInit => ({
   method,
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
+  body: JSON.stringify({ user: currentUser, ...body }),
 });
 
 function isDraft(x: unknown): x is Draft {
@@ -84,49 +118,70 @@ export function summarize(x: Record<string, unknown>): DraftSummary {
       flags: f.total,
       questions: x.routing.questions.length,
       updated_at: ((x as unknown as Record<string, unknown>).updated_at as string | undefined) ?? lastEditTime(x),
+      pending: null,
     };
   }
   const part = (x.part ?? {}) as Record<string, unknown>;
+  const num = (v: unknown) => (v == null ? null : Number(v));
   return {
     id: String(x.id ?? x.draft_id),
     part_number: String(x.part_number ?? part.part_number ?? ""),
-    revision: String(x.revision ?? part.revision ?? ""),
+    // the list's `revision` is the internal draft revision; the part revision is `part_revision`
+    revision: String(x.part_revision ?? part.revision ?? x.revision ?? ""),
     description: String(x.description ?? part.description ?? ""),
     status: (x.status as DraftSummary["status"]) ?? "drafted",
-    flags: Number(x.flag_count ?? x.flags ?? 0),
-    questions: Number(x.question_count ?? x.questions ?? 0),
+    flags: num(x.flag_count ?? (Array.isArray(x.flags) ? x.flags.length : x.flags)),
+    questions: num(x.question_count ?? x.questions),
     updated_at: (x.updated_at ?? x.updated ?? x.created_at ?? null) as string | null,
+    pending: null,
   };
 }
 
-/** Accepts the likely shapes of GET /jobs/{id} and maps them onto JobState. */
+/** Maps GET /jobs/{id} onto JobState. The API reports state only, so steps are derived from it. */
 export function normalizeJob(id: string, x: Record<string, unknown>): JobState {
-  const raw = String(x.status ?? x.state ?? "running").toLowerCase();
+  const raw = String(x.state ?? x.status ?? "running").toLowerCase();
   const state: JobState["state"] =
     ["done", "succeeded", "success", "complete", "completed", "finished"].includes(raw) ? "done"
       : ["failed", "error"].includes(raw) ? "failed"
         : ["queued", "pending"].includes(raw) ? "queued" : "running";
   const result = (x.result ?? null) as ReleaseResult | null;
   const error = (x.error as string | undefined) ?? (result && !result.ok ? result.error ?? "Release failed" : null);
-  return {
-    id,
-    state: result && !result.ok ? "failed" : state,
-    step: Number(x.step ?? x.progress ?? x.n ?? 0),
-    total: Number(x.total ?? x.steps ?? x.m ?? 0),
-    label: String(x.message ?? x.label ?? x.step_name ?? ""),
-    result,
-    error: error ?? null,
-  };
+  const final = result && !result.ok ? "failed" : state;
+  let step = Number(x.step ?? x.progress ?? 0);
+  let total = Number(x.total ?? x.steps ?? 0);
+  let label = String(x.message ?? x.label ?? "");
+  let steps: string[] | null = Array.isArray(x.step_labels) ? (x.step_labels as string[]) : null;
+  if (!total) {
+    steps = ["Queued", "Writing to Carbon and reading back", "Compared with draft"];
+    total = steps.length;
+    step = final === "queued" ? 1 : final === "running" ? 2 : 3;
+    label = steps[step - 1];
+  }
+  return { id, state: final, step, total, label, steps, result, error: error ?? null };
 }
+
+const enc = encodeURIComponent;
 
 const http: Api = {
   async listDrafts() {
     const body = await req("/drafts");
     const rows = Array.isArray(body) ? body : ((body as { drafts?: unknown[] })?.drafts ?? []);
-    return (rows as Record<string, unknown>[]).map(summarize);
+    const pending = Array.isArray(body) ? [] : ((body as { pending?: Record<string, unknown>[] })?.pending ?? []);
+    return [
+      ...pending.map((p): DraftSummary => ({
+        id: String(p.id), part_number: String(p.filename ?? p.id), revision: "", description: "",
+        status: "drafted", flags: null, questions: null, updated_at: (p.created_at as string) ?? null,
+        pending: { state: String(p.state), error: (p.error as string | null) ?? null },
+      })),
+      ...(rows as Record<string, unknown>[]).map(summarize),
+    ];
   },
   async getDraft(id) {
-    return (await req(`/drafts/${encodeURIComponent(id)}`)) as Draft;
+    const { status, body } = await reqRaw(`/drafts/${enc(id)}`);
+    if (isDraft(body)) return body;
+    const b = (body ?? {}) as { state?: string; error?: string | null };
+    if (status === 202 || b.state) throw new DraftPending(b.state ?? "pending", b.error ?? null);
+    throw new ApiError(status, "unexpected draft response");
   },
   async uploadPart(f) {
     const fd = new FormData();
@@ -136,37 +191,41 @@ const http: Api = {
     fd.append("description", f.description);
     if (f.material) fd.append("material", f.material);
     if (f.quantity) fd.append("quantity", f.quantity);
+    fd.append("user", currentUser);
     const body = (await req("/parts", { method: "POST", body: fd })) as Record<string, unknown> | null;
-    const id = body?.id ?? body?.draft_id ?? null;
+    const id = body?.draft_id ?? body?.id ?? null;
     return { id: id == null ? null : String(id) };
   },
   async patchOperation(id, seq, patch) {
-    const b = await req(`/drafts/${encodeURIComponent(id)}/routing/operations/${seq}`, json("PATCH", patch));
+    const b = await req(`/drafts/${enc(id)}/routing/operations/${seq}`, json("PATCH", patch));
     return isDraft(b) ? b : this.getDraft(id);
   },
   async patchCharacteristic(id, charId, patch) {
-    const b = await req(`/drafts/${encodeURIComponent(id)}/inspection/${encodeURIComponent(charId)}`, json("PATCH", patch));
+    const b = await req(`/drafts/${enc(id)}/inspection/${enc(charId)}`, json("PATCH", patch));
     return isDraft(b) ? b : this.getDraft(id);
   },
   async answer(id, answers) {
-    const b = await req(`/drafts/${encodeURIComponent(id)}/answers`, json("POST", { answers }));
+    const b = await req(`/drafts/${enc(id)}/answers`, json("POST", { answers }));
     return isDraft(b) ? b : this.getDraft(id);
   },
-  async approve(id, by, acceptFlagged) {
-    const b = await req(`/drafts/${encodeURIComponent(id)}/approve`,
-      json("POST", { approved_by: by, accept_flagged: acceptFlagged }));
+  async approve(id, accept) {
+    const b = await req(`/drafts/${enc(id)}/approve`, json("POST", { accept }));
     return isDraft(b) ? b : this.getDraft(id);
   },
   async release(id) {
-    const b = (await req(`/drafts/${encodeURIComponent(id)}/release`, { method: "POST" })) as { job_id: string };
+    const b = (await req(`/drafts/${enc(id)}/release`, json("POST", {}))) as { job_id: string };
     return { job_id: String(b.job_id) };
   },
   async getJob(jobId) {
-    return normalizeJob(jobId, (await req(`/jobs/${encodeURIComponent(jobId)}`)) as Record<string, unknown>);
+    return normalizeJob(jobId, (await req(`/jobs/${enc(jobId)}`)) as Record<string, unknown>);
+  },
+  async getAudit(id) {
+    const b = (await req(`/drafts/${enc(id)}/audit`)) as { audit?: AuditRow[] } | AuditRow[];
+    return Array.isArray(b) ? b : b.audit ?? [];
   },
   async getFile(id: string, name: string, kind: "binary" | "text") {
-    const r = await fetch(`${BASE}/files/${encodeURIComponent(id)}/${encodeURIComponent(name)}`);
-    if (!r.ok) throw new ApiError(r.status, `${r.status} ${name}`);
+    const r = await fetch(`${BASE}/files/${enc(id)}/${enc(name)}`);
+    if (!r.ok) throw new ApiError(r.status, `${r.status}: ${name}`);
     return (kind === "binary" ? r.arrayBuffer() : r.text()) as never;
   },
 };

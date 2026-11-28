@@ -20,6 +20,32 @@ export function countFlags(d: Draft) {
   return { ops, chars, drawing, questions, total: ops + chars + drawing };
 }
 
+export type AnswerField = "material" | "quantity" | "finish" | "description" | "revision";
+export const ANSWER_FIELDS: { value: AnswerField; label: string }[] = [
+  { value: "material", label: "Material" },
+  { value: "quantity", label: "Lot size" },
+  { value: "finish", label: "Finish" },
+  { value: "description", label: "Description" },
+  { value: "revision", label: "Revision" },
+];
+
+/** Best guess of which part field answers a routing question. */
+export function questionField(q: string): AnswerField {
+  const s = q.toLowerCase();
+  if (/lot size|quantity|qty|batch/.test(s)) return "quantity";
+  if (/finish|anodi|plating|coat|paint/.test(s)) return "finish";
+  if (/revision|\brev\b/.test(s)) return "revision";
+  if (/description/.test(s)) return "description";
+  return "material";
+}
+
+/** Flag refs the API accepts at approval: op:<seq>, char:<id>, drawing. */
+export function acceptableRefs(d: Draft): string[] {
+  const refs = flaggedLines(d).map(lineKey);
+  if (!d.drawing.confidence.ready) refs.push("drawing");
+  return refs;
+}
+
 /** Face ids to highlight for a selected line. */
 export function facesFor(d: Draft, l: LineRef | null): number[] {
   if (!l) return [];
