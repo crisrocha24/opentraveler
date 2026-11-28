@@ -120,3 +120,9 @@ export function facesFor(d: Draft, l: LineRef | null): number[] {
   }
   return fids.flatMap((id) => byId.get(id)?.face_ids ?? []);
 }
+
+/** Why `user` may not approve this revision under independent approval, or null. */
+export function independenceBlock(d: Draft, user: string | null | undefined): string | null {
+  if (!d.independent_approval || !user || !(d.authors ?? []).includes(user)) return null;
+  return `Independent approval is required: ${user} edited, confirmed or answered in this revision. Another approver must approve it.`;
+}

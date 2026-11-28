@@ -26,6 +26,19 @@ const LOCAL_LABEL = "Local mode: no sign-in. Every action is recorded under the 
 const OP_FIELDS = ["work_center_id", "description", "setup_min", "run_min_per_part", "machine_min_per_part"];
 const CHAR_FIELDS = ["description", "nominal", "plus", "minus", "gauge", "sampling", "operation_seq", "critical"];
 
+// ?independent=1 turns on independent approval (MFGR_INDEPENDENT_APPROVAL)
+const INDEPENDENT = (() => { try { return new URLSearchParams(location.search).get("independent") === "1"; } catch { return false; } })();
+const AUTHOR_ACTIONS = ["edit", "confirm", "merge_resolved", "answer"];
+function authors(id: string): string[] {
+  return [...new Set((audit.get(id) ?? []).filter((a) => AUTHOR_ACTIONS.includes(a.action) && a.actor && a.actor !== "system")
+    .map((a) => String(a.actor)))].sort();
+}
+
+/** The API's draft view: the draft plus the independent-approval facts. */
+function view(d: Draft): Draft {
+  return { ...clone(d), independent_approval: INDEPENDENT, authors: INDEPENDENT ? authors(d.id) : [] };
+}
+
 const AUTH = (() => { try { return new URLSearchParams(location.search).get("auth") ?? "local"; } catch { return "local"; } })();
 function me(): Me {
   if (AUTH === "proxy") return { user: "j.smith", roles: ["approver", "reviewer"], mode: "proxy", label: null };
@@ -271,7 +284,7 @@ export const mockApi: Api = {
 
   async getDraft(id) {
     await wait(220);
-    return clone(get(id));
+    return view(get(id));
   },
 
   async me() {
@@ -309,7 +322,7 @@ export const mockApi: Api = {
     if (!op) throw err(404, `not found: operation ${seq}`);
     editable(d, who());
     applyEdit(d, op as unknown as Record<string, unknown>, `routing.operations[${seq}]`, `op:${seq}`, patch, who());
-    return clone(d);
+    return view(d);
   },
 
   async patchCharacteristic(id, charId, patch) {
@@ -320,7 +333,7 @@ export const mockApi: Api = {
     if (!c) throw err(404, `not found: characteristic ${charId}`);
     editable(d, who());
     applyEdit(d, c as unknown as Record<string, unknown>, `inspection.characteristics[${charId}]`, `char:${charId}`, patch, who());
-    return clone(d);
+    return view(d);
   },
 
   async answer(id, answers) {
@@ -362,7 +375,7 @@ export const mockApi: Api = {
       }
     }
     log(d.id, user, "redraft", "routing,inspection,drawing", null, result, at);
-    return clone(d);
+    return view(d);
   },
 
   async approve(id, accept, reason) {
@@ -371,6 +384,11 @@ export const mockApi: Api = {
     const d = get(id);
     const user = who();
     if (d.status !== "drafted" && d.status !== "in_review") throw err(409, `cannot approve a draft that is ${d.status}`);
+    if (INDEPENDENT && authors(id).includes(user)) {
+      const msg = `independent approval is required: ${user} edited or confirmed items in this revision; another approver must approve it`;
+      log(d.id, user, "approval_refused", "status", null, null, now(), "independent approval: approver authored edits in this revision");
+      throw err(409, msg, { message: msg, independent_approval: true });
+    }
     const items = new Map<string, AcceptItem>();
     for (const a of accept as (AcceptItem | string)[]) {
       const it = typeof a === "string" ? { ref: a } : a;
@@ -410,7 +428,7 @@ export const mockApi: Api = {
     d.approval = { approved_by: user, approved_at: at, content_sha256: "3f9c2b7e41d0a85c6e2f1b94d7a03c58e6b1f2a9d4c7e0b3a5f8d2c1e4b7a690", accepted };
     log(d.id, user, "approve", "status", "in_review", "approved", at, shared);
     log(d.id, user, "sign", "content_sha256", null, d.approval.content_sha256, at);
-    return clone(d);
+    return view(d);
   },
 
   async release(id) {

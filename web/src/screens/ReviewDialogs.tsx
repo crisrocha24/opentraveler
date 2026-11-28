@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AcceptItem, Draft, JobState, Me } from "../types";
-import { acceptableRefs, needsConfirm, pendingMerges, reasonOk, recentReason, refLabel, rememberReason } from "../flags";
+import { acceptableRefs, independenceBlock, needsConfirm, pendingMerges, reasonOk, recentReason, refLabel, rememberReason } from "../flags";
 import { ReasonField } from "../components/Review";
 import { Dialog } from "../components/Dialog";
 
@@ -58,7 +58,8 @@ export function ApproveDialog(props: {
   const bulk = refs.filter((r) => !needsConfirm(draft, r));
   const user = props.me?.mode === "local" || !props.me ? props.reviewer : props.me.user ?? "";
   const approver = !props.me || props.me.roles.includes("approver");
-  const blocked = questions.length > 0 || merges.length > 0 || !approver;
+  const independent = independenceBlock(draft, user);
+  const blocked = questions.length > 0 || merges.length > 0 || !approver || !!independent;
 
   const [shared, setShared] = useState(recentReason());
   const [own, setOwn] = useState<Record<string, string>>({});
@@ -114,6 +115,7 @@ export function ApproveDialog(props: {
         The approval is signed with a hash of the draft; any later edit revokes it.
         By approving, you take responsibility for this routing, inspection plan and drawing as released.
       </p>
+      {independent && <div className="err-box">{independent}</div>}
       {!approver && <div className="err-box">Approval needs the approver role. {props.me?.user} has: {props.me?.roles.join(", ") || "no roles"}.</div>}
       {err && <div className="err-box">{err}</div>}
       {questions.length > 0 && (

@@ -126,6 +126,10 @@ export interface Draft {
   /** From the API view: what needs the engineer, open re-draft merges, the signed approval. */
   flags?: Flag[];
   merges?: Merge[];
+  /** MFGR_INDEPENDENT_APPROVAL: nobody who edited, confirmed or answered in this revision may approve it */
+  independent_approval?: boolean;
+  /** who edited, confirmed or answered in this revision (filled when independent approval is on) */
+  authors?: string[];
   approval?: { approved_by: string; approved_at: string; content_sha256: string; accepted: (AcceptedLine | string)[] } | null;
 }
 

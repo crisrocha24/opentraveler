@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, DraftPending, api, fileName } from "../api";
 import type { CharacteristicPatch, Draft, Me, OperationPatch, Vec3 } from "../types";
-import { countFlags, facesFor, flaggedLines, lineKey, mergesFor, pendingMerges, type AnswerField, type LineRef } from "../flags";
+import { countFlags, facesFor, flaggedLines, lineKey, mergesFor, pendingMerges, independenceBlock, type AnswerField, type LineRef } from "../flags";
 import { ConfirmLineDialog } from "../components/Review";
 import { Viewer, type ColorGroup, type ColorMode } from "../components/Viewer";
 import { KIND_LABEL, kindColor, machiningSetups, setupColor } from "../setups";
@@ -331,6 +331,7 @@ export function DraftReview(props: { id: string; reviewer: string; me: Me | null
   const p = draft.part;
   const blockers = flags.total + flags.questions;
   const approver = !props.me || props.me.roles.includes("approver");
+  const independent = independenceBlock(draft, props.me && props.me.mode !== "local" ? props.me.user : props.reviewer);
   const firstMerge = merges[0] ? parseKey(merges[0].ref) : null;
   const approveTip = blockers
     ? [flags.ops + flags.chars ? `${flags.ops + flags.chars} flagged line${flags.ops + flags.chars > 1 ? "s" : ""}` : "",
@@ -449,8 +450,8 @@ export function DraftReview(props: { id: string; reviewer: string; me: Me | null
                 <button className="btn warn" disabled={!approver} onClick={() => setDialog("approve")}>Accept flagged…</button>
               </span>
             )}
-            <span className="tip" data-tip={!approver ? "Approval needs the approver role" : blockers ? `Resolve first: ${approveTip}` : undefined}>
-              <button className="btn primary" disabled={blockers > 0 || !approver} onClick={() => setDialog("approve")}>Approve</button>
+            <span className="tip" data-tip={!approver ? "Approval needs the approver role" : independent ? "Independent approval: you edited this revision" : blockers ? `Resolve first: ${approveTip}` : undefined}>
+              <button className="btn primary" disabled={blockers > 0 || !approver || !!independent} onClick={() => setDialog("approve")}>Approve</button>
             </span>
           </>
         )}
