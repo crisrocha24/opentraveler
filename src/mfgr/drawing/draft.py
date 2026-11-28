@@ -344,10 +344,20 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         if v is not None and v.hatch and not any(math.hypot(k.cx - cx, k.cy - cy) < 0.05 for k in v.circles):
             continue  # marked on the unsectioned view; the cut took that feature away
         if vname in names:
+            if v is not None and vname.startswith("sec") and getattr(v, "bbox", None):
+                # removed section: the mark runs past the section outline, not just the bore
+                bx0, by0, bx1, by1 = v.bbox
+                rr = max(rr, cx - bx0, bx1 - cx, cy - by0, by1 - cy)
             lay.centermark(views[vname], cx, cy, rr)
     for vname, p, q in b.centerlines:
         if vname in names:
             lay.centerline(views[vname], p, q)
+    for vname, p, q in getattr(b, "thread_lines", []):
+        if vname in names:
+            lay.thread_line(views[vname], p, q)
+    for vname, cx, cy, a0, a1, rr in getattr(b, "angle_dims", []):
+        if vname in names:
+            lay.angle_dim(views[vname], cx, cy, a0, a1, rr)
     for vname, cx, cy, rr in b.pcd_circles:
         if vname in names:
             lay.pcd_circle(views[vname], cx, cy, rr)
@@ -541,6 +551,12 @@ def _check_overlaps(sheet: Sheet, frame, tb) -> list[str]:
             if rects_overlap(inner, rect_inflate(bb2, -0.15)):
                 issues.append(f"text '{t.s}' overlaps '{t2.s}'")
         for o, vr in view_rects.items():
+            if (t.owner or "").startswith("ang:"):
+                # an angle sits inside its view: it must clear the view's lines, not its box
+                if any(seg_hits_rect(*sgm, inner) for p in sheet.prims if (getattr(p, "owner", None) or "") == o
+                       and not isinstance(p, Text) for sgm in segments(p)):
+                    issues.append(f"text '{t.s}' is crossed by the {o[5:]} view")
+                continue
             if t.kind != "note" and rects_overlap(inner, vr):
                 issues.append(f"text '{t.s}' overlaps the {o[5:]} view")
         if t.kind in ("dim", "label", "note"):

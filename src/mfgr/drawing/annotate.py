@@ -319,6 +319,10 @@ class Builder:
         self.patterns = find_patterns(geo.features)
         self.centermarks: list[tuple[str, float, float, float]] = []  # view, cx, cy, r (view coords)
         self.centerlines: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+        # ISO 6410 thin thread lines: (view, p, q) -- minor diameter outside, major inside
+        self.thread_lines: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+        # angular dimensions: (view, cx, cy, from_deg, to_deg, radius) in view coordinates
+        self.angle_dims: list[tuple[str, float, float, float, float, float]] = []
         self._n = 0
 
     def nid(self, p: str) -> str:
@@ -475,6 +479,7 @@ class Builder:
                             steps.discard(x)
         turned_feats = [x for x in self.geo.features if x.kind == FeatureKind.turned_diameter]
         self.centerlines.append(("front", (b[0], ya), (b[2], ya)))
+        self._external_thread_lines(sections, turned_feats, b, ya)
         done_r: set = set()
         fv = self.views["front"]
         n_side = {"left": 0, "right": 0}
@@ -550,6 +555,32 @@ class Builder:
         if rv:
             rb = rv.bbox
             self.centermarks.append(("right", (rb[0] + rb[2]) / 2, (rb[1] + rb[3]) / 2, (rb[2] - rb[0]) / 2))
+
+    def _external_thread_lines(self, sections, turned_feats, b, ya) -> None:
+        """A turned thread shows its minor diameter as a thin line along the threaded
+        length (ISO 6410-1); the chamfered end starts it where the chamfer meets it."""
+        f = self.views["front"]
+        for t in turned_feats:
+            if t.location is None:
+                continue
+            des = next((thread_of(c) for c in self.plan_chars if c.feature_id == t.id and thread_of(c)), None)
+            if not des:
+                continue
+            m = re.match(r"M(\d+(?:\.\d+)?)X(\d+(?:\.\d+)?)", des)
+            if not m:
+                continue
+            major, pitch = float(m.group(1)), float(m.group(2))
+            rmin = (major - 1.226869 * pitch) / 2
+            tx = f.project(_vec(t.location))[0]
+            for r, x0, x1 in sections:
+                if abs(2 * r - major) > 0.05 or not (x0 - 0.5 <= tx <= x1 + 0.5):
+                    continue
+                inset = r - rmin
+                a = x0 + (inset if x0 <= b[0] + 0.01 else 0.0)
+                c = x1 - (inset if x1 >= b[2] - 0.01 else 0.0)
+                if c - a > 1.0:
+                    for s in (1, -1):
+                        self.thread_lines.append(("front", (a, ya + s * rmin), (c, ya + s * rmin)))
 
     def _is_thread_undercut(self, r: float, x0: float, x1: float, sections) -> bool:
         """A short relief just below a thread's major diameter, next to the thread."""
@@ -907,7 +938,8 @@ class Builder:
         off = min(min(a % 90.0, 90.0 - a % 90.0) for a in angs)
         if off > 0.5:
             first = min(angs, key=lambda a: a if a <= 90 else a + 360)
-            out.append([f"{num(round(first, 2))}° FROM HORIZ CL"])
+            # dimensioned as an angle from the horizontal centre line, inside the bolt circle
+            self.angle_dims.append((view.name, cx, cy, 0.0, first, max(0.6 * r, r - 9.0)))
         # the circle centre is located unless a feature already sits on it
         if not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in pos_pts) and \
                 not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in self.hole_pts.get(view.name, [])
@@ -1008,7 +1040,11 @@ class Builder:
         if best is None:
             return False
         lines = self._special_slot_lines(ft)
-        self.add(Ann(self.nid("L"), "callout", "front", lines, target=(best[1], y), target_r=0.0, edge_snap=False))
+        ann = Ann(self.nid("L"), "callout", "front", lines, target=(best[1], y), target_r=0.0, edge_snap=False)
+        # the leader comes in short from the open side of the grooved face, not across the section
+        mid = (f.bbox[0] + f.bbox[2]) / 2 if getattr(f, "bbox", None) else best[1]
+        ann.cone = (-1.0 if best[1] < mid else 1.0, 0.0, 75.0)
+        self.add(ann)
         return True
 
     def _keyway_over_bore(self, ft: Feature) -> None:
@@ -1152,6 +1188,8 @@ class Builder:
                 continue
             u = (u[0] / n, u[1] / n)
             b = v.bbox
+            if name == getattr(self, "section_view", None) and ft.id in self.threads:
+                self._internal_thread_lines(ft, v, p, u)
             # clip the infinite axis line to the view box
             ts = []
             for i, (lo, hi) in enumerate(((b[0], b[2]), (b[1], b[3]))):
@@ -1169,6 +1207,42 @@ class Builder:
                 inside = b[0] - 1e-6 <= mid_in[0] <= b[2] + 1e-6 and b[1] - 1e-6 <= mid_in[1] <= b[3] + 1e-6
                 t0, t1 = (-dep, 0.0) if inside else (0.0, dep)
             self.centerlines.append((name, (p[0] + u[0] * t0, p[1] + u[1] * t0), (p[0] + u[0] * t1, p[1] + u[1] * t1)))
+
+    def _internal_thread_lines(self, ft: Feature, v: View, p, u) -> None:
+        """A tapped hole cut by the section: the drilled walls are the minor diameter
+        (thick, hatched up to them); the major diameter is a thin line (ISO 6410-1)."""
+        m = re.match(r"M(\d+(?:\.\d+)?)", self.threads.get(ft.id, ""))
+        if not m:
+            return
+        rmaj = float(m.group(1)) / 2
+        w = (-u[1], u[0])
+        ts = []
+        # before the cut is applied the drilled walls are hidden edges
+        segs = list(v.lines_v) + [(q[0], q[1], r[0], r[1]) for pl in v.hidden for q, r in zip(pl, pl[1:])]
+        for x1, y1, x2, y2 in segs:
+            dx, dy = x2 - x1, y2 - y1
+            L = math.hypot(dx, dy)
+            if L < 0.5 or abs(dx * u[1] - dy * u[0]) > 0.02 * L:
+                continue  # not along the hole axis
+            o = (x1 - p[0]) * w[0] + (y1 - p[1]) * w[1]
+            if not (0.3 * rmaj <= abs(o) < rmaj - 0.05):
+                continue
+            ta = (x1 - p[0]) * u[0] + (y1 - p[1]) * u[1]
+            tb = (x2 - p[0]) * u[0] + (y2 - p[1]) * u[1]
+            ts.append((min(ta, tb), max(ta, tb)))
+        if not ts:
+            return
+        spans: list[list[float]] = []
+        for a, c in sorted(ts):
+            if spans and a <= spans[-1][1] + 0.05:
+                spans[-1][1] = max(spans[-1][1], c)
+            else:
+                spans.append([a, c])
+        for a, c in spans:
+            for s in (1, -1):
+                q0 = (p[0] + u[0] * a + w[0] * s * rmaj, p[1] + u[1] * a + w[1] * s * rmaj)
+                q1 = (p[0] + u[0] * c + w[0] * s * rmaj, p[1] + u[1] * c + w[1] * s * rmaj)
+                self.thread_lines.append((v.name, q0, q1))
 
     def _lug_axes_of(self, view: View, ft: Feature) -> tuple:
         """View axes along which a hole sits in a lug (located by the lug's full round)."""

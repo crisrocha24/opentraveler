@@ -11,6 +11,7 @@ from .annotate import Ann
 from .sheet import (CENTER, DIMS, HIDDEN, TEXT, VISIBLE, Circle, Line, Poly, Rect, Sheet, Text, arrowhead,  # noqa
                     rect_inflate, rects_overlap, seg_hits_rect, text_width)
 from .views import View
+from .fmt import num
 
 TS = 3.5  # dimension text size (mm)
 ARROW = 3.0
@@ -255,7 +256,8 @@ class Layout:
                     spots.append((ax + dx * back + tx * sgn * k, ay + dy * back + ty * sgn * k))
             # close to the arrow first (it must read as the arrow's letter), tighter
             # clearance before going further out
-            tries = [(p, 0.8, 5.0) for p in spots[:13]] + [(p, 0.2, 5.0) for p in spots[:13]] +                 [(p, 0.2, 3.5) for p in spots[:13]] + [(p, 0.8, 5.0) for p in spots[13:]]
+            # one letter height on every cutting plane (5 mm), never a smaller fallback
+            tries = [(p, 0.8, 5.0) for p in spots[:13]] + [(p, 0.2, 5.0) for p in spots[:13]] +                 [(p, 0.0, 5.0) for p in spots[:13]] + [(p, 0.8, 5.0) for p in spots[13:]]
             for (lx, ly), pad, sz in tries:
                 t = Text(lx, ly, letter, sz, anchor="middle", owner=own, kind="label")
                 if self.free(t.bbox(), pad=pad):
@@ -297,6 +299,52 @@ class Layout:
                 a = small + 1.0
                 if ext > a + 0.5:
                     self._cl(x + sgn * a * dx, y + sgn * a * dy, x + sgn * ext * dx, y + sgn * ext * dy, own)
+
+    def angle_dim(self, v: View, cx: float, cy: float, a0: float, a1: float, r: float) -> None:
+        """Angular dimension: an arc about (cx, cy) from a0 to a1 degrees with arrows at
+        both ends, a thin radial line out to the arc, and the angle above the arc."""
+        own = "ang:" + v.name
+        if a1 < a0:
+            a0, a1 = a1, a0
+        n = max(8, int((a1 - a0) / 2))
+        pts = []
+        for k in range(n + 1):
+            t = math.radians(a0 + (a1 - a0) * k / n)
+            pts.append(v.s(cx + r * math.cos(t), cy + r * math.sin(t)))
+        self.sheet.add(Poly(pts, layer=DIMS, style="thin", closed=False, owner=own))
+        for a, b in zip(pts, pts[1:]):
+            self.segs.append(((a[0], a[1], b[0], b[1]), own))
+        # arrows tangent to the arc, pointing outward at each end
+        self.sheet.add(arrowhead(pts[0], (pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]), own))
+        self.sheet.add(arrowhead(pts[-1], (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1]), own))
+        # radial extension along the far side (the near side is the view's centre line)
+        t1 = math.radians(a1)
+        # from the hole centre on the bolt circle in to just past the arc
+        q0 = v.s(cx + (r + 9.0) * math.cos(t1), cy + (r + 9.0) * math.sin(t1))
+        q1 = v.s(cx + r * math.cos(t1), cy + r * math.sin(t1))
+        e = math.hypot(q1[0] - q0[0], q1[1] - q0[1]) or 1.0
+        q1 = (q1[0] + (q1[0] - q0[0]) / e * 2.0, q1[1] + (q1[1] - q0[1]) / e * 2.0)
+        self.sheet.add(Line(q0[0], q0[1], q1[0], q1[1], layer=DIMS, style="thin", owner=own))
+        self.segs.append(((q0[0], q0[1], q1[0], q1[1]), own))
+        tm = math.radians((a0 + a1) / 2)
+        c0 = v.s(cx, cy)
+        ra = math.hypot(pts[0][0] - c0[0], pts[0][1] - c0[1])
+        s = num(round(a1 - a0, 2)) + "°"
+        t = None
+        for off in (3.0, 4.0, -3.5, 5.5):
+            px, py = c0[0] + (ra + off) * math.cos(tm), c0[1] + (ra + off) * math.sin(tm)
+            t = Text(px, py - TS / 2, s, TS, layer=DIMS, anchor="middle", owner=own)
+            if self.free(t.bbox(), pad=0.4):
+                break
+        self.text(t)
+
+    def thread_line(self, v: View, p, q) -> None:
+        """Thin continuous thread line (minor diameter of an external thread, major of
+        an internal one)."""
+        own = f"thr:{v.name}"
+        (x1, y1), (x2, y2) = v.s(*p), v.s(*q)
+        self.sheet.add(Line(x1, y1, x2, y2, layer=VISIBLE, style="thin", owner=own))
+        self.segs.append(((x1, y1, x2, y2), own))
 
     def pcd_circle(self, v: View, cx: float, cy: float, r: float) -> None:
         """Bolt-circle centreline (chain line through the hole centres)."""
@@ -662,6 +710,9 @@ class Layout:
                     ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
                     if gap is not None and ux * gap[0] + uy * gap[1] > math.cos(math.radians(gap[2])):
                         continue  # into the keyway's gap in the circle
+                    cone = getattr(a, "cone", None)
+                    if strict and cone is not None and ux * cone[0] + uy * cone[1] < math.cos(math.radians(cone[2])):
+                        continue  # preferred side first; any side only in the relaxed passes
                     tip = (cx + r * ux, cy + r * uy)
                     el = (cx + (r + d) * ux, cy + (r + d) * uy)
                     if vr[0] - 2 < el[0] < vr[2] + 2 and vr[1] - 2 < el[1] < vr[3] + 2:
