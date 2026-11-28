@@ -770,7 +770,13 @@ def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
                 # a cross-section whose outline is broken by a keyseat or flat: square, crosshair at its centre
                 return crosshair(v)
 
-            side = [v for v in ctx.principal_views() if not end_view(v)]
+            details = [t for t in sm.texts if re.search(r"\bDETAIL\s+[A-Z]\b", t.s.upper())]
+
+            def detail(v: View) -> bool:  # an enlarged detail shows a local feature, not the axis
+                return any(v.box[0] - 10 <= _c(t.box)[0] <= v.box[2] + 10 and v.box[3] - 2 <= t.box[1] <= v.box[3] + 20
+                           for t in details)
+
+            side = [v for v in ctx.principal_views() if not end_view(v) and not detail(v)]
             main = next((v for v in sorted(side, key=lambda v: -max(v.w, v.h))
                          if not any(L >= 0.8 * (v.w if h else v.h) for h in (True, False) for L in runs(v, h))),
                         None)

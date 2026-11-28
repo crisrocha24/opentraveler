@@ -675,3 +675,14 @@ def test_cross_section_broken_by_a_keyseat_is_an_end_view(tmp_path):
     sh.line(244, 100, 256, 100, "thin").line(250, 94, 250, 106, "thin")  # a centre mark, drawn thin
     sh.line(237.5, 100, 237.5, 75, "thin").line(258.5, 92, 258.5, 75, "thin")  # the 21 dimension's extensions
     assert not [v for v in run(sh, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
+
+
+def test_enlarged_detail_needs_no_axis(tmp_path):
+    geo = {"is_rotational": True, "features": []}
+    sh = Sheet().plate(40, 90, 200, 110).line(35, 100, 205, 100, "center")
+    sh.rect(300, 60, 310, 110).rect(310, 80, 340, 95)  # DETAIL B: a groove at 10:1, no axis in it
+    sh.text(300, 120, "DETAIL B  SCALE 10:1")
+    assert not [v for v in run(sh, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
+    sh2 = Sheet().plate(40, 90, 200, 110).line(35, 100, 205, 100, "center")
+    sh2.rect(300, 60, 310, 110).rect(310, 80, 340, 95)
+    assert [v for v in run(sh2, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
