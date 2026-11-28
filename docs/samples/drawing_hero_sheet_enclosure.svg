@@ -2703,17 +2703,11 @@
 <g class="balloon" data-balloon="29-30" data-characteristic-id="C012 C042"><polygon points="92.202,191.972 93.185,191.842 94.102,191.462 94.889,190.859 95.492,190.072 95.872,189.155 96.002,188.172 95.872,187.188 95.492,186.272 94.889,185.484 94.102,184.881 93.185,184.501 92.202,184.372 85.152,184.372 84.168,184.501 83.252,184.881 82.465,185.484 81.861,186.272 81.481,187.188 81.352,188.172 81.481,189.155 81.861,190.072 82.465,190.859 83.252,191.462 84.168,191.842 85.152,191.972" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="84.202" y="189.222" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">29-30</text>
 </g>
-<g class="balloon" data-balloon="27-28" data-characteristic-id="C021 C033"><polygon points="92.202,170.972 93.185,170.842 94.102,170.462 94.889,169.859 95.492,169.072 95.872,168.155 96.002,167.172 95.872,166.188 95.492,165.272 94.889,164.484 94.102,163.881 93.185,163.501 92.202,163.372 85.152,163.372 84.168,163.501 83.252,163.881 82.465,164.484 81.861,165.272 81.481,166.188 81.352,167.172 81.481,168.155 81.861,169.072 82.465,169.859 83.252,170.462 84.168,170.842 85.152,170.972" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
-<text x="84.202" y="168.222" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">27-28</text>
-</g>
 <g class="balloon" data-balloon="25-26" data-characteristic-id="C009 C039"><polygon points="94.148,137.972 95.131,137.842 96.048,137.462 96.835,136.859 97.438,136.072 97.818,135.155 97.948,134.172 97.818,133.188 97.438,132.272 96.835,131.484 96.048,130.881 95.131,130.501 94.148,130.372 87.098,130.372 86.114,130.501 85.198,130.881 84.411,131.484 83.807,132.272 83.427,133.188 83.298,134.172 83.427,135.155 83.807,136.072 84.411,136.859 85.198,137.462 86.114,137.842 87.098,137.972" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="86.148" y="135.222" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">25-26</text>
 </g>
 <g class="balloon" data-balloon="19-20" data-characteristic-id="C006 C036"><polygon points="94.148,84.972 95.131,84.842 96.048,84.462 96.835,83.859 97.438,83.072 97.818,82.155 97.948,81.172 97.818,80.188 97.438,79.272 96.835,78.484 96.048,77.881 95.131,77.501 94.148,77.372 87.098,77.372 86.114,77.501 85.198,77.881 84.411,78.484 83.807,79.272 83.427,80.188 83.298,81.172 83.427,82.155 83.807,83.072 84.411,83.859 85.198,84.462 86.114,84.842 87.098,84.972" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="86.148" y="82.222" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">19-20</text>
-</g>
-<g class="balloon" data-balloon="10-11" data-characteristic-id="C018 C028"><polygon points="94.148,76.372 95.131,76.242 96.048,75.862 96.835,75.259 97.438,74.471 97.818,73.555 97.948,72.572 97.818,71.588 97.438,70.672 96.835,69.884 96.048,69.281 95.131,68.901 94.148,68.772 87.098,68.772 86.114,68.901 85.198,69.281 84.411,69.884 83.807,70.672 83.427,71.588 83.298,72.572 83.427,73.555 83.807,74.471 84.411,75.259 85.198,75.862 86.114,76.242 87.098,76.372" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
-<text x="86.148" y="73.622" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">10-11</text>
 </g>
 <g class="balloon" data-balloon="12" data-characteristic-id="C052"><circle cx="59.800" cy="120.877" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="57.854" y="121.927" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">12</text>
@@ -2748,6 +2742,12 @@
 <g class="balloon" data-balloon="36-39" data-characteristic-id="C017 C020 C027 C032"><polygon points="281.557,59.090 282.540,58.960 283.457,58.581 284.244,57.977 284.848,57.190 285.227,56.273 285.357,55.290 285.227,54.306 284.848,53.390 284.244,52.603 283.457,51.999 282.540,51.619 281.557,51.490 274.507,51.490 273.524,51.619 272.607,51.999 271.820,52.603 271.216,53.390 270.837,54.306 270.707,55.290 270.837,56.273 271.216,57.190 271.820,57.977 272.607,58.581 273.524,58.960 274.507,59.090" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="273.557" y="56.340" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">36-39</text>
 </g>
+<g class="balloon" data-balloon="27-28" data-characteristic-id="C021 C033"><polygon points="102.280,164.422 103.263,164.292 104.180,163.912 104.967,163.309 105.571,162.522 105.950,161.605 106.080,160.622 105.950,159.638 105.571,158.722 104.967,157.934 104.180,157.331 103.263,156.951 102.280,156.822 95.230,156.822 94.247,156.951 93.330,157.331 92.543,157.934 91.939,158.722 91.560,159.638 91.430,160.622 91.560,161.605 91.939,162.522 92.543,163.309 93.330,163.912 94.247,164.292 95.230,164.422" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
+<text x="94.280" y="161.672" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">27-28</text>
+</g>
+<g class="balloon" data-balloon="10-11" data-characteristic-id="C018 C028"><polygon points="94.148,73.872 95.131,73.742 96.048,73.362 96.835,72.759 97.438,71.971 97.818,71.055 97.948,70.072 97.818,69.088 97.438,68.172 96.835,67.384 96.048,66.781 95.131,66.401 94.148,66.272 87.098,66.272 86.114,66.401 85.198,66.781 84.411,67.384 83.807,68.172 83.427,69.088 83.298,70.072 83.427,71.055 83.807,71.971 84.411,72.759 85.198,73.362 86.114,73.742 87.098,73.872" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
+<text x="86.148" y="71.122" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">10-11</text>
+</g>
 <g class="balloon" data-balloon="52" data-characteristic-id="C004"><circle cx="439.789" cy="72.875" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="437.843" y="73.925" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">52</text>
 </g>
@@ -2761,7 +2761,7 @@
 <text x="370.000" y="389.940" font-size="1.80" xml:space="preserve">MATERIAL</text>
 <text x="370.000" y="394.950" font-size="3.50" xml:space="preserve">5052-H32 aluminium sheet 1.5 mm</text>
 <text x="480.000" y="389.940" font-size="1.80" xml:space="preserve">FINISH</text>
-<text x="480.000" y="394.470" font-size="1.90" xml:space="preserve">Clear chromate conversion (MIL-DTL-5541 Type II), then install PEM hardware</text>
+<text x="480.000" y="394.470" font-size="1.90" xml:space="preserve">Clear chromate conversion (MIL-DTL-5541 Type II); then install PEM hardware</text>
 <text x="370.000" y="402.460" font-size="2.20" xml:space="preserve">UNLESS OTHERWISE SPECIFIED: DIMENSIONS IN MM, GENERAL TOLERANCES SEE NOTE 2</text>
 <text x="370.000" y="407.940" font-size="1.80" xml:space="preserve">SCALE</text>
 <text x="370.000" y="411.950" font-size="3.50" xml:space="preserve">1:1</text>
@@ -2783,7 +2783,7 @@
 <text x="97.002" y="212.222" font-size="3.50" xml:space="preserve">150</text>
 <text x="92.137" y="203.622" font-size="3.50" xml:space="preserve">141.75</text>
 <text x="97.002" y="189.222" font-size="3.50" xml:space="preserve">127</text>
-<text x="97.002" y="168.222" font-size="3.50" xml:space="preserve">106</text>
+<text x="94.671" y="168.222" font-size="3.50" xml:space="preserve">(106)</text>
 <text x="98.948" y="135.222" font-size="3.50" xml:space="preserve">73</text>
 <text x="98.948" y="82.222" font-size="3.50" xml:space="preserve">20</text>
 <text x="98.948" y="73.622" font-size="3.50" xml:space="preserve">14</text>

@@ -672,7 +672,7 @@
 <text x="370.000" y="389.940" font-size="1.80" xml:space="preserve">MATERIAL</text>
 <text x="370.000" y="394.950" font-size="3.50" xml:space="preserve">S355JR / ASTM A572 Gr 50 plate</text>
 <text x="480.000" y="389.940" font-size="1.80" xml:space="preserve">FINISH</text>
-<text x="480.000" y="394.950" font-size="3.50" xml:space="preserve">Shot blast, zinc-rich primer</text>
+<text x="480.000" y="394.950" font-size="3.50" xml:space="preserve">Shot blast; zinc-rich primer</text>
 <text x="370.000" y="402.460" font-size="2.20" xml:space="preserve">UNLESS OTHERWISE SPECIFIED: DIMENSIONS IN MM, GENERAL TOLERANCES SEE NOTE 2</text>
 <text x="370.000" y="407.940" font-size="1.80" xml:space="preserve">SCALE</text>
 <text x="370.000" y="411.950" font-size="3.50" xml:space="preserve">1:1</text>
@@ -706,7 +706,7 @@
 <text x="302.115" y="216.750" font-size="3.50" transform="rotate(-90 302.115 216.750)" xml:space="preserve">18</text>
 <text x="324.115" y="216.750" font-size="3.50" transform="rotate(-90 324.115 216.750)" xml:space="preserve">40</text>
 <text x="346.115" y="216.750" font-size="3.50" transform="rotate(-90 346.115 216.750)" xml:space="preserve">62</text>
-<text x="71.973" y="158.500" font-size="5.00" xml:space="preserve">A</text>
+<text x="82.473" y="155.500" font-size="5.00" xml:space="preserve">A</text>
 <text x="233.974" y="152.000" font-size="5.00" xml:space="preserve">A</text>
 <text x="150.458" y="363.800" font-size="3.50" xml:space="preserve">SECTION A-A</text>
 <text x="346.441" y="199.219" font-size="3.50" xml:space="preserve">Ø20 H8 (+0.033/0) THRU</text>
