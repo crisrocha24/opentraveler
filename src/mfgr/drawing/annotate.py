@@ -473,24 +473,32 @@ class Builder:
 
     # ----- sheet metal -----
     def bends(self) -> None:
+        """Bends of one angle and radius are one callout: "4X 90° BEND R1.5"."""
         f = self.views["front"]
+        groups: dict[tuple, list[Feature]] = {}
         for ft in self.geo.features:
             if ft.kind != FeatureKind.bend:
                 continue
             ang = P(ft.params, "angle", "bend_angle")
             rad = P(ft.params, "radius", "inner_radius", "bend_radius")
-            line = []
+            if ang is None and rad is None:
+                continue
+            groups.setdefault((ang, rad), []).append(ft)
+        for (ang, rad), g in groups.items():
+            fid = tuple(ft.id for ft in g)
+            line: list = [f"{len(g)}X "] if len(g) > 1 else []
             if ang is not None:
-                line.append(Val(ang, unit="deg", feature_ids=(ft.id,), kind="bend"))
+                line.append(Val(ang, unit="deg", feature_ids=fid, kind="bend"))
                 line.append(" BEND")
             if rad is not None:
-                line += [" R", Val(rad, feature_ids=(ft.id,), kind="edge")]
-            if not line:
-                continue
-            if ft.location is None:
+                line += [" R", Val(rad, feature_ids=fid, kind="edge")]
+            located = [ft for ft in g if ft.location is not None]
+            if not located:
                 self.add(Ann(self.nid("N"), "note", None, [line]))
                 continue
-            tx, ty = f.project(_vec(ft.location))
+            # leader to the bend nearest the upper right of the view
+            pts = [f.project(_vec(ft.location)) for ft in located]
+            tx, ty = max(pts, key=lambda q: q[0] + q[1])
             self.add(Ann(self.nid("L"), "callout", "front", [line], target=self._snap_to_geometry(f, tx, ty),
                          target_r=0.0))
 

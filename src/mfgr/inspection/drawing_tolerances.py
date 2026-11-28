@@ -37,6 +37,7 @@ SIZE_WORDS = [
     (("length", "long"), ("length",)),
     (("height", "thick"), ("height", "thickness")),
     (("pcd", "bolt circle", "pitch", "hole pattern"), ("pcd", "pitch")),
+    (("bend angle", "angle"), ("angle",)),
 ]
 GDT_WORDS = ("runout", "flatness", "perpendicular", "parallel", "position", "concentric", "profile",
              "cylindricity", "roundness", "straightness")

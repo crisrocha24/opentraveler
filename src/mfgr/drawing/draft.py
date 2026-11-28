@@ -430,6 +430,16 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
 
     unbound, bind_reasons = bind(b.anns, plan.characteristics)
     reasons += bind_reasons
+    # a hole held to an engineer's tight limits (a PEM press-in hole) is not a tap
+    # drill even when its size matches one
+    for a in b.anns:
+        if a.kind != "callout":
+            continue
+        tight = any(c.confidence.estimates.get("source_engineer") and (c.plus + c.minus) <= 0.1
+                    for v in a.values() for c in v.chars)
+        if tight:
+            a.lines = [ln for ln in a.lines if not (len(ln) == 1 and isinstance(ln[0], str)
+                                                     and ln[0].startswith("(TAP DRILL"))]
     placed = engineer_dims(b, unbound, names)
     unbound = [c for c in unbound if c not in placed]
     # a full section through the main axis replaces the front view's lines (after the
