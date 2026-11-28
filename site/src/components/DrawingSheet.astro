@@ -17,7 +17,7 @@ const cols = 8, rows = 6;
 const letters = 'ABCDEF';
 const tol = (part.tolerances ?? []).slice(0, 4);
 const chk = part.drawingCheck;
-const last = chk && chk.checked ? `LAST CHECK: ROUND ${chk.round}, ${chk.date}` : 'NOT CHECKED YET';
+const last = chk && chk.checked ? `Last check: round ${chk.round}, ${chk.date}` : 'Not checked yet';
 ---
 <figure class:list={['sheet-svg', 'recolor', { animate }]} data-real={svg ? '1' : '0'}>
   {svg ? (
@@ -57,24 +57,38 @@ const last = chk && chk.checked ? `LAST CHECK: ROUND ${chk.round}, ${chk.date}` 
         {tol.map((t: any, i: number) => (
           <text x={m + 3} y={H - m - 3 - (tol.length - 1 - i) * 7} font-size="2.9">{t.feature.slice(0, 34)}  {t.nominal} +{t.plus}/-{t.minus}</text>
         ))}
-        <g class="ipnote">
-          <rect class="sheet-bg" x={W / 2 - 120} y={H / 2 - 40} width="240" height="68" fill="#ffffff" stroke="#1a1e23" stroke-width="0.4" stroke-dasharray="2.4 1.6" />
-          <circle class="ipdot" cx={W / 2 - 105} cy={H / 2 - 24.2} r="2.2" fill="#b7791f" />
-          <text x={W / 2 - 98} y={H / 2 - 22} font-size="6.2" letter-spacing="1.2">DRAWING IN PROGRESS</text>
-          <text x={W / 2 - 108} y={H / 2 - 8} font-size="4.2">Published here after it passes the drawing checker:</text>
-          <text x={W / 2 - 108} y={H / 2 - 1} font-size="4.2">0 critical, 0 major, at most 2 minor findings.</text>
-          <text x={W / 2 - 108} y={H / 2 + 16} font-size="3.4" opacity="0.7" letter-spacing="0.6">{last}</text>
-        </g>
       </g>
     </svg>
+  )}
+  {!svg && (
+    <div class="ipov" role="note">
+      <span class="t mono"><i aria-hidden="true"></i>Drawing in progress</span>
+      <span class="x">Published here after it passes the drawing checker: 0 critical, 0 major, at most 2 minor findings.</span>
+      <span class="l mono">{last}</span>
+    </div>
   )}
 </figure>
 <style>
   .sheet-svg { margin: 0; }
   .sheet-svg :global(text) { font-family: var(--font-mono); }
-  .ipdot { fill: var(--warn); }
+  .sheet-svg { position: relative; }
+  .ipov {
+    position: absolute; left: 50%; top: 44%; transform: translate(-50%, -50%); width: min(62%, 400px);
+    display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; background: var(--sheet-bg);
+    border: 1px dashed var(--sheet-line); color: var(--sheet-line);
+  }
+  .ipov .t { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; }
+  .ipov .t i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+  .ipov .x { font-size: 13px; line-height: 1.45; }
+  .ipov .l { font-size: 11px; opacity: 0.75; }
+  @media (max-width: 760px) {
+    .ipov { width: 84%; padding: 9px 10px; gap: 4px; top: 42%; }
+    .ipov .t { font-size: 10.5px; }
+    .ipov .x { font-size: 11.5px; line-height: 1.35; }
+    .ipov .l { font-size: 10px; }
+  }
   @media (prefers-reduced-motion: no-preference) {
-    .ipdot { animation: ipd 2.4s ease-in-out infinite; }
+    .ipov .t i { animation: ipd 2.4s ease-in-out infinite; }
     @keyframes ipd { 50% { opacity: 0.35; } }
   }
 </style>
