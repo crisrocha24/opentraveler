@@ -201,6 +201,17 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         if lay.free(rr, pad=2.0):
             placed = rr
             break
+    if placed is None:  # scan the sheet, bottom-right first
+        y = frame[1] + 4
+        while placed is None and y + nh < frame[3] - 4:
+            x = frame[2] - 4 - nw
+            while x > frame[0] + 4:
+                rr = (x, y, x + nw, y + nh)
+                if lay.free(rr, pad=2.0):
+                    placed = rr
+                    break
+                x -= 6
+            y += 6
     if placed is None:
         placed = (cands[0][0], cands[0][1], cands[0][0] + nw, cands[0][1] + nh)
         at.problems.append("no clear space for the notes")
@@ -381,7 +392,7 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         score = len(ov) + len(fits) + len(at.problems)
         at.overlaps, at.fits = ov, fits
         attempts.append({"scale": s, "problems": at.problems, "overlaps": ov[:10], "fits": fits[:10]})
-        if best is None or score < best_score:
+        if best is None or score < best_score or (score == best_score and s > best.scale):
             best, best_score = at, score
         if score == 0:
             break

@@ -194,7 +194,8 @@ def exact_bbox(shape):
         box = Bnd_Box()
         f = getattr(BRepBndLib, "AddOptimal_s", None) or BRepBndLib.AddOptimal
         f(shape, box, False, False)
-        return box.Get()
+        a, b = box.CornerMin(), box.CornerMax()
+        return (a.X(), a.Y(), a.Z(), b.X(), b.Y(), b.Z())
     except Exception:
         return None
 

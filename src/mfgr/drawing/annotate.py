@@ -434,6 +434,9 @@ class Builder:
         else:
             first += [f" {DEPTH}", Val(depth, feature_ids=fid)]
         lines.append(first)
+        tap = P(p, "tap_drill_for_M")
+        if tap:
+            lines.append([f"(TAP DRILL FOR M{num(tap)})"])
         if ft.kind == FeatureKind.counterbore:
             cd = P(p, "cbore_diameter", "cb_diameter", "counterbore_diameter", "cbore_dia")
             cdep = P(p, "cbore_depth", "cb_depth", "counterbore_depth")
@@ -668,6 +671,13 @@ def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
                 cands = [(a, v) for a, v in vals if ok(v)]
                 if len(cands) == 1:
                     hit = cands[0]
+        if hit is None and c.feature_id and abs(c.nominal) < 1e-9 and not is_note_characteristic(c):
+            # the plan has no nominal (it asks the engineer); show it on the feature's note
+            # and say so, never silently
+            hit = next(((a, v) for a, v in vals if c.feature_id in v.feature_ids and a.kind == "note"), None)
+            if hit is not None:
+                reasons.append(f"{c.id} '{c.description}' has no nominal in the inspection plan; "
+                               f"the drawing shows {hit[1].render()} from the geometry")
         if hit is None:
             unbound.append(c)
             continue

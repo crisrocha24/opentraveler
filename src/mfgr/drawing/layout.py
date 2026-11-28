@@ -276,8 +276,10 @@ class Layout:
         sp = TS + 1.8
         nb_max = max(len(i["a"].char_ids) for i in items)
         bw_max = max(self.ann_bw(i["a"]) for i in items)
+        col_w = max([self._group_w(i["a"]) for i in items] + [0.0])
+        col_h = max([self._column_h(i["a"]) for i in items] + [0.0])
         if nb_max:
-            sp = max(sp, 2 * BALLOON_R + 1.0)
+            sp = max(sp, (col_w + 1.0) if horiz else 2 * BALLOON_R + 1.0)
         place = [i["x"] for i in items]
         for _ in range(3):
             for k in range(1, len(place)):
@@ -316,8 +318,11 @@ class Layout:
             pl.texts.append(t)
             maxw = max(maxw, it["w"])
             out = (0, sign) if horiz else (sign, 0)
-            self.balloons_for(a, t.bbox(), prefer=[out])
-        return j3 + 1.0 + maxw + bw_max
+            if horiz and a.char_ids:
+                self.balloon_column(a, t.bbox(), sign)
+            else:
+                self.balloons_for(a, t.bbox(), prefer=[out])
+        return j3 + 1.0 + maxw + (col_h if horiz else bw_max)
 
     # ---------- balloons ----------
     def balloon_candidates(self, box: Rect, n, direction) -> Rect:
@@ -346,6 +351,31 @@ class Layout:
     def ann_bw(self, a: Ann) -> float:
         ids = a.char_ids
         return (self._bw(ids) + 1.0) if ids else 0.0
+
+    def _groups(self, a: Ann):
+        return balloon_groups([self.balloon_no[c] for c in a.char_ids])
+
+    def _group_w(self, a: Ann) -> float:
+        gs = self._groups(a)
+        return max([balloon_width(g) for g in gs] + [0.0])
+
+    def _column_h(self, a: Ann) -> float:
+        n = len(self._groups(a))
+        return n * (2 * BALLOON_R + 1.0) + (1.0 if n else 0.0)
+
+    def balloon_column(self, a: Ann, box: Rect, sign: int) -> None:
+        """Balloons stacked in a column beyond the end of a rotated ordinate value."""
+        cx = (box[0] + box[2]) / 2
+        y = (box[3] + 1.0) if sign > 0 else (box[1] - 1.0)
+        by_no = {self.balloon_no[c]: c for c in a.char_ids}
+        for g in balloon_groups(list(by_no)):
+            w = balloon_width(g)
+            cy = y + sign * BALLOON_R
+            r = (cx - w / 2, cy - BALLOON_R, cx + w / 2, cy + BALLOON_R)
+            if not self.free(r, pad=0.3, check_segs=True):
+                self.problems.append(f"balloon {balloon_label(g)} overlaps other content")
+            self.draw_balloons(a, [by_no[n] for n in range(g[0], g[1] + 1)], r)
+            y += sign * (2 * BALLOON_R + 1.0)
 
     def balloons_for(self, a: Ann, box: Rect, prefer) -> None:
         ids = a.char_ids
