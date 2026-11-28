@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from mfgr.model import Draft, DraftStatus, Operation, ShopConfig
 
 APPROVED_STATES = {DraftStatus.approved, DraftStatus.releasing, DraftStatus.released}
@@ -51,3 +53,26 @@ def approval_stamp(d: Draft, sha: str | None = None) -> tuple[bool, str]:
             s += f"  sha256 {sha[:12]}"
         return True, s
     return False, f"NOT APPROVED - DRAFT ({d.status.value}) - DO NOT RELEASE TO THE FLOOR"
+
+
+@dataclass(frozen=True)
+class PrintInfo:
+    """Print control for a document leaving the system: who exported it, when, and
+    whether the draft has been superseded by a newer revision."""
+
+    printed_by: str | None = None
+    printed_at: str | None = None
+    superseded_by: str | None = None
+
+    def line(self) -> str:
+        s = "printed"
+        if self.printed_at:
+            s += f" {self.printed_at}"
+        if self.printed_by:
+            s += f" by {self.printed_by}"
+        return s
+
+    def superseded_text(self) -> str | None:
+        if not self.superseded_by:
+            return None
+        return f"SUPERSEDED by {self.superseded_by} - DO NOT USE"

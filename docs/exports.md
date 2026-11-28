@@ -22,6 +22,21 @@ Every export works on a draft in review, because quality wants to see the FAI fo
 - **FAI forms:** a red stamp row on each sheet, and the first warning;
 - **approved drafts:** the approver, the time and the first 12 characters of the signed content hash.
 
+## Print control and audit
+
+Every export through the API is written to the draft's audit trail. Each audit row records:
+- who exported it, and how they were identified;
+- the kind and the units;
+- the file's SHA-256;
+- the approval hash;
+- whether the draft was superseded.
+
+The documents carry the same control:
+- the traveler footer on every page: printed at, printed by, draft id and approval hash;
+- AS9102 Form 1: an "Exported" row.
+
+A draft that a newer revision has replaced exports with a SUPERSEDED watermark (traveler) or stamp (FAI forms), naming the newer revision. That stamp takes priority over NOT APPROVED, because a superseded plan is never the plan to work to.
+
 ## AS9102
 
 - **Form 1:** filled from the draft: part number, name, revision, drawing number and revision (default: the part's), and the manufacturing process reference (routing and hash). Left blank for you: serial number, FAI report number, organization, supplier code, PO and signatures.

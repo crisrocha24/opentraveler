@@ -30,7 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from mfgr.api import auth
 from mfgr.api.auth import APPROVER, REVIEWER, Identity
 from mfgr.api.service import Conflict, Invalid, Service, flags, pending_merges
-from mfgr.api.store import FrozenDraft, NotFound, Store
+from mfgr.api.store import FrozenDraft, NotFound, Store, now
 from mfgr.model import PartInput
 
 STEP_SUFFIXES = {".step", ".stp"}
@@ -288,10 +288,13 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
     # ---------- exports ----------
 
     @r.get("/drafts/{draft_id}/exports/{kind}")
-    def get_export(draft_id: str, kind: str, units: str = "mm"):
+    def get_export(draft_id: str, kind: str, units: str = "mm", user: str | None = None,
+                   ident: Identity = Depends(auth.current_identity)):
         """fai (AS9102 Forms 1-3 .xlsx), traveler (.pdf), qif (QIF 3 .qif), quote (.csv).
-        Unapproved drafts export with a NOT APPROVED stamp."""
-        from mfgr.exports import export_all
+        Unapproved drafts export with a NOT APPROVED stamp, superseded ones with SUPERSEDED.
+        Every export is written to the audit trail (who, units, file hash) and the documents
+        carry who printed them and when."""
+        from mfgr.exports import PrintInfo, export_all, file_sha256
 
         kinds = {"fai": "fai_xlsx", "traveler": "traveler", "qif": "qif", "quote": "quote"}
         if kind not in kinds:
@@ -303,9 +306,18 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
         shop = svc._shop_or_none()
         if kind == "quote" and shop is None:
             raise HTTPException(409, "quote needs a shop config")
+        who = ident.user or ((user or "").strip() if ident.mode == "local" else "") or "unnamed (local mode)"
+        sup = svc.store.draft_meta(draft_id)["superseded_by"]
+        at = now()
+        printed = PrintInfo(printed_by=who, printed_at=at, superseded_by=sup[-1] if sup else None)
+        sha = appr["content_sha256"] if appr else None
         out = svc.draft_dir(draft_id) / "exports" / units
-        res = export_all(d, out, shop, units, appr["content_sha256"] if appr else None, kinds=(kinds[kind],))
+        res = export_all(d, out, shop, units, sha, kinds=(kinds[kind],), printed=printed)
         p = res[kinds[kind]][0]
+        svc.store.audit(draft_id, who, "export", kind, None,
+                        {"units": units, "file": p.name, "sha256": file_sha256(p), "approval_sha256": sha,
+                         "status": d.status.value, "superseded_by": printed.superseded_by},
+                        at=at, auth=ident.stamp())
         media = {".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                  ".pdf": "application/pdf", ".qif": "application/xml", ".csv": "text/csv"}
         return FileResponse(p, media_type=media.get(p.suffix, "application/octet-stream"), filename=p.name)

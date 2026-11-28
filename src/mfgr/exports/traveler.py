@@ -9,9 +9,12 @@ requirement in mm or inches, gauge, sampling and a result box.
 
 A draft that is not approved prints with a red NOT APPROVED watermark on every
 page and the reason in the header: a traveler is only for the floor once a
-named engineer has approved the content.
+named engineer has approved the content. A draft that a newer revision has
+superseded prints with a SUPERSEDED watermark and the newer revision's id, so a
+reprint of an old traveler is visible on the floor. Every page footer carries
+the print control: printed at, printed by, draft id and the approval hash.
 
-    write_traveler(draft, path, shop=None, units="mm", page="letter")
+    write_traveler(draft, path, shop=None, units="mm", page="letter", printed=PrintInfo(...))
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from pathlib import Path
 from mfgr.model import Draft, ShopConfig
 
 from . import units as U
-from ._common import approval_stamp, char_number, is_outside, wc_name
+from ._common import PrintInfo, approval_stamp, char_number, is_outside, wc_name
 
 
 def lot_hours(setup_min: float, run_min: float, machine_min: float, qty: int | None) -> float | None:
@@ -45,8 +48,26 @@ def traveler_rows(d: Draft, shop: ShopConfig | None = None) -> list[list[str]]:
     return rows
 
 
+def control_text(d: Draft, printed: PrintInfo | None = None, content_sha256: str | None = None) -> dict:
+    """The traveler's document-control text: header stamp, page footer and watermark.
+    A superseded draft wins over an unapproved one: the watermark says SUPERSEDED."""
+    printed = printed or PrintInfo()
+    approved, stamp = approval_stamp(d, content_sha256)
+    superseded = printed.superseded_text()
+    if superseded:
+        stamp = f"{superseded}. {stamp}"
+    footer = f"{d.part.part_number} rev {d.part.revision}  |  draft {d.id}"
+    if content_sha256:
+        footer += f"  |  sha256 {content_sha256[:12]}"
+    footer += f"  |  {printed.line()}"
+    watermark = "SUPERSEDED" if superseded else (None if approved else "NOT APPROVED")
+    return {"approved": approved, "stamp": stamp, "superseded": superseded, "footer": footer,
+            "watermark": watermark}
+
+
 def write_traveler(d: Draft, path: str | Path, shop: ShopConfig | None = None, units: U.Units = "mm",
-                   page: str = "letter", content_sha256: str | None = None) -> Path:
+                   page: str = "letter", content_sha256: str | None = None,
+                   printed: PrintInfo | None = None) -> Path:
     from reportlab.graphics.barcode import code128
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape, letter
@@ -55,7 +76,8 @@ def write_traveler(d: Draft, path: str | Path, shop: ShopConfig | None = None, u
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     size = landscape(letter if page == "letter" else A4)
-    approved, stamp = approval_stamp(d, content_sha256)
+    ctl = control_text(d, printed, content_sha256)
+    approved, stamp, superseded = ctl["approved"], ctl["stamp"], ctl["superseded"]
     styles = getSampleStyleSheet()
     small = styles["BodyText"].clone("small", fontSize=7.5, leading=9)
     cell = styles["BodyText"].clone("cell", fontSize=8, leading=9.5)
@@ -65,17 +87,15 @@ def write_traveler(d: Draft, path: str | Path, shop: ShopConfig | None = None, u
     def decorate(canvas, doc):
         canvas.saveState()
         canvas.setFont("Helvetica", 7)
-        footer = f"{d.part.part_number} rev {d.part.revision}  |  draft {d.id}"
-        if content_sha256:
-            footer += f"  |  sha256 {content_sha256[:12]}"
+        footer = ctl["footer"]
         canvas.drawString(12 * mm, 7 * mm, footer)
         canvas.drawRightString(size[0] - 12 * mm, 7 * mm, f"page {doc.page}")
-        if not approved:
+        if ctl["watermark"]:
             canvas.setFillColor(colors.Color(0.8, 0, 0, alpha=0.18))
             canvas.setFont("Helvetica-Bold", 72)
             canvas.translate(size[0] / 2, size[1] / 2)
             canvas.rotate(30)
-            canvas.drawCentredString(0, 0, "NOT APPROVED")
+            canvas.drawCentredString(0, 0, ctl["watermark"])
         canvas.restoreState()
 
     doc = SimpleDocTemplate(str(p), pagesize=size, leftMargin=12 * mm, rightMargin=12 * mm,
@@ -100,8 +120,8 @@ def write_traveler(d: Draft, path: str | Path, shop: ShopConfig | None = None, u
         ("SPAN", (0, 0), (1, 0)), ("SPAN", (0, 3), (2, 3)),
         ("BOX", (0, 0), (-1, -1), 0.8, colors.black), ("INNERGRID", (0, 1), (-1, -1), 0.3, colors.grey),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("BACKGROUND", (0, 3), (-1, 3), colors.white if approved else colors.Color(1, 0.9, 0.6)),
-        ("TEXTCOLOR", (0, 3), (-1, 3), colors.black if approved else colors.Color(0.75, 0, 0)),
+        ("BACKGROUND", (0, 3), (-1, 3), colors.white if approved and not superseded else colors.Color(1, 0.9, 0.6)),
+        ("TEXTCOLOR", (0, 3), (-1, 3), colors.black if approved and not superseded else colors.Color(0.75, 0, 0)),
     ]))
 
     cols = ["Op", "Work center", "Operation", "Setup\nmin", "Run\nmin/pt", "Lot\nhrs", "Checks\n(balloons)",

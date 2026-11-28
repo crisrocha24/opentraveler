@@ -27,7 +27,7 @@ from pathlib import Path
 from mfgr.model import Draft, ShopConfig
 
 from . import units as U
-from ._common import approval_stamp, balloons, char_number, outside_ops
+from ._common import PrintInfo, approval_stamp, balloons, char_number, outside_ops
 
 FORM3_COLUMNS = (
     "5. Char. No.", "6. Reference Location", "7. Characteristic Designator", "8. Requirement",
@@ -99,12 +99,18 @@ def _judge(req: U.Requirement, value) -> str:
 
 def build_forms(d: Draft, shop: ShopConfig | None = None, units: U.Units = "mm",
                 header: FaiHeader | None = None, results: dict[str, object] | None = None,
-                content_sha256: str | None = None) -> FaiForms:
+                content_sha256: str | None = None, printed: PrintInfo | None = None) -> FaiForms:
     h = header or FaiHeader()
     results = results or {}
+    printed = printed or PrintInfo()
     approved, stamp = approval_stamp(d, content_sha256)
     warnings: list[str] = []
-    if not approved:
+    superseded = printed.superseded_text()
+    if superseded:
+        stamp = f"{superseded}. {stamp}"
+        approved = False  # a superseded plan is not the plan to inspect against
+        warnings.append(superseded)
+    elif not approved:
         warnings.append(stamp)
 
     part = d.part
@@ -134,6 +140,7 @@ def build_forms(d: Draft, shop: ShopConfig | None = None, units: U.Units = "mm",
         ("24. Customer approval", ""),
         ("25. Date", ""),
         ("Engineering approval of the plan", stamp),
+        ("Exported", printed.line()),
     ]
 
     form2: list[list[str]] = []

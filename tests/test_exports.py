@@ -212,3 +212,38 @@ def test_export_all(tmp_path):
     res = export_all(make_draft(), tmp_path, SHOP, "mm")
     assert set(res) == {"fai_xlsx", "fai_csv", "traveler", "qif", "quote"}
     assert all(p.is_file() for ps in res.values() for p in ps)
+
+
+# ---------- print control (G048) ----------
+
+def test_traveler_control_text_print_and_superseded():
+    from mfgr.exports import PrintInfo
+
+    d = make_draft()
+    ctl = traveler.control_text(d, PrintInfo("j.lead", "2026-11-28T09:00:00Z"), "ef" * 32)
+    assert ctl["approved"] and ctl["watermark"] is None
+    assert ctl["footer"].endswith("printed 2026-11-28T09:00:00Z by j.lead") and "efefefefefef" in ctl["footer"]
+    ctl = traveler.control_text(d, PrintInfo("j.lead", "t", superseded_by="d1-r2"))
+    assert ctl["watermark"] == "SUPERSEDED" and ctl["stamp"].startswith("SUPERSEDED by d1-r2 - DO NOT USE")
+    # superseded wins over not approved
+    ctl = traveler.control_text(make_draft(DraftStatus.in_review), PrintInfo(superseded_by="d1-r2"))
+    assert ctl["watermark"] == "SUPERSEDED"
+    assert traveler.control_text(make_draft(DraftStatus.drafted))["watermark"] == "NOT APPROVED"
+
+
+def test_traveler_superseded_pdf_renders(tmp_path):
+    from mfgr.exports import PrintInfo
+
+    p = traveler.write_traveler(make_draft(), tmp_path / "t.pdf", SHOP,
+                                printed=PrintInfo("j.lead", "t", superseded_by="d1-r2"))
+    assert p.read_bytes()[:5] == b"%PDF-"
+
+
+def test_as9102_print_row_and_superseded():
+    from mfgr.exports import PrintInfo
+
+    f = as9102.build_forms(make_draft(), SHOP, printed=PrintInfo("q.insp", "2026-11-28T09:00:00Z"))
+    assert dict(f.form1)["Exported"] == "printed 2026-11-28T09:00:00Z by q.insp" and f.approved
+    f = as9102.build_forms(make_draft(), SHOP, printed=PrintInfo("q.insp", "t", superseded_by="d1-r2"))
+    assert not f.approved and f.warnings[0] == "SUPERSEDED by d1-r2 - DO NOT USE"
+    assert f.stamp.startswith("SUPERSEDED")
