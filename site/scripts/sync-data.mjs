@@ -2,7 +2,7 @@
 // written by real runs; where a run has not happened yet, a placeholder file with
 // the same shape is used and the page says so.
 import { execSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +26,8 @@ writeFileSync(join(data, 'build.json'), JSON.stringify({ commit, date: new Date(
 // drawing checker gate (site/scripts/drawings-status.mjs writes it from docs/reviews/round-N.md)
 const drawingFile = join(repo, 'docs', 'status', 'drawings.json');
 const drawingStatus = existsSync(drawingFile) ? readJson(drawingFile) : null;
+// start clean, so a sheet published by an earlier build never lingers
+rmSync(join(pub, 'drawings'), { recursive: true, force: true });
 
 // hero parts: metadata, renders, and any pipeline outputs that exist
 const heroDir = join(repo, 'examples', 'hero');
@@ -57,10 +59,11 @@ if (existsSync(heroDir)) {
     if (existsSync(join(out, 'outline.json'))) { copy(join(out, 'outline.json'), join(pub, 'hero', `${id}.outline.json`)); item.outline = `hero/${id}.outline.json`; }
     else item.outline = null;
     // a drawing sheet is published only when docs/status/drawings.json lists it as passed
-    const pass = drawingStatus?.passed?.find((d) => d.sheet === id || d.part_number === meta.part_number);
+    // nothing is published while the status is on hold (a checker round failed the sheets)
+    const pass = drawingStatus?.hold ? null : drawingStatus?.passed?.find((d) => d.sheet === id || d.part_number === meta.part_number);
     if (pass?.svg && existsSync(join(repo, pass.svg))) { copy(join(repo, pass.svg), join(pub, 'drawings', `${id}.svg`)); item.drawing = `drawings/${id}.svg`; }
     const chk = drawingStatus?.sheets?.find((d) => d.sheet === id || d.part_number === meta.part_number);
-    item.drawingCheck = drawingStatus ? { round: drawingStatus.round, date: drawingStatus.date, checked: !!chk, passed: !!item.drawing } : null;
+    item.drawingCheck = drawingStatus ? { round: drawingStatus.round, date: drawingStatus.date ?? null, checked: !!chk, passed: !!item.drawing, status: chk?.status ?? null } : null;
     parts.push(item);
   }
 }
@@ -84,7 +87,7 @@ const pipeline = {
   date: existsSync(siteJson) ? readJson(siteJson).date ?? null : null,
   soak: existsSync(soakFile) ? readJson(soakFile) : null,
   carbon: existsSync(carbonFile) ? readJson(carbonFile) : null,
-  drawings: drawingStatus ? { round: drawingStatus.round, date: drawingStatus.date, source: drawingStatus.source, rule: drawingStatus.rule, checked: drawingStatus.checked, passed: drawingStatus.passed.length } : null,
+  drawings: drawingStatus ? { hold: !!drawingStatus.hold, status: drawingStatus.status ?? null, round: drawingStatus.round, date: drawingStatus.date ?? null, source: drawingStatus.source ?? null, checklist: drawingStatus.checklist ?? 'docs/drawing-checklist.md', rule: drawingStatus.rule, checked: drawingStatus.checked, passed: drawingStatus.hold ? 0 : drawingStatus.passed.length } : null,
 };
 // screenshots from real runs (docs/media) for the site
 const media = join(repo, 'docs', 'media');

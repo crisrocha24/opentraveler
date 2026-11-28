@@ -17,7 +17,7 @@ const cols = 8, rows = 6;
 const letters = 'ABCDEF';
 const tol = (part.tolerances ?? []).slice(0, 4);
 const chk = part.drawingCheck;
-const last = chk && chk.checked ? `Last check: round ${chk.round}, ${chk.date}` : 'Not checked yet';
+const last = chk && chk.checked ? `Checker round ${chk.round}${chk.date ? `, ${chk.date}` : ''}${chk.status ? ` · ${chk.status}` : ''}` : 'Not checked yet';
 ---
 <figure class:list={['sheet-svg', 'recolor', { animate }]} data-real={svg ? '1' : '0'}>
   {svg ? (
@@ -63,7 +63,7 @@ const last = chk && chk.checked ? `Last check: round ${chk.round}, ${chk.date}` 
   {!svg && (
     <div class="ipov" role="note">
       <span class="t mono"><i aria-hidden="true"></i>Drawing in progress</span>
-      <span class="x">Published here after it passes the drawing checker: 0 critical, 0 major, at most 2 minor findings.</span>
+      <span class="x">Published here after a hostile checker passes it at full size: 0 critical, 0 major, at most 2 minor findings.</span>
       <span class="l mono">{last}</span>
     </div>
   )}

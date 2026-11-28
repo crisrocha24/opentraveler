@@ -16,6 +16,11 @@ const rounds = existsSync(dir)
   : [];
 const out = join(repo, 'docs', 'status', 'drawings.json');
 if (!rounds.length) { console.log('drawings-status: no docs/reviews/round-N.md'); process.exit(0); }
+// a hold set by hand (no sheet published until a new passing list) is kept unless --force
+if (existsSync(out) && JSON.parse(readFileSync(out, 'utf8')).hold && !process.argv.includes('--force')) {
+  console.log('drawings-status: docs/status/drawings.json is on hold; not overwritten (use --force)');
+  process.exit(0);
+}
 const [file, round] = rounds[0];
 const rel = `docs/reviews/${file}`;
 const md = readFileSync(join(dir, file), 'utf8');

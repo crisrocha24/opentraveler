@@ -41,7 +41,7 @@ const release: any = (story as any).release;
 const carbon: any = P.carbon && P.carbon.hero?.part_number === part?.part_number ? P.carbon : null;
 const nDrawn = hero.filter((p: any) => p.drawing).length;
 const showcase = [
-  { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.', state: nDrawn ? `${nDrawn} of ${hero.length} sheets published` : 'in progress: sheets publish once they pass the checker' },
+  { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.', state: nDrawn ? `${nDrawn} of ${hero.length} sheets published` : 'in progress (checker review)' },
   { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.', state: timesReady ? 'drafted' : 'in progress: times in calibration' },
   { key: 'Inspection plan', id: 'spindle_shaft', text: 'Characteristics with nominal, tolerance, gauge and sampling.', state: 'drafted; counts under review' },
 ].map((s) => ({ ...s, part: hero.find((p: any) => p.id === s.id) }));
