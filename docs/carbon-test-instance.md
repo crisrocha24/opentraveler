@@ -119,6 +119,10 @@ migrations are missing, or when no company exists. They cover:
 
 ## How DbBackend writes (Carbon invariants it keeps)
 
+Driver: pg8000 (BSD). `DbBackend.read_back` returns the same shape as `HttpBackend.read_back`,
+so `mfgr.carbon.release.release` and `mfgr.carbon.queue.release_via_queue` drive either backend,
+and both use the queue's `diff_readback`.
+
 **General rules**
 - Every row gets `companyId` plus `createdBy`/`updatedBy`.
 - The table defaults generate the ids.

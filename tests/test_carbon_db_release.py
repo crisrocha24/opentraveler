@@ -44,10 +44,14 @@ def backend():
     dsn = env.get("CARBON_DSN")
     if not dsn:
         pytest.skip("Carbon test instance not configured (no CARBON_DSN / testbench/carbon/.env)")
-    psycopg = pytest.importorskip("psycopg")
+    from mfgr.carbon.db_backend import connect
+
     try:
-        with psycopg.connect(dsn, connect_timeout=5) as c:
-            ok = c.execute("SELECT to_regclass('public.\"makeMethod\"') IS NOT NULL").fetchone()[0]
+        c = connect(dsn, timeout=5)
+        try:
+            ok = c.run("SELECT to_regclass('public.\"makeMethod\"') IS NOT NULL")[0][0]
+        finally:
+            c.close()
     except Exception as e:
         pytest.skip(f"Carbon Postgres not reachable: {e}")
     if not ok:
@@ -138,7 +142,7 @@ def make_draft(pn: str, ops=ROUTING_A, chars=CHARS_A, rev="A") -> Draft:
 
 def counts(b, item_id: str) -> dict[str, int]:
     q = b._q
-    with b.conn.transaction():
+    with b.tx():
         return {
             "items": q('SELECT count(*) AS n FROM "item" i JOIN "item" j ON j."readableId" = i."readableId" '
                        'AND j."revision" = i."revision" AND j."companyId" = i."companyId" AND j."type" = i."type" '
@@ -174,11 +178,17 @@ def test_release_creates_active_records_and_empty_diff(backend):
     assert r.readback_diff == []
     assert len(r.carbon_operation_ids) == len(ROUTING_A)
     rb = backend.read_back(r.carbon_item_id)
-    assert rb["make_method"]["status"] == "Active"
+    assert rb["make_method_id"] == r.carbon_make_method_id
     assert [o["seq"] for o in rb["operations"]] == [10, 20, 30, 40]
+    assert [o["mfgr_work_center_id"] for o in rb["operations"]] == ["T-SAW", "T-VMC", "T-DEB", "T-INS"]
     assert rb["operations"][3]["operation_type"] == "Inspection"
-    assert rb["operations"][3]["inspection_plan_id"] == r.carbon_inspection_plan_id
-    assert [c["id"] for c in rb["inspection_plan"]["characteristics"]] == ["C001", "C002", "C003"]
+    assert rb["operations"][3]["inspection_document_id"] == r.carbon_inspection_plan_id
+    assert [c["id"] for c in rb["characteristics"]] == ["C001", "C002", "C003"]
+    assert [c["gauge"] for c in rb["characteristics"]] == ["caliper", "pin gauge", "CMM"]
+    assert rb["characteristics"][0]["sampling"]["samplingPlanType"] == "First"
+    assert rb["characteristics"][1]["sampling"]["samplingPercentage"] == pytest.approx(20.0)
+    import json
+    json.dumps(rb)  # the queue stores read-backs as JSON
     c = counts(backend, r.carbon_item_id)
     assert c["items"] == 1 and c["active_methods"] == 1 and c["active_plans"] == 1
     assert c["work_centers"] == 4 and c["processes"] == 4
@@ -224,12 +234,13 @@ def test_changed_routing_replaces_the_old_one(backend):
     assert r2.carbon_make_method_id != r1.carbon_make_method_id  # new version, old one untouched
     rb = backend.read_back(r2.carbon_item_id)
     assert [o["seq"] for o in rb["operations"]] == [10, 20, 25, 40]
-    assert [c["id"] for c in rb["inspection_plan"]["characteristics"]] == ["C001", "C002"]
-    assert rb["inspection_plan"]["characteristics"][0]["plus"] == pytest.approx(0.05)
+    assert [c["id"] for c in rb["characteristics"]] == ["C001", "C002"]
+    assert rb["characteristics"][0]["plus"] == pytest.approx(0.05)
+    assert rb["characteristics"][0]["sampling"]["samplingPlanType"] == "All"
     c = counts(backend, r2.carbon_item_id)
     assert c["methods"] == 2 and c["active_methods"] == 1
     assert c["plans"] == 2 and c["active_plans"] == 1
-    with backend.conn.transaction():
+    with backend.tx():
         old = backend._q('SELECT "status" FROM "makeMethod" WHERE "id" = %s', (r1.carbon_make_method_id,))
         old_ops = backend._q('SELECT count(*) AS n FROM "methodOperation" WHERE "makeMethodId" = %s',
                              (r1.carbon_make_method_id,))
@@ -274,3 +285,17 @@ def test_100_releases(backend):
         assert c["items"] == 1 and c["methods"] == 2 and c["active_methods"] == 1, (pn, c)
         assert c["operations"] == len(ROUTING_A) + len(ROUTING_B), (pn, c)
         assert c["plans"] == 2 and c["active_plans"] == 1, (pn, c)
+
+
+def test_queue_release_with_db_backend(backend, tmp_path):
+    """The durable queue drives DbBackend the same way it drives HttpBackend."""
+    from mfgr.carbon.queue import ReleaseQueue, release_via_queue
+
+    q = ReleaseQueue(str(tmp_path / "q.sqlite"))
+    d = make_draft(f"TB-{RUN}-006")
+    r1 = release_via_queue(q, backend, d, SHOP)
+    assert r1.ok, (r1.error, r1.readback_diff)
+    c1 = counts(backend, r1.carbon_item_id)
+    r2 = _release(d, backend)  # synchronous path sees it as already released
+    assert r2.ok and counts(backend, r1.carbon_item_id) == c1
+    assert r2.carbon_make_method_id == r1.carbon_make_method_id

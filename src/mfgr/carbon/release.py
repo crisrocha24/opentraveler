@@ -1,134 +1,57 @@
-"""Release an approved draft into Carbon and prove it landed.
+"""Release an approved draft into Carbon and prove it landed (synchronous path).
 
-``release(draft, backend, shop=...)`` runs the backend steps in Carbon's order
-(shop -> part -> Draft method -> operations -> inspection plan -> activate last),
-then reads the records back and diffs them against the draft. An empty diff is
-the only success.
+``release(draft, backend, shop=None)`` runs the same steps, in the same order,
+as the durable queue (:data:`mfgr.carbon.queue.STEPS`):
 
-Idempotent: before writing anything it reads back what Carbon already holds for
-the part. If that already equals the draft, nothing is written and the existing
-ids are returned. A changed draft goes into a new Draft method version, which
-then replaces the Active one (the old version is archived, not edited).
+    ensure_shop -> upsert_part -> check_current -> draft_make_method
+    -> replace_inspection_plan -> replace_operations -> activate (last) -> read_back
+
+then diffs the read-back against the draft with the queue's own
+:func:`~mfgr.carbon.queue.diff_readback` (plus two structural checks). An empty
+diff is the only success. It works with any :class:`CarbonBackend` whose
+``read_back`` has the HttpBackend shape (HttpBackend, DbBackend).
+
+Idempotent: ``check_current`` reads what Carbon has live; if that already equals
+the draft, no writing step runs. A changed draft goes into a new Draft method
+version that then replaces the Active one (the old version is archived, not
+edited).
+
+Use :func:`mfgr.carbon.queue.release_via_queue` when a release must survive a
+crash mid-way; this function is the in-process equivalent without the queue.
 """
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from mfgr.carbon.base import CarbonBackend
+from mfgr.carbon.queue import diff_readback
 from mfgr.model import Draft, DraftStatus, ReleaseResult, ShopConfig
 
 RELEASABLE = {DraftStatus.approved, DraftStatus.releasing, DraftStatus.released}
-FLOAT_TOL = 1e-6
 
 
-def _close(a: Any, b: Any) -> bool:
-    if a is None or b is None:
-        return a is None and b is None
-    return math.isclose(float(a), float(b), rel_tol=FLOAT_TOL, abs_tol=FLOAT_TOL)
-
-
-def expected(draft: Draft) -> dict:
-    """The draft in the same normalized shape as ``CarbonBackend.read_back``."""
-    return {
-        "item": {
-            "part_number": draft.part.part_number,
-            "revision": draft.part.revision,
-            "name": (draft.part.description or draft.part.part_number).strip(),
-        },
-        "operations": [
-            {
-                "seq": op.seq,
-                "work_center_id": op.work_center_id,
-                "process_id": op.process_id,
-                "description": op.description,
-                "setup_min": op.setup_min,
-                "run_min_per_part": op.run_min_per_part,
-                "machine_min_per_part": op.machine_min_per_part,
-                "feature_ids": list(op.feature_ids),
-                "inspection_characteristic_ids": list(op.inspection_characteristic_ids),
-            }
-            for op in sorted(draft.routing.operations, key=lambda o: o.seq)
-        ],
-        "characteristics": [
-            {
-                "id": c.id,
-                "description": c.description,
-                "nominal": c.nominal,
-                "plus": c.plus,
-                "minus": c.minus,
-                "unit": c.unit,
-                "gauge": c.gauge,
-                "sampling": {"kind": c.sampling.kind,
-                             "n": c.sampling.n if c.sampling.kind == "every_n" else None,
-                             "aql": c.sampling.aql if c.sampling.kind == "aql" else None},
-            }
-            for c in draft.inspection.characteristics
-        ],
-    }
-
-
-def diff(draft: Draft, readback: dict) -> list[str]:
-    """Human-readable differences between the draft and Carbon's read-back. Empty == identical."""
-    want = expected(draft)
-    out: list[str] = []
-    item = readback.get("item") or {}
-    for k, v in want["item"].items():
-        if item.get(k) != v:
-            out.append(f"item.{k}: carbon={item.get(k)!r} draft={v!r}")
-
-    mm = readback.get("make_method")
-    if not mm or mm.get("status") != "Active":
-        out.append(f"make_method: no Active version (carbon={mm!r})")
-
-    have_ops = readback.get("operations") or []
-    if len(have_ops) != len(want["operations"]):
-        out.append(f"operations: carbon has {len(have_ops)}, draft has {len(want['operations'])}")
-    for i, (h, w) in enumerate(zip(have_ops, want["operations"])):
-        tag = f"op[{i}] seq {w['seq']}"
-        for k, v in w.items():
-            hv = h.get(k)
-            same = _close(hv, v) if k.endswith("_min") or k.endswith("_per_part") else hv == v
-            if not same:
-                out.append(f"{tag}.{k}: carbon={hv!r} draft={v!r}")
-        if h.get("operation_type") == "Inspection":
-            plan = readback.get("inspection_plan") or {}
-            if not h.get("inspection_plan_id") or h.get("inspection_plan_id") != plan.get("carbon_id"):
-                out.append(f"{tag}: inspection operation not linked to the Active inspection plan")
-
-    plan = readback.get("inspection_plan")
-    have_chars = (plan or {}).get("characteristics") or []
-    if plan is None or plan.get("status") != "Active":
-        out.append("inspection_plan: no Active version")
-    if len(have_chars) != len(want["characteristics"]):
-        out.append(f"characteristics: carbon has {len(have_chars)}, draft has {len(want['characteristics'])}")
-    for h, w in zip(have_chars, want["characteristics"]):
-        tag = f"char {w['id']}"
-        for k in ("id", "description", "unit"):
-            if h.get(k) != w[k]:
-                out.append(f"{tag}.{k}: carbon={h.get(k)!r} draft={w[k]!r}")
-        for k in ("nominal", "plus", "minus"):
-            if not _close(h.get(k), w[k]):
-                out.append(f"{tag}.{k}: carbon={h.get(k)!r} draft={w[k]!r}")
-        if (h.get("gauge") or "").lower() != w["gauge"].lower():
-            out.append(f"{tag}.gauge: carbon={h.get('gauge')!r} draft={w['gauge']!r}")
-        hs, ws = h.get("sampling") or {}, w["sampling"]
-        if hs.get("kind") != ws["kind"] or hs.get("n") != ws["n"] or not _close(hs.get("aql"), ws["aql"]):
-            out.append(f"{tag}.sampling: carbon={hs!r} draft={ws!r}")
+def diff(draft: Draft, readback: dict, wc_map: dict[str, str]) -> list[str]:
+    """Differences between the draft and Carbon's read-back. Empty == identical."""
+    out = diff_readback(draft, readback, wc_map)
+    seqs = [o.get("seq") for o in readback.get("operations") or []]
+    want = sorted(o.seq for o in draft.routing.operations)
+    if seqs != want and not out:
+        out.append(f"operation order {seqs} != {want}")
+    plan_id = readback.get("inspection_plan_id")
+    for o in readback.get("operations") or []:
+        if o.get("operation_type") == "Inspection" and (
+            not o.get("inspection_document_id") or o.get("inspection_document_id") != plan_id
+        ):
+            out.append(f"op {o.get('seq')}: inspection operation not linked to the Active inspection plan")
     return out
-
-
-def _ids(readback: dict) -> tuple[str | None, list[str], str | None]:
-    mm = readback.get("make_method") or {}
-    plan = readback.get("inspection_plan") or {}
-    return mm.get("carbon_id"), [o["carbon_id"] for o in readback.get("operations") or []], plan.get("carbon_id")
 
 
 def preflight(draft: Draft, shop: ShopConfig | None) -> list[str]:
     """Reasons the draft must not be released yet. Empty == releasable."""
     errs: list[str] = []
-    if draft.status not in RELEASABLE:
+    retry = draft.status == DraftStatus.failed and draft.approved_by
+    if draft.status not in RELEASABLE and not retry:
         errs.append(f"draft status is {draft.status.value}; only an approved draft is released")
     if draft.routing.questions:
         errs.append("routing has open questions: " + "; ".join(draft.routing.questions))
@@ -151,54 +74,78 @@ def preflight(draft: Draft, shop: ShopConfig | None) -> list[str]:
     return errs
 
 
+def _shop_for(backend: CarbonBackend, shop: ShopConfig | None) -> ShopConfig | None:
+    if shop is not None:
+        return shop
+    shop = getattr(backend, "shop", None)
+    if shop is not None:
+        return shop
+    try:
+        from mfgr.pipeline import load_shop
+
+        return load_shop()
+    except Exception:  # noqa: BLE001 - reported by preflight as "no shop config"
+        return None
+
+
 def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None) -> ReleaseResult:
-    shop = shop if shop is not None else getattr(backend, "shop", None)
+    shop = _shop_for(backend, shop)
     res = ReleaseResult(draft_id=draft.id, ok=False)
     errs = preflight(draft, shop)
     if errs:
         res.error = "; ".join(errs)
         return res
+    hook = getattr(backend, "set_release_context", None)
+    calls = 0
+    out: dict[str, Any] = {}
     step = "ensure_shop"
     try:
-        wc_map = backend.ensure_shop(shop)
-        res.calls += 1
+        if hook is not None:
+            hook(draft_id=draft.id, shop=shop, inspection_plan_id=None)
+        wc_map = backend.ensure_shop(shop); calls += 1
         step = "upsert_part"
-        item_id = backend.upsert_part(draft.part)
-        res.calls += 1
+        item_id = backend.upsert_part(draft.part); calls += 1
         res.carbon_item_id = item_id
 
-        step = "read_back (before)"
-        before = backend.read_back(item_id)
-        res.calls += 1
-        if not diff(draft, before):
-            res.carbon_make_method_id, res.carbon_operation_ids, res.carbon_inspection_plan_id = _ids(before)
-            res.ok = True
+        step = "check_current"
+        live = backend.read_back(item_id); calls += 1
+        if "make_method_id" not in live:
+            # Not the HttpBackend read-back shape (e.g. the API's in-memory demo backend):
+            # its own simple sequence knows how to compare it. Every step is idempotent.
+            from mfgr.api.carbon import basic_release
+
+            return basic_release(draft, backend, shop)
+        if live.get("make_method_id") and not diff(draft, live, wc_map):
+            res.carbon_make_method_id = live.get("make_method_id")
+            res.carbon_operation_ids = list(live.get("operation_ids") or [])
+            res.carbon_inspection_plan_id = live.get("inspection_plan_id")
+            res.calls, res.ok = calls, True
             return res
 
         step = "draft_make_method"
-        mm_id = backend.draft_make_method(item_id)
-        res.calls += 1
-        res.carbon_make_method_id = mm_id
+        mm_id = backend.draft_make_method(item_id); calls += 1
+        step = "replace_inspection_plan"
+        plan_id = backend.replace_inspection_plan(item_id, list(draft.inspection.characteristics)); calls += 1
+        if hook is not None:
+            hook(draft_id=draft.id, shop=shop, inspection_plan_id=plan_id)
         step = "replace_operations"
         ops = sorted(draft.routing.operations, key=lambda o: o.seq)
-        res.carbon_operation_ids = backend.replace_operations(mm_id, ops, wc_map)
-        res.calls += 1
-        step = "replace_inspection_plan"
-        plan_id = backend.replace_inspection_plan(item_id, list(draft.inspection.characteristics))
-        res.calls += 1
-        res.carbon_inspection_plan_id = plan_id
+        out["op_ids"] = backend.replace_operations(mm_id, ops, wc_map); calls += 1
         step = "activate"
-        backend.activate(mm_id, plan_id)
-        res.calls += 1
+        backend.activate(mm_id, plan_id); calls += 1
         step = "read_back"
-        after = backend.read_back(item_id)
-        res.calls += 1
+        after = backend.read_back(item_id); calls += 1
     except Exception as e:  # surfaced to the reviewer, never swallowed
+        res.calls = calls
         res.error = f"{step}: {type(e).__name__}: {e}"
         return res
 
-    res.readback_diff = diff(draft, after)
+    res.calls = calls
+    res.carbon_make_method_id = after.get("make_method_id")
+    res.carbon_operation_ids = list(after.get("operation_ids") or out.get("op_ids") or [])
+    res.carbon_inspection_plan_id = after.get("inspection_plan_id")
+    res.readback_diff = diff(draft, after, wc_map)
     res.ok = not res.readback_diff
     if not res.ok:
-        res.error = "Carbon read-back differs from the draft"
+        res.error = f"read-back differs from the draft ({len(res.readback_diff)} differences)"
     return res
