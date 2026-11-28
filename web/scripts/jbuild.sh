@@ -23,7 +23,7 @@ npm run -s build > /tmp/mfgr-web-build.log 2>&1 && echo BUILD_API_OK || { tail -
 npm run -s build:mock 2>&1 | tail -8
 echo BUILD_MOCK_OK
 if [ "$MODE" = serve ]; then
-  old=$(cat /tmp/mfgr-web-preview.pid 2>/dev/null || true)
+  old=$(ss -ltnp 'sport = :5180' | grep -o 'pid=[0-9]*' | cut -d= -f2 | head -1)
   [ -n "$old" ] && kill "$old" 2>/dev/null || true
   nohup setsid npx vite preview --host 0.0.0.0 --port 5180 --strictPort > /tmp/mfgr-web-preview.log 2>&1 < /dev/null &
   echo $! > /tmp/mfgr-web-preview.pid
