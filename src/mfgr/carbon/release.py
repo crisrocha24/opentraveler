@@ -31,8 +31,21 @@ from mfgr.model import Draft, DraftStatus, ReleaseResult, ShopConfig
 RELEASABLE = {DraftStatus.approved, DraftStatus.releasing, DraftStatus.released}
 
 
+CARBON_TIME_DP = 2  # methodOperation setupTime/laborTime/machineTime are NUMERIC(.., 2)
+
+
+def at_carbon_precision(draft: Draft) -> Draft:
+    """The draft as Carbon can store it: operation times rounded to Carbon's scale, so a
+    3-decimal estimate is not reported as a read-back difference (or a needless new version)."""
+    ops = [o.model_copy(update={f: round(getattr(o, f), CARBON_TIME_DP)
+                                for f in ("setup_min", "run_min_per_part", "machine_min_per_part")})
+           for o in draft.routing.operations]
+    return draft.model_copy(update={"routing": draft.routing.model_copy(update={"operations": ops})})
+
+
 def diff(draft: Draft, readback: dict, wc_map: dict[str, str]) -> list[str]:
     """Differences between the draft and Carbon's read-back. Empty == identical."""
+    draft = at_carbon_precision(draft)
     out = diff_readback(draft, readback, wc_map)
     seqs = [o.get("seq") for o in readback.get("operations") or []]
     want = sorted(o.seq for o in draft.routing.operations)

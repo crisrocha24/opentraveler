@@ -107,6 +107,11 @@ def main(name: str) -> int:
                                         "approved_by": "testbench/release_hero.py"})
     with DbBackend(dsn()) as be:
         r = release(approved, be, shop=shop)
+        with be.tx():
+            scales = be._q("SELECT column_name, numeric_precision, numeric_scale FROM "
+                           "information_schema.columns WHERE table_name = 'methodOperation' AND "
+                           "column_name IN ('setupTime', 'laborTime', 'machineTime')")
+        print("Carbon time columns:", scales)
     print(json.dumps({"ok": r.ok, "part_number": part.part_number, "item_id": r.carbon_item_id,
                       "make_method_id": r.carbon_make_method_id,
                       "inspection_plan_id": r.carbon_inspection_plan_id,
