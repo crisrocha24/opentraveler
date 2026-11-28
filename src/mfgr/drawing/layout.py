@@ -1,0 +1,456 @@
+"""Decide WHERE annotations go: rows of linear dimensions stacked outward,
+ordinate groups with jogged leaders, leader callouts and balloons placed by a
+collision search against everything already on the sheet."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from .annotate import Ann
+from .sheet import (CENTER, DIMS, HIDDEN, TEXT, VISIBLE, Circle, Line, Poly, Rect, Sheet, Text, arrowhead,
+                    rect_inflate, rects_overlap, seg_hits_rect, text_width)
+from .views import View
+
+TS = 3.5  # dimension text size (mm)
+ARROW = 3.0
+EXT_GAP = 1.5
+EXT_OVER = 2.0
+FIRST_ROW = 10.0
+ROW_GAP = 4.5
+BALLOON_R = 3.6
+BALLOON_TS = 3.2
+LINE_H = 1.55 * TS
+
+
+def seg_cross(a, b) -> bool:
+    (x1, y1, x2, y2), (x3, y3, x4, y4) = a, b
+
+    def orient(ax, ay, bx, by, cx, cy):
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+    d1 = orient(x3, y3, x4, y4, x1, y1)
+    d2 = orient(x3, y3, x4, y4, x2, y2)
+    d3 = orient(x1, y1, x2, y2, x3, y3)
+    d4 = orient(x1, y1, x2, y2, x4, y4)
+    return (d1 * d2 < -1e-9) and (d3 * d4 < -1e-9)
+
+
+@dataclass
+class Placed:
+    ann: Ann
+    texts: list[Text] = field(default_factory=list)
+    balloons: list[tuple[int, float, float]] = field(default_factory=list)  # number, cx, cy
+
+
+class Layout:
+    def __init__(self, sheet: Sheet, frame: Rect, keepouts: list[Rect], balloon_no: dict[str, int]):
+        self.sheet = sheet
+        self.frame = frame
+        self.rects: list[tuple[Rect, str]] = [(r, "keepout") for r in keepouts]
+        self.segs: list[tuple[tuple[float, float, float, float], str]] = []
+        self.leaders: list[tuple[float, float, float, float]] = []
+        self.placed: dict[str, Placed] = {}
+        self.balloon_no = balloon_no
+        self.problems: list[str] = []
+
+    # ---------- registry ----------
+    def line(self, x1, y1, x2, y2, owner, layer=DIMS, style="thin", register=True):
+        self.sheet.add(Line(x1, y1, x2, y2, layer=layer, style=style, owner=owner))
+        if register:
+            self.segs.append(((x1, y1, x2, y2), owner))
+
+    def text(self, t: Text, register=True) -> Text:
+        self.sheet.add(t)
+        if register:
+            self.rects.append((t.bbox(), t.owner or ""))
+        return t
+
+    def free(self, r: Rect, pad: float = 0.8, ignore_owner: str | None = None, check_segs: bool = True) -> bool:
+        f = self.frame
+        if r[0] < f[0] + 1 or r[1] < f[1] + 1 or r[2] > f[2] - 1 or r[3] > f[3] - 1:
+            return False
+        rp = rect_inflate(r, pad)
+        for q, o in self.rects:
+            if ignore_owner is not None and o == ignore_owner:
+                continue
+            if rects_overlap(rp, q):
+                return False
+        if check_segs:
+            for s, o in self.segs:
+                if seg_hits_rect(*s, rp):
+                    return False
+        return True
+
+    # ---------- views ----------
+    def draw_view(self, v: View, hidden: bool = True) -> None:
+        own = f"view:{v.name}"
+        for pl in v.visible:
+            self.sheet.add(Poly([v.s(*p) for p in pl], layer=VISIBLE, style="visible", owner=own))
+        if hidden:
+            for pl in v.hidden:
+                self.sheet.add(Poly([v.s(*p) for p in pl], layer=HIDDEN, style="hidden", owner=own))
+        self.rects.append((v.sheet_rect(), own))
+
+    def centermark(self, v: View, cx: float, cy: float, r: float) -> None:
+        own = f"view:{v.name}"
+        x, y = v.s(cx, cy)
+        rs = r * v.scale
+        if rs < 0.5:
+            for dx, dy in ((1, 0), (0, 1)):
+                self.sheet.add(Line(x - 2 * dx, y - 2 * dy, x + 2 * dx, y + 2 * dy, layer=CENTER, style="thin", owner=own))
+            return
+        small = 1.2 if rs > 2.5 else 0.6
+        ext = rs + 2.5
+        for dx, dy in ((1, 0), (0, 1)):
+            self.sheet.add(Line(x - small * dx, y - small * dy, x + small * dx, y + small * dy, layer=CENTER,
+                                style="thin", owner=own))
+            for sgn in (1, -1):
+                a = small + 1.0
+                if ext > a + 0.5:
+                    self.sheet.add(Line(x + sgn * a * dx, y + sgn * a * dy, x + sgn * ext * dx, y + sgn * ext * dy,
+                                        layer=CENTER, style="thin", owner=own))
+
+    def centerline(self, v: View, p, q) -> None:
+        own = f"view:{v.name}"
+        (x1, y1), (x2, y2) = v.s(*p), v.s(*q)
+        L = math.hypot(x2 - x1, y2 - y1)
+        if L < 1e-6:
+            return
+        ux, uy = (x2 - x1) / L, (y2 - y1) / L
+        x1, y1, x2, y2 = x1 - 3 * ux, y1 - 3 * uy, x2 + 3 * ux, y2 + 3 * uy
+        self.sheet.add(Line(x1, y1, x2, y2, layer=CENTER, style="center", owner=own))
+
+    # ---------- linear dimensions ----------
+    def linear_side(self, v: View, side: str, anns: list[Ann], start: float = FIRST_ROW) -> float:
+        """Stack linear dims on one side of a view. Returns the outer extent (mm from the view edge)."""
+        if not anns:
+            return 0.0
+        rect = v.sheet_rect()
+        horiz = side in ("top", "bottom")
+        items = []
+        for a in anns:
+            s1, s2 = v.s(*a.p1), v.s(*a.p2)
+            k = 0 if horiz else 1
+            lo, hi = sorted((s1[k], s2[k]))
+            txt = a.text_lines()[0]
+            w = text_width(txt, TS)
+            nb = len(a.char_ids)
+            bw = nb * (2 * BALLOON_R + 1.0) if nb else 0.0
+            along_len = w if horiz else TS
+            if hi - lo >= along_len + 2 * ARROW + 2.0:
+                t_mid = (lo + hi) / 2
+                inside = True
+                ilo, ihi = lo, hi
+            else:
+                inside = False
+                t_mid = hi + ARROW + 1.5 + along_len / 2
+                ilo, ihi = lo - ARROW - 1.5, t_mid + along_len / 2
+            if horiz:
+                inner, outer = TS / 2, TS / 2 + (bw and 2 * BALLOON_R + 1.0)
+            else:
+                inner, outer = w / 2, w / 2 + bw
+            items.append(dict(a=a, s1=s1, s2=s2, lo=lo, hi=hi, txt=txt, w=w, inside=inside, t_mid=t_mid,
+                              ilo=ilo, ihi=ihi, inner=inner, outer=outer, rank=a.rank))
+        items.sort(key=lambda it: (it["rank"] >= 2, it["rank"], it["hi"] - it["lo"]))
+        rows: list[list[dict]] = []
+        first_outer_row = None
+        for it in items:
+            r0 = 0
+            if it["rank"] >= 2:
+                if first_outer_row is None:
+                    first_outer_row = len(rows)
+                r0 = first_outer_row
+            r = r0
+            while True:
+                if r >= len(rows):
+                    rows.append([])
+                if all(it["ihi"] + 2.0 < o["ilo"] or o["ihi"] + 2.0 < it["ilo"] for o in rows[r]):
+                    rows[r].append(it)
+                    break
+                r += 1
+        # row offsets
+        off = 0.0
+        prev_outer = None
+        for row in rows:
+            inner = max(i["inner"] for i in row)
+            outer = max(i["outer"] for i in row)
+            if prev_outer is None:
+                off = max(start, 6.0 + inner)
+            else:
+                off = off + prev_outer + ROW_GAP + inner
+            for it in row:
+                it["off"] = off
+            prev_outer = outer
+        extent = off + (prev_outer or 0.0)
+        for row in rows:
+            for it in row:
+                self._draw_linear(v, side, rect, it)
+        return extent
+
+    def _draw_linear(self, v: View, side: str, rect: Rect, it: dict) -> None:
+        a: Ann = it["a"]
+        own = a.id
+        horiz = side in ("top", "bottom")
+        sign = 1 if side in ("top", "right") else -1
+        edge = {"top": rect[3], "bottom": rect[1], "right": rect[2], "left": rect[0]}[side]
+        pos = edge + sign * it["off"]
+        # extension lines
+        for (sx, sy), r in ((it["s1"], a.r1), (it["s2"], a.r2)):
+            gap = r * v.scale + EXT_GAP
+            if horiz:
+                y0 = sy + sign * gap
+                if (pos - y0) * sign > 0:
+                    self.line(sx, y0, sx, pos + sign * EXT_OVER, own)
+            else:
+                x0 = sx + sign * gap
+                if (pos - x0) * sign > 0:
+                    self.line(x0, sy, pos + sign * EXT_OVER, sy, own)
+        lo, hi = it["lo"], it["hi"]
+
+        def P(along, across):
+            return (along, across) if horiz else (across, along)
+
+        t_mid = it["t_mid"]
+        along_len = it["w"] if horiz else TS
+        t_lo, t_hi = t_mid - along_len / 2 - 1.0, t_mid + along_len / 2 + 1.0
+        if it["inside"]:
+            self.line(*P(lo, pos), *P(t_lo, pos), own)
+            self.line(*P(t_hi, pos), *P(hi, pos), own)
+            self.sheet.add(arrowhead(P(lo, pos), P(-1, 0) if horiz else (0, -1), own))
+            self.sheet.add(arrowhead(P(hi, pos), P(1, 0) if horiz else (0, 1), own))
+        else:
+            self.line(*P(lo - ARROW - 1.5, pos), *P(lo, pos), own)
+            self.line(*P(lo, pos), *P(t_lo, pos), own)
+            self.sheet.add(arrowhead(P(lo, pos), (1, 0) if horiz else (0, 1), own))
+            self.sheet.add(arrowhead(P(hi, pos), (-1, 0) if horiz else (0, -1), own))
+        tx, ty = P(t_mid, pos)
+        t = self.text(Text(tx, ty, it["txt"], TS, layer=DIMS, anchor="middle", owner=own, kind="dim"))
+        pl = self.placed.setdefault(a.id, Placed(a))
+        pl.texts.append(t)
+        out = (0, sign) if horiz else (sign, 0)
+        self.balloons_for(a, t.bbox(), prefer=[out, (1, 0), (-1, 0), (-out[0], -out[1])])
+
+    # ---------- ordinates ----------
+    def ordinate_side(self, v: View, side: str, anns: list[Ann]) -> float:
+        if not anns:
+            return 0.0
+        rect = v.sheet_rect()
+        horiz = side in ("top", "bottom")  # x-ordinates (values along x)
+        sign = 1 if side in ("top", "right") else -1
+        edge = {"top": rect[3], "bottom": rect[1], "right": rect[2], "left": rect[0]}[side]
+        items = []
+        for a in anns:
+            sx, sy = v.s(*a.p1)
+            txt = a.text_lines()[0]
+            items.append(dict(a=a, sx=sx, sy=sy, x=(sx if horiz else sy), txt=txt, w=text_width(txt, TS)))
+        items.sort(key=lambda i: i["x"])
+        sp = TS + 1.8
+        nb_max = max(len(i["a"].char_ids) for i in items)
+        if nb_max:
+            sp = max(sp, 2 * BALLOON_R + 1.0)
+        place = [i["x"] for i in items]
+        for _ in range(3):
+            for k in range(1, len(place)):
+                place[k] = max(place[k], place[k - 1] + sp)
+            shift = sum(i["x"] - p for i, p in zip(items, place)) / len(place)
+            place = [p + shift for p in place]
+            for k in range(1, len(place)):
+                place[k] = max(place[k], place[k - 1] + sp)
+        j1, j2, j3 = 3.0, 7.0, 9.0
+        maxw = 0.0
+        for it, p in zip(items, place):
+            a: Ann = it["a"]
+            own = a.id
+            fx, fy = it["sx"], it["sy"]
+            gap = a.r1 * v.scale + EXT_GAP
+            if horiz:
+                y0 = fy + sign * gap
+                ya, yb, yc = edge + sign * j1, edge + sign * j2, edge + sign * j3
+                if (ya - y0) * sign > 0:
+                    self.line(fx, y0, fx, ya, own)
+                self.line(fx, ya, p, yb, own)
+                self.line(p, yb, p, yc, own)
+                t = Text(p, yc + sign * 1.0, it["txt"], TS, layer=DIMS, anchor="start" if sign > 0 else "end",
+                         rot=90, owner=own)
+            else:
+                x0 = fx + sign * gap
+                xa, xb, xc = edge + sign * j1, edge + sign * j2, edge + sign * j3
+                if (xa - x0) * sign > 0:
+                    self.line(x0, fy, xa, fy, own)
+                self.line(xa, fy, xb, p, own)
+                self.line(xb, p, xc, p, own)
+                t = Text(xc + sign * 1.0, p, it["txt"], TS, layer=DIMS, anchor="start" if sign > 0 else "end",
+                         owner=own)
+            self.text(t)
+            pl = self.placed.setdefault(a.id, Placed(a))
+            pl.texts.append(t)
+            maxw = max(maxw, it["w"])
+            out = (0, sign) if horiz else (sign, 0)
+            self.balloons_for(a, t.bbox(), prefer=[out])
+        return j3 + 1.0 + maxw + (nb_max * (2 * BALLOON_R + 1.0) if nb_max else 0.0)
+
+    # ---------- balloons ----------
+    def balloon_candidates(self, box: Rect, n: int, direction) -> Rect:
+        d = 2 * BALLOON_R
+        gap = 1.0
+        dx, dy = direction
+        cx = (box[0] + box[2]) / 2
+        cy = (box[1] + box[3]) / 2
+        if dx > 0:
+            x0 = box[2] + gap
+            return (x0, cy - BALLOON_R, x0 + n * (d + gap) - gap, cy + BALLOON_R)
+        if dx < 0:
+            x1 = box[0] - gap
+            return (x1 - n * (d + gap) + gap, cy - BALLOON_R, x1, cy + BALLOON_R)
+        w = n * (d + gap) - gap
+        if dy > 0:
+            return (cx - w / 2, box[3] + gap, cx + w / 2, box[3] + gap + d)
+        return (cx - w / 2, box[1] - gap - d, cx + w / 2, box[1] - gap)
+
+    def balloons_for(self, a: Ann, box: Rect, prefer) -> None:
+        ids = a.char_ids
+        if not ids:
+            return
+        n = len(ids)
+        dirs = list(prefer) + [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        chosen = None
+        for d in dirs:
+            r = self.balloon_candidates(box, n, d)
+            if self.free(r, pad=0.6):
+                chosen = r
+                break
+        if chosen is None:
+            chosen = self.balloon_candidates(box, n, dirs[0])
+            self.problems.append(f"balloons for {', '.join(ids)} overlap other content")
+        self.draw_balloons(a, ids, chosen)
+
+    def draw_balloons(self, a: Ann, ids: list[str], r: Rect) -> None:
+        d = 2 * BALLOON_R
+        pl = self.placed.setdefault(a.id, Placed(a))
+        for k, cid in enumerate(ids):
+            cx = r[0] + BALLOON_R + k * (d + 1.0)
+            cy = (r[1] + r[3]) / 2
+            no = self.balloon_no[cid]
+            own = f"{a.id}:b"
+            self.sheet.add(Circle(cx, cy, BALLOON_R, layer=TEXT, style="medium", owner=own))
+            t = Text(cx, cy, str(no), BALLOON_TS, layer=TEXT, anchor="middle", owner=own, kind="balloon")
+            self.sheet.add(t)
+            self.rects.append(((cx - BALLOON_R, cy - BALLOON_R, cx + BALLOON_R, cy + BALLOON_R), own))
+            pl.balloons.append((no, cx, cy))
+
+    # ---------- leader callouts ----------
+    ANGLES = [45, 135, -45, -135, 30, 150, -30, -150, 60, 120, -60, -120, 15, 165, -15, -165, 75, 105, -75, -105]
+
+    def callout(self, v: View, a: Ann) -> None:
+        lines = a.text_lines()
+        widths = [text_width(s, TS) for s in lines]
+        w = max(widths)
+        n = len(lines)
+        nb = len(a.char_ids)
+        bw = nb * (2 * BALLOON_R + 1.0) + (1.0 if nb else 0.0)
+        cx, cy = v.s(*a.target)
+        r = a.target_r * v.scale
+        vr = v.sheet_rect()
+        best = None
+        for strict in (True, False):
+            for d in [4 + 3 * k for k in range(45)]:
+                for ang in self.ANGLES:
+                    ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+                    tip = (cx + r * ux, cy + r * uy)
+                    el = (cx + (r + d) * ux, cy + (r + d) * uy)
+                    if vr[0] - 2 < el[0] < vr[2] + 2 and vr[1] - 2 < el[1] < vr[3] + 2:
+                        continue
+                    right = ux >= 0
+                    sh = (el[0] + (4.0 if right else -4.0), el[1])
+                    tx0 = sh[0] + 1.0 if right else sh[0] - 1.0 - w - bw
+                    top = el[1] + TS / 2
+                    block = (tx0, top - TS - (n - 1) * LINE_H, tx0 + w + bw, top)
+                    if not self.free(block, pad=1.0):
+                        continue
+                    legs = [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]
+                    bad = False
+                    for s in legs:
+                        for q, o in self.rects:
+                            if o.startswith("view:") or o == "keepout":
+                                continue
+                            if seg_hits_rect(*s, rect_inflate(q, 0.5)):
+                                bad = True
+                                break
+                        if bad:
+                            break
+                        if any(seg_cross(s, L) for L in self.leaders):
+                            bad = True
+                            break
+                        if strict and any(seg_cross(s, L) for L, _ in self.segs):
+                            bad = True
+                            break
+                    if bad:
+                        continue
+                    # the leader must not run through another view
+                    for q, o in self.rects:
+                        if o.startswith("view:") and o != f"view:{v.name}" and seg_hits_rect(*legs[0], q):
+                            bad = True
+                            break
+                    if bad:
+                        continue
+                    best = (tip, el, sh, right, tx0, top, block, (ux, uy))
+                    break
+                if best:
+                    break
+            if best:
+                break
+        own = a.id
+        if best is None:
+            self.problems.append(f"no clear space for callout '{' '.join(lines)}' in the {v.name} view")
+            ux, uy = math.cos(math.radians(45)), math.sin(math.radians(45))
+            tip = (cx + r * ux, cy + r * uy)
+            el = (cx + (r + 15) * ux, cy + (r + 15) * uy)
+            sh = (el[0] + 4, el[1])
+            best = (tip, el, sh, True, sh[0] + 1, el[1] + TS / 2, None, (ux, uy))
+        tip, el, sh, right, tx0, top, block, (ux, uy) = best
+        self.line(tip[0], tip[1], el[0], el[1], own)
+        self.line(el[0], el[1], sh[0], sh[1], own)
+        self.leaders += [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]
+        self.sheet.add(arrowhead(tip, (-ux, -uy), own))
+        pl = self.placed.setdefault(a.id, Placed(a))
+        for k, s in enumerate(lines):
+            yc = top - TS / 2 - k * LINE_H
+            if right:
+                t = Text(tx0, yc, s, TS, layer=DIMS, anchor="start", owner=own)
+            else:
+                t = Text(tx0 + bw + w, yc, s, TS, layer=DIMS, anchor="end", owner=own)
+            self.text(t)
+            pl.texts.append(t)
+        if nb:
+            first = pl.texts[-n].bbox()
+            if right:
+                rr = (tx0 + widths[0] + 1.0, first[1], 0, first[3])
+                box = (tx0, first[1], tx0 + widths[0], first[3])
+                self.balloons_for(a, box, prefer=[(1, 0)])
+            else:
+                box = (tx0 + bw + w - widths[0], first[1], tx0 + bw + w, first[3])
+                self.balloons_for(a, box, prefer=[(-1, 0)])
+
+    # ---------- notes ----------
+    def notes(self, x: float, y_top: float, lines: list[tuple[str, Ann | None]], size: float = 3.0) -> None:
+        y = y_top - size / 2
+        t = Text(x, y, "NOTES:", size, layer=TEXT, anchor="start", bold=True, owner="notes", kind="note")
+        self.sheet.add(t)
+        for i, (s, a) in enumerate(lines, start=1):
+            y -= size * 1.75
+            own = a.id if a else "notes"
+            t = Text(x, y, f"{i}. {s}", size, layer=TEXT, anchor="start", owner=own, kind="note")
+            self.sheet.add(t)
+            if a is not None:
+                pl = self.placed.setdefault(a.id, Placed(a))
+                pl.texts.append(t)
+                ids = a.char_ids
+                if ids:
+                    b = t.bbox()
+                    rr = self.balloon_candidates(b, len(ids), (1, 0))
+                    self.draw_balloons(a, ids, rr)
+
+
+def notes_height(n_lines: int, size: float = 3.0) -> float:
+    return size * 1.75 * (n_lines + 1) + 2 * BALLOON_R

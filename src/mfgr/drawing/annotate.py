@@ -1,0 +1,623 @@
+"""Decide WHAT goes on the drawing: dimensions, callouts and notes, each with the
+values it displays so inspection characteristics can bind to them by number.
+
+Rules (ASME Y14.5 style):
+- every dimension is taken from geometry the view shows as visible lines;
+- each size appears once (no duplicates); overall sizes sit outermost;
+- hole positions are baseline (<= 3 unique positions per axis) or ordinate
+  dimensions from the datum corner of the view that shows the holes as circles;
+- holes, pockets, bends get leader callouts in standard form.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from mfgr.model import Feature, FeatureKind, PartGeometry
+
+from .fmt import num, tol_suffix, value_text
+from .views import View, find_circle
+
+DIA = "Ø"
+CBORE = "⌴"
+CSINK = "⌵"
+DEPTH = "↧"
+
+
+@dataclass
+class Val:
+    nominal: float
+    unit: str = "mm"
+    feature_ids: tuple[str, ...] = ()
+    generic: bool = False  # an overall size: may bind to characteristics without a feature
+    prefix: str = ""
+    chars: list = field(default_factory=list)  # bound Characteristic objects
+
+    def render(self) -> str:
+        t = self.prefix + value_text(self.nominal, self.unit)
+        if self.chars:
+            c = self.chars[0]
+            t += tol_suffix(self.nominal, c.plus, c.minus, self.unit)
+        return t
+
+
+Part = "str | Val"
+
+
+@dataclass
+class Ann:
+    id: str
+    kind: str  # linear | ordinate | callout | note
+    view: str | None
+    lines: list[list]  # list of lines, each a list of str | Val
+    # linear
+    orient: str = "h"
+    side: str = "bottom"
+    p1: tuple[float, float] = (0.0, 0.0)
+    p2: tuple[float, float] = (0.0, 0.0)
+    r1: float = 0.0  # model radius around p1 the extension line must clear
+    r2: float = 0.0
+    rank: int = 1  # 0 positions, 1 features, 2 overall (outermost)
+    omittable: bool = False
+    ref: bool = False
+    # ordinate
+    axis: str = "x"
+    datum: float = 0.0
+    # callout
+    target: tuple[float, float] = (0.0, 0.0)
+    target_r: float = 0.0
+    notes: list[str] = field(default_factory=list)  # reasons attached to this annotation
+    extra_chars: list = field(default_factory=list)  # characteristics shown by a note line
+
+    def values(self) -> list[Val]:
+        return [p for ln in self.lines for p in ln if isinstance(p, Val)]
+
+    def text_lines(self) -> list[str]:
+        out = []
+        for ln in self.lines:
+            s = "".join(p.render() if isinstance(p, Val) else p for p in ln)
+            out.append(s)
+        if self.ref and out:
+            out[0] = f"({out[0]})"
+        return out
+
+    def text(self) -> str:
+        return " ".join(self.text_lines())
+
+    @property
+    def char_ids(self) -> list[str]:
+        ids = [c.id for c in self.extra_chars]
+        for v in self.values():
+            for c in v.chars:
+                if c.id not in ids:
+                    ids.append(c.id)
+        return ids
+
+
+# ---------- helpers ----------
+
+def P(params: dict, *names: str) -> float | None:
+    for n in names:
+        if n in params and params[n] is not None:
+            return float(params[n])
+    return None
+
+
+def principal(v) -> int:
+    a = np.abs(np.asarray(v, dtype=float))
+    return int(np.argmax(a))
+
+
+AXES = [np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])]
+
+
+@dataclass
+class Orientation:
+    A: np.ndarray
+    V: np.ndarray
+    family: str  # prismatic | rotational | sheet
+
+
+def choose_orientation(geo: PartGeometry) -> Orientation:
+    size = np.array(geo.bbox.size)
+    feats = geo.features
+    if geo.is_rotational:
+        turned = [f for f in feats if f.kind == FeatureKind.turned_diameter and f.axis]
+        ax = principal([turned[0].axis.x, turned[0].axis.y, turned[0].axis.z]) if turned else int(np.argmax(size))
+        others = [i for i in range(3) if i != ax]
+        v = 2 if 2 in others else others[-1]
+        return Orientation(AXES[ax], AXES[v], "rotational")
+    if geo.is_sheet_metal:
+        bends = [f for f in feats if f.kind == FeatureKind.bend and f.axis]
+        if bends:
+            d = principal([bends[0].axis.x, bends[0].axis.y, bends[0].axis.z])
+            others = sorted([i for i in range(3) if i != d], key=lambda i: -size[i])
+            a = others[0]
+            v = others[1]
+            if 2 in others:  # keep Z vertical when it is in the profile plane
+                v = 2
+                a = [i for i in others if i != 2][0]
+            return Orientation(AXES[a], AXES[v], "sheet")
+    counts = [0, 0, 0]
+    for f in feats:
+        if f.axis and f.kind in (FeatureKind.through_hole, FeatureKind.blind_hole, FeatureKind.threaded_hole,
+                                 FeatureKind.counterbore, FeatureKind.pocket, FeatureKind.slot):
+            counts[principal([f.axis.x, f.axis.y, f.axis.z])] += 1
+    v = int(np.argmax(counts)) if max(counts) > 0 else int(np.argmin(size))
+    others = sorted([i for i in range(3) if i != v], key=lambda i: -size[i])
+    return Orientation(AXES[others[0]], AXES[v], "sheet" if geo.is_sheet_metal else "prismatic")
+
+
+HOLE_KINDS = (FeatureKind.through_hole, FeatureKind.blind_hole, FeatureKind.threaded_hole, FeatureKind.counterbore)
+
+
+def _vec(v) -> np.ndarray | None:
+    return None if v is None else np.array([v.x, v.y, v.z])
+
+
+def view_for_axis(views: dict[str, View], axis) -> View | None:
+    for name in ("top", "front", "right"):
+        if name in views and views[name].looks_along(axis):
+            return views[name]
+    return None
+
+
+def _extreme_point(view: View, x: float, side: str, along: str) -> tuple[float, float]:
+    """Point on visible geometry at coordinate x (along `along`) that is nearest `side`."""
+    pts = [p for pl in view.visible for p in pl]
+    idx = 0 if along == "x" else 1
+    other = 1 - idx
+    cand = [p for p in pts if abs(p[idx] - x) < 1e-3]
+    if not cand:
+        b = view.bbox
+        y = {"top": b[3], "bottom": b[1], "right": b[2], "left": b[0]}[side]
+        return (x, y) if along == "x" else (y, x)
+    if side in ("top", "right"):
+        q = max(cand, key=lambda p: p[other])
+    else:
+        q = min(cand, key=lambda p: p[other])
+    return (q[0], q[1])
+
+
+# ---------- generation ----------
+
+class Builder:
+    def __init__(self, geo: PartGeometry, views: dict[str, View], orient: Orientation):
+        self.geo = geo
+        self.views = views
+        self.o = orient
+        self.anns: list[Ann] = []
+        self.reasons: list[str] = []
+        self.centermarks: list[tuple[str, float, float, float]] = []  # view, cx, cy, r (view coords)
+        self.centerlines: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+        self._n = 0
+
+    def nid(self, p: str) -> str:
+        self._n += 1
+        return f"{p}{self._n}"
+
+    def add(self, a: Ann) -> Ann:
+        self.anns.append(a)
+        return a
+
+    # overall size along a view axis
+    def overall(self, view: View, along: str, side: str, rank: int = 2, generic: bool = True) -> Ann:
+        b = view.bbox
+        if along == "x":
+            p1 = _extreme_point(view, b[0], side, "x")
+            p2 = _extreme_point(view, b[2], side, "x")
+            n = b[2] - b[0]
+            orient = "h"
+        else:
+            p1 = _extreme_point(view, b[1], side, "y")
+            p2 = _extreme_point(view, b[3], side, "y")
+            n = b[3] - b[1]
+            orient = "v"
+        return self.add(Ann(self.nid("D"), "linear", view.name, [[Val(round(n, 4), generic=generic)]],
+                            orient=orient, side=side, p1=p1, p2=p2, rank=rank))
+
+    def build(self) -> None:
+        fam = self.o.family
+        if fam == "rotational":
+            self.turned()
+        elif fam == "sheet":
+            f, t = self.views["front"], self.views["top"]
+            self.overall(f, "x", "bottom")
+            self.overall(f, "y", "left")
+            self.overall(t, "y", "left")
+            if self.geo.sheet_thickness_mm:
+                self.add(Ann(self.nid("N"), "note", None,
+                             [["MATERIAL THICKNESS ", Val(self.geo.sheet_thickness_mm, generic=True)]]))
+            self.bends()
+        else:
+            t, f = self.views["top"], self.views["front"]
+            self.overall(t, "x", "top")
+            self.overall(t, "y", "left")
+            self.overall(f, "y", "left")
+        self.holes_and_pockets()
+        self.other_features()
+
+    # ----- turned parts -----
+    def turned(self) -> None:
+        f = self.views["front"]
+        b = f.bbox
+        ya = (b[1] + b[3]) / 2
+        horiz: dict[float, list[tuple[float, float]]] = {}
+        steps: set[float] = set()
+        for x1, y1, x2, y2 in f.lines_v:
+            if abs(y1 - y2) < 1e-6 and y1 > ya + 1e-3:
+                r = round(y1 - ya, 3)
+                horiz.setdefault(r, []).append((min(x1, x2), max(x1, x2)))
+            elif abs(x1 - x2) < 1e-6 and max(y1, y2) > ya + 1e-3:
+                steps.add(round(x1, 3))
+        sections = []  # (r, x0, x1)
+        for r, ivs in horiz.items():
+            ivs.sort()
+            cur = list(ivs[0])
+            for a, c in ivs[1:]:
+                if a <= cur[1] + 1e-3:
+                    cur[1] = max(cur[1], c)
+                else:
+                    sections.append((r, cur[0], cur[1]))
+                    cur = [a, c]
+            sections.append((r, cur[0], cur[1]))
+        turned_feats = [x for x in self.geo.features if x.kind == FeatureKind.turned_diameter]
+        self.centerlines.append(("front", (b[0], ya), (b[2], ya)))
+        done_r: set[float] = set()
+        for r, x0, x1 in sorted(sections, key=lambda s: s[0]):
+            if r in done_r:
+                continue
+            done_r.add(r)
+            d = 2 * r
+            fids = tuple(x.id for x in turned_feats if abs((P(x.params, "diameter", "dia") or -1.0) - d) < 0.01)
+            left_ok = all(s[0] <= r + 1e-6 for s in sections if s[2] <= x0 + 1e-6)
+            right_ok = all(s[0] <= r + 1e-6 for s in sections if s[1] >= x1 - 1e-6)
+            val = Val(round(d, 4), feature_ids=fids, prefix=DIA, generic=(r == max(s[0] for s in sections)))
+            if left_ok:
+                self.add(Ann(self.nid("D"), "linear", "front", [[val]], orient="v", side="left",
+                             p1=(x0, ya - r), p2=(x0, ya + r), rank=1))
+            elif right_ok:
+                self.add(Ann(self.nid("D"), "linear", "front", [[val]], orient="v", side="right",
+                             p1=(x1, ya - r), p2=(x1, ya + r), rank=1))
+            else:
+                self.add(Ann(self.nid("L"), "callout", "front", [[val]], target=((x0 + x1) / 2, ya + r),
+                             target_r=0.0))
+        # axial lengths: chain between steps + overall
+        xs = sorted({round(b[0], 3), round(b[2], 3)} | {s for s in steps})
+        merged: list[float] = []
+        for x in xs:
+            if not merged or x - merged[-1] > 0.01:
+                merged.append(x)
+
+        def r_at(x: float) -> float:
+            rs = [s[0] for s in sections if s[1] - 1e-3 <= x <= s[2] + 1e-3]
+            return max(rs) if rs else (b[3] - ya)
+
+        if len(merged) > 2:
+            for a, c in zip(merged, merged[1:]):
+                self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(c - a, 4))]], orient="h", side="bottom",
+                             p1=(a, ya - r_at(a)), p2=(c, ya - r_at(c)), rank=1, omittable=True))
+        self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(b[2] - b[0], 4), generic=True)]], orient="h",
+                     side="bottom", p1=(b[0], ya - r_at(b[0])), p2=(b[2], ya - r_at(b[2])), rank=2))
+        # end view gets a centre mark
+        rv = self.views.get("right")
+        if rv:
+            rb = rv.bbox
+            self.centermarks.append(("right", (rb[0] + rb[2]) / 2, (rb[1] + rb[3]) / 2, (rb[2] - rb[0]) / 2))
+
+    # ----- sheet metal -----
+    def bends(self) -> None:
+        f = self.views["front"]
+        for ft in self.geo.features:
+            if ft.kind != FeatureKind.bend:
+                continue
+            ang = P(ft.params, "angle", "bend_angle")
+            rad = P(ft.params, "radius", "inner_radius", "bend_radius")
+            line = []
+            if ang is not None:
+                line.append(Val(ang, unit="deg", feature_ids=(ft.id,)))
+                line.append(" BEND")
+            if rad is not None:
+                line += [" R", Val(rad, feature_ids=(ft.id,))]
+            if not line:
+                continue
+            if ft.location is None:
+                self.add(Ann(self.nid("N"), "note", None, [line]))
+                continue
+            tx, ty = f.project(_vec(ft.location))
+            self.add(Ann(self.nid("L"), "callout", "front", [line], target=self._snap_to_geometry(f, tx, ty),
+                         target_r=0.0))
+
+    def _snap_to_geometry(self, view: View, x: float, y: float) -> tuple[float, float]:
+        best, bd = (x, y), 1e18
+        for pl in view.visible:
+            for a, c in zip(pl, pl[1:]):
+                q = _closest_on_seg(a, c, (x, y))
+                d = math.hypot(q[0] - x, q[1] - y)
+                if d < bd:
+                    best, bd = q, d
+        return best
+
+    # ----- holes / pockets -----
+    def holes_and_pockets(self) -> None:
+        feats = [f for f in self.geo.features if f.axis is not None and
+                 (f.kind in HOLE_KINDS or f.kind in (FeatureKind.pocket, FeatureKind.slot))]
+        by_view: dict[str, list[Feature]] = {}
+        for ft in feats:
+            v = view_for_axis(self.views, _vec(ft.axis))
+            if v is None:
+                self.reasons.append(f"{ft.id} ({ft.kind.value}): axis is not along a principal view; not dimensioned")
+                continue
+            if ft.location is None:
+                self.reasons.append(f"{ft.id} ({ft.kind.value}): no location; not dimensioned")
+                continue
+            by_view.setdefault(v.name, []).append(ft)
+        for vname, fs in by_view.items():
+            self._holes_in_view(self.views[vname], fs)
+
+    def _hole_extent(self, ft: Feature) -> float:
+        i = principal([ft.axis.x, ft.axis.y, ft.axis.z])
+        return self.geo.bbox.size[i]
+
+    def _hole_lines(self, ft: Feature, count: int) -> list[list]:
+        p = ft.params
+        fid = (ft.id,)
+        pre = f"{count}X " if count > 1 else ""
+        d = P(p, "diameter", "dia", "drill_diameter")
+        depth = P(p, "depth")
+        thru = ft.kind == FeatureKind.through_hole or depth is None or depth >= self._hole_extent(ft) - 1e-3
+        lines: list[list] = []
+        if ft.kind == FeatureKind.threaded_hole:
+            major = P(p, "thread_diameter", "major_diameter", "nominal_diameter") or d
+            pitch = P(p, "pitch", "thread_pitch")
+            tdepth = P(p, "thread_depth") or (None if thru else depth)
+            ln = [pre, "M", Val(major or 0, feature_ids=fid)]
+            if pitch:
+                ln += ["x", Val(pitch, feature_ids=fid)]
+            if tdepth and not thru:
+                ln += [f" {DEPTH}", Val(tdepth, feature_ids=fid)]
+            else:
+                ln += [" THRU"]
+            lines.append(ln)
+            return lines
+        first = [pre, Val(d or 0, feature_ids=fid, prefix=DIA)]
+        if thru:
+            first.append(" THRU")
+        else:
+            first += [f" {DEPTH}", Val(depth, feature_ids=fid)]
+        lines.append(first)
+        if ft.kind == FeatureKind.counterbore:
+            cd = P(p, "cbore_diameter", "cb_diameter", "counterbore_diameter", "cbore_dia")
+            cdep = P(p, "cbore_depth", "cb_depth", "counterbore_depth")
+            ln = [CBORE, " "]
+            if cd is not None:
+                ln.append(Val(cd, feature_ids=fid, prefix=DIA))
+            if cdep is not None:
+                ln += [f" {DEPTH}", Val(cdep, feature_ids=fid)]
+            lines.append(ln)
+        return lines
+
+    def _holes_in_view(self, view: View, fs: list[Feature]) -> None:
+        b = view.bbox
+        x0, y0 = b[0], b[1]
+        # group identical holes
+        groups: list[list[Feature]] = []
+        for ft in fs:
+            key = (ft.kind, tuple(sorted((k, round(v, 3)) for k, v in ft.params.items())))
+            for g in groups:
+                g0 = g[0]
+                if (g0.kind, tuple(sorted((k, round(v, 3)) for k, v in g0.params.items()))) == key:
+                    g.append(ft)
+                    break
+            else:
+                groups.append([ft])
+        pos_pts: list[tuple[float, float, float, tuple[str, ...]]] = []  # x, y, r, fids
+        for g in groups:
+            g0 = g[0]
+            pts = []
+            for ft in g:
+                cx, cy = view.project(_vec(ft.location))
+                if g0.kind in HOLE_KINDS:
+                    d = P(ft.params, "diameter", "dia", "drill_diameter", "thread_diameter", "major_diameter") or 0
+                    r = d / 2
+                    if g0.kind == FeatureKind.counterbore:
+                        r = (P(ft.params, "cbore_diameter", "cb_diameter", "counterbore_diameter") or d) / 2
+                    c = find_circle(view, cx, cy, r, tol=0.05) or find_circle(view, cx, cy, d / 2, tol=0.05)
+                    if c is None:
+                        # thread holes may be modelled at the tap drill size: accept any circle centred here
+                        c = next((k for k in view.circles if math.hypot(k.cx - cx, k.cy - cy) < 0.05 and k.r <= r + 0.05), None)
+                    if c is None:
+                        self.reasons.append(f"{ft.id}: hole {DIA}{num(d)} not found in the {view.name} view geometry")
+                    elif not c.visible:
+                        self.reasons.append(f"{ft.id}: hole is hidden in the {view.name} view; dimensioned to hidden lines")
+                    self.centermarks.append((view.name, cx, cy, r))
+                    pts.append((cx, cy, r))
+                else:
+                    self.centermarks.append((view.name, cx, cy, 0.0))
+                    pts.append((cx, cy, 0.0))
+                coaxial = (self.o.family == "rotational" and
+                           abs(abs(float(_vec(ft.axis) @ self.o.A)) - 1.0) < 1e-3)
+                if not coaxial:
+                    pos_pts.append((cx, cy, pts[-1][2], (ft.id,)))
+                self._side_centerline(ft)
+            # callout on the member nearest the upper-right
+            tgt = max(pts, key=lambda q: q[0] + q[1])
+            if g0.kind in HOLE_KINDS:
+                lines = self._hole_lines(g0, len(g))
+                for v in [v for ln in lines for v in ln if isinstance(v, Val)]:
+                    v.feature_ids = tuple(ft.id for ft in g)
+            else:
+                pp = g0.params
+                L = P(pp, "length")
+                W = P(pp, "width")
+                dep = P(pp, "depth")
+                rad = P(pp, "corner_radius", "radius")
+                fid = tuple(ft.id for ft in g)
+                pre = f"{len(g)}X " if len(g) > 1 else ""
+                word = "POCKET" if g0.kind == FeatureKind.pocket else "SLOT"
+                first = [pre]
+                if L is not None and W is not None:
+                    first += [Val(L, feature_ids=fid), " X ", Val(W, feature_ids=fid), f" {word}"]
+                elif W is not None:
+                    first += [Val(W, feature_ids=fid), f" WIDE {word}"]
+                else:
+                    first += [word]
+                lines = [first]
+                second = []
+                if dep is not None:
+                    second += [DEPTH, Val(dep, feature_ids=fid)]
+                if rad is not None:
+                    second += ([" "] if second else []) + ["R", Val(rad, feature_ids=fid)]
+                if second:
+                    lines.append(second)
+            self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2]))
+        # positions from the datum corner
+        self._positions(view, pos_pts, "x", x0)
+        self._positions(view, pos_pts, "y", y0)
+
+    def _side_centerline(self, ft: Feature) -> None:
+        ax = _vec(ft.axis)
+        loc = _vec(ft.location)
+        for name in ("front", "top", "right"):
+            v = self.views.get(name)
+            if v is None or v.looks_along(ax) or abs(float(ax @ v.zdir)) > 1e-3:
+                continue
+            p = v.project(loc)
+            u = v.project_dir(ax)
+            n = math.hypot(*u)
+            if n < 1e-9:
+                continue
+            u = (u[0] / n, u[1] / n)
+            b = v.bbox
+            # clip the infinite axis line to the view box
+            ts = []
+            for i, (lo, hi) in enumerate(((b[0], b[2]), (b[1], b[3]))):
+                if abs(u[i]) > 1e-9:
+                    ts += [(lo - p[i]) / u[i], (hi - p[i]) / u[i]]
+            if not ts:
+                continue
+            ts.sort()
+            t0, t1 = ts[len(ts) // 2 - 1], ts[len(ts) // 2]
+            dep = P(ft.params, "depth")
+            if ft.kind != FeatureKind.through_hole and dep is not None and dep < (t1 - t0) - 1e-3:
+                # blind: from the entry face (end of the clipped segment nearest loc) inward
+                if abs(t0) <= abs(t1):
+                    t1 = t0 + dep
+                else:
+                    t0 = t1 - dep
+            self.centerlines.append((name, (p[0] + u[0] * t0, p[1] + u[1] * t0), (p[0] + u[0] * t1, p[1] + u[1] * t1)))
+
+    def _positions(self, view: View, pts, axis: str, datum: float) -> None:
+        idx = 0 if axis == "x" else 1
+        uniq: dict[float, list] = {}
+        for q in pts:
+            key = round(q[idx] - datum, 3)
+            if abs(key) < 1e-3:
+                continue
+            uniq.setdefault(key, []).append(q)
+        if not uniq:
+            return
+        side = "top" if axis == "x" else "left"
+        if self.o.family == "rotational" and view.name == "right":
+            side = "bottom" if axis == "x" else "left"
+        ordinate = len(uniq) > 3
+        for key in sorted(uniq):
+            qs = uniq[key]
+            fids = tuple(f for q in qs for f in q[3])
+            # the member nearest the dimension side carries the extension line
+            if side == "top":
+                q = max(qs, key=lambda z: z[1])
+            elif side == "bottom":
+                q = min(qs, key=lambda z: z[1])
+            else:
+                q = min(qs, key=lambda z: z[0])
+            val = Val(key, feature_ids=fids)
+            if ordinate:
+                self.add(Ann(self.nid("O"), "ordinate", view.name, [[val]], axis=axis, side=side, datum=datum,
+                             p1=(q[0], q[1]), r1=q[2], rank=0))
+            else:
+                if axis == "x":
+                    dpt = _extreme_point(view, datum, side, "x")
+                    self.add(Ann(self.nid("D"), "linear", view.name, [[val]], orient="h", side=side,
+                                 p1=dpt, p2=(q[0], q[1]), r2=q[2], rank=0))
+                else:
+                    dpt = _extreme_point(view, datum, side, "y")
+                    self.add(Ann(self.nid("D"), "linear", view.name, [[val]], orient="v", side=side,
+                                 p1=dpt, p2=(q[0], q[1]), r2=q[2], rank=0))
+        if ordinate:
+            # the zero line at the datum
+            dpt = _extreme_point(view, datum, side, axis)
+            self.add(Ann(self.nid("O"), "ordinate", view.name, [["0"]], axis=axis, side=side, datum=datum,
+                         p1=dpt, rank=0))
+
+    def other_features(self) -> None:
+        for ft in self.geo.features:
+            p = ft.params
+            if ft.kind == FeatureKind.chamfer:
+                s = P(p, "size", "distance", "length", "width")
+                if s is not None:
+                    ang = P(p, "angle") or 45.0
+                    self.add(Ann(self.nid("N"), "note", None,
+                                 [["CHAMFER ", Val(s, feature_ids=(ft.id,)), " X ", Val(ang, unit="deg", feature_ids=(ft.id,))]]))
+            elif ft.kind == FeatureKind.fillet:
+                r = P(p, "radius")
+                if r is not None:
+                    self.add(Ann(self.nid("N"), "note", None, [["FILLET R", Val(r, feature_ids=(ft.id,))]]))
+
+
+def _closest_on_seg(a, c, p):
+    ax, ay = a
+    dx, dy = c[0] - ax, c[1] - ay
+    L = dx * dx + dy * dy
+    if L < 1e-12:
+        return a
+    t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L))
+    return (ax + t * dx, ay + t * dy)
+
+
+# ---------- binding characteristics ----------
+
+GDT_WORDS = ("flat", "parallel", "perpendic", "position", "true pos", "roughness", " ra", "ra ", "finish",
+             "concentric", "runout", "cylindric", "profile", "straight", "circular", "angular", "symmetr",
+             "thread", "surface", "visual", "burr", "hardness", "coating")
+
+
+def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
+    """Attach each characteristic to the displayed value it measures.
+    Returns (unbound characteristics, reasons)."""
+    reasons: list[str] = []
+    unbound = []
+    vals = [(a, v) for a in anns for v in a.values()]
+    for c in chars:
+        unit = c.unit
+
+        def ok(v: Val) -> bool:
+            return v.unit == unit and abs(v.nominal - c.nominal) <= 0.005
+
+        hit = None
+        if c.feature_id:
+            hit = next(((a, v) for a, v in vals if ok(v) and c.feature_id in v.feature_ids), None)
+            if hit is None:
+                hit = next(((a, v) for a, v in vals if ok(v) and v.generic), None)
+        else:
+            hit = next(((a, v) for a, v in vals if ok(v) and v.generic), None)
+            if hit is None:
+                cands = [(a, v) for a, v in vals if ok(v)]
+                if len(cands) == 1:
+                    hit = cands[0]
+        if hit is None:
+            unbound.append(c)
+            continue
+        a, v = hit
+        if v.chars and (abs(v.chars[0].plus - c.plus) > 1e-9 or abs(v.chars[0].minus - c.minus) > 1e-9):
+            reasons.append(f"{c.id} and {v.chars[0].id} measure the same value with different tolerances")
+        v.chars.append(c)
+    return unbound, reasons
+
+
+def is_note_characteristic(c) -> bool:
+    d = f" {c.description.lower()} "
+    return any(w in d for w in GDT_WORDS)

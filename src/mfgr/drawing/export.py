@@ -1,0 +1,212 @@
+"""Write one primitive list to SVG, PDF (reportlab) and DXF (ezdxf)."""
+
+from __future__ import annotations
+
+import html
+
+from .sheet import (BORDER, CENTER, DIMS, FONT, FONT_BOLD, HIDDEN, STYLES, SYMBOLS, TEXT, VISIBLE, Circle, Line,
+                    Poly, Sheet, Text, symbol_strokes)
+
+INK = "#111111"
+
+
+def _text_pieces(t: Text):
+    """Yield ('run', s, (x, y)) baseline starts and ('strokes', [[(x, y)...]])."""
+    base_v = -t.baseline_offset()
+    u0 = t.start_u()
+    for chunk, u, is_sym in t.runs():
+        if is_sym:
+            for stroke in symbol_strokes(SYMBOLS[chunk], t.size):
+                yield ("strokes", [t.to_sheet(u0 + u + a, base_v + b) for a, b in stroke])
+        else:
+            yield ("run", chunk, t.to_sheet(u0 + u, base_v))
+
+
+# ---------------- SVG ----------------
+
+def write_svg(sheet: Sheet, path: str) -> None:
+    H = sheet.height
+
+    def Y(y):
+        return H - y
+
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet.width}mm" height="{sheet.height}mm" '
+           f'viewBox="0 0 {sheet.width} {sheet.height}">',
+           f'<rect x="0" y="0" width="{sheet.width}" height="{sheet.height}" fill="#ffffff"/>',
+           f'<g fill="none" stroke="{INK}" stroke-linecap="round" stroke-linejoin="round">']
+
+    def stroke_attrs(style):
+        w, dash = STYLES[style]
+        s = f'stroke-width="{w}"'
+        if dash:
+            s += f' stroke-dasharray="{",".join(str(d) for d in dash)}" stroke-linecap="butt"'
+        return s
+
+    for p in sheet.prims:
+        if isinstance(p, Line):
+            out.append(f'<line x1="{p.x1:.3f}" y1="{Y(p.y1):.3f}" x2="{p.x2:.3f}" y2="{Y(p.y2):.3f}" '
+                       f'{stroke_attrs(p.style)}/>')
+        elif isinstance(p, Poly):
+            pts = " ".join(f"{x:.3f},{Y(y):.3f}" for x, y in p.pts)
+            tag = "polygon" if p.closed else "polyline"
+            fill = f' fill="{INK}"' if p.fill else ""
+            out.append(f'<{tag} points="{pts}" {stroke_attrs(p.style)}{fill}/>')
+        elif isinstance(p, Circle):
+            out.append(f'<circle cx="{p.cx:.3f}" cy="{Y(p.cy):.3f}" r="{p.r:.3f}" {stroke_attrs(p.style)}/>')
+    out.append("</g>")
+    out.append(f'<g fill="{INK}" stroke="none" font-family="Helvetica, Arial, Liberation Sans, sans-serif">')
+    for t in sheet.texts():
+        weight = ' font-weight="bold"' if t.bold else ""
+        for piece in _text_pieces(t):
+            if piece[0] == "run":
+                _, s, (x, y) = piece
+                tr = f' transform="rotate(-90 {x:.3f} {Y(y):.3f})"' if t.rot == 90 else ""
+                out.append(f'<text x="{x:.3f}" y="{Y(y):.3f}" font-size="{t.size:.2f}"{weight}{tr} '
+                           f'xml:space="preserve">{html.escape(s)}</text>')
+            else:
+                pts = " ".join(f"{x:.3f},{Y(y):.3f}" for x, y in piece[1])
+                out.append(f'<polyline points="{pts}" fill="none" stroke="{INK}" stroke-width="{0.09 * t.size:.3f}"/>')
+    out.append("</g></svg>")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+
+# ---------------- PDF ----------------
+
+def write_pdf(sheet: Sheet, path: str, title: str = "") -> None:
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(path, pagesize=(sheet.width * mm, sheet.height * mm))
+    c.setTitle(title)
+    c.setCreator("mfgr drawing")
+    c.scale(mm, mm)
+    c.setLineCap(1)
+    c.setLineJoin(1)
+
+    def style(st):
+        w, dash = STYLES[st]
+        c.setLineWidth(w)
+        if dash:
+            c.setDash(list(dash), 0)
+            c.setLineCap(0)
+        else:
+            c.setDash([], 0)
+            c.setLineCap(1)
+
+    c.setFillColorRGB(0.07, 0.07, 0.07)
+    c.setStrokeColorRGB(0.07, 0.07, 0.07)
+    for p in sheet.prims:
+        if isinstance(p, Line):
+            style(p.style)
+            c.line(p.x1, p.y1, p.x2, p.y2)
+        elif isinstance(p, Poly):
+            style(p.style)
+            path_ = c.beginPath()
+            path_.moveTo(*p.pts[0])
+            for q in p.pts[1:]:
+                path_.lineTo(*q)
+            if p.closed:
+                path_.close()
+            c.drawPath(path_, stroke=1, fill=1 if p.fill else 0)
+        elif isinstance(p, Circle):
+            style(p.style)
+            c.circle(p.cx, p.cy, p.r, stroke=1, fill=0)
+    for t in sheet.texts():
+        font = FONT_BOLD if t.bold else FONT
+        for piece in _text_pieces(t):
+            if piece[0] == "run":
+                _, s, (x, y) = piece
+                c.saveState()
+                c.translate(x, y)
+                if t.rot == 90:
+                    c.rotate(90)
+                c.setFont(font, t.size)
+                c.drawString(0, 0, s)
+                c.restoreState()
+            else:
+                c.setDash([], 0)
+                c.setLineWidth(0.09 * t.size)
+                pts = piece[1]
+                path_ = c.beginPath()
+                path_.moveTo(*pts[0])
+                for q in pts[1:]:
+                    path_.lineTo(*q)
+                c.drawPath(path_, stroke=1, fill=0)
+    c.showPage()
+    c.save()
+
+
+# ---------------- DXF ----------------
+
+LAYERS = {
+    VISIBLE: dict(color=7, lineweight=50, linetype="Continuous"),
+    HIDDEN: dict(color=8, lineweight=30, linetype="MFGR_HIDDEN"),
+    CENTER: dict(color=3, lineweight=25, linetype="MFGR_CENTER"),
+    DIMS: dict(color=4, lineweight=25, linetype="Continuous"),
+    TEXT: dict(color=7, lineweight=25, linetype="Continuous"),
+    BORDER: dict(color=7, lineweight=35, linetype="Continuous"),
+}
+APPID = "MFGR"
+
+
+def write_dxf(sheet: Sheet, path: str) -> None:
+    import ezdxf
+    from ezdxf.enums import TextEntityAlignment
+
+    doc = ezdxf.new("R2010")
+    doc.units = ezdxf.units.MM
+    doc.header["$INSUNITS"] = 4
+    doc.header["$LTSCALE"] = 1.0
+    doc.linetypes.add("MFGR_HIDDEN", pattern=[4.5, 3.0, -1.5], description="Hidden __ __ __")
+    doc.linetypes.add("MFGR_CENTER", pattern=[15.0, 10.0, -1.5, 2.0, -1.5], description="Center ____ _ ____")
+    doc.appids.add(APPID)
+    doc.styles.add("MFGR", font="arial.ttf")
+    for name, a in LAYERS.items():
+        doc.layers.add(name, color=a["color"], linetype=a["linetype"], lineweight=a["lineweight"])
+    msp = doc.modelspace()
+
+    def lt(style):
+        if style == "hidden":
+            return {"linetype": "MFGR_HIDDEN"}
+        if style == "center":
+            return {"linetype": "MFGR_CENTER"}
+        return {}
+
+    for p in sheet.prims:
+        if isinstance(p, Line):
+            msp.add_line((p.x1, p.y1), (p.x2, p.y2), dxfattribs={"layer": p.layer, **lt(p.style)})
+        elif isinstance(p, Poly):
+            if p.fill and len(p.pts) in (3, 4):
+                msp.add_solid(p.pts, dxfattribs={"layer": p.layer})
+            else:
+                msp.add_lwpolyline(p.pts, close=p.closed, dxfattribs={"layer": p.layer, **lt(p.style)})
+        elif isinstance(p, Circle):
+            msp.add_circle((p.cx, p.cy), p.r, dxfattribs={"layer": p.layer, **lt(p.style)})
+    for t in sheet.texts():
+        for piece in _text_pieces(t):
+            if piece[0] == "run":
+                _, s, (x, y) = piece
+                e = msp.add_text(s, height=0.72 * t.size, rotation=float(t.rot),
+                                 dxfattribs={"layer": t.layer, "style": "MFGR"})
+                e.set_placement((x, y), align=TextEntityAlignment.LEFT)
+                e.set_xdata(APPID, [(1000, t.s), (1000, t.owner or ""), (1000, t.kind)])
+            else:
+                msp.add_lwpolyline(piece[1], dxfattribs={"layer": t.layer})
+    doc.saveas(path)
+
+
+def read_dxf_texts(path: str) -> list[tuple[str, str, str, str]]:
+    """Reopen a DXF and return (layer, full_text, owner, kind) per text entity."""
+    import ezdxf
+
+    doc = ezdxf.readfile(path)
+    out = []
+    for e in doc.modelspace().query("TEXT"):
+        full, owner, kind = e.dxf.text, "", ""
+        if e.has_xdata(APPID):
+            xd = [v for _, v in e.get_xdata(APPID)]
+            if len(xd) >= 3:
+                full, owner, kind = xd[0], xd[1], xd[2]
+        out.append((e.dxf.layer, full, owner, kind))
+    return out
