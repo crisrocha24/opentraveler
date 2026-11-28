@@ -30,7 +30,7 @@ const groups = (shop as any).groups.map((g: any) => ({
     ))}
   </div>
 )}
-{(shop as any).units && <p class="note units"><span class="mono">Units</span> {(shop as any).units}{(shop as any).units_path && existsSync(join(repo, (shop as any).units_path)) && <> <a href={`${gh}${(shop as any).units_path}`}>Inch mode plan</a>.</>}</p>}
+{(shop as any).units && <p class="note units"><span class="mono">Units</span> {(shop as any).units}{(shop as any).units_path && existsSync(join(repo, (shop as any).units_path)) && <>{' '}<a href={`${gh}${(shop as any).units_path}`}>Inch mode plan</a>.</>}</p>}
 <style>
   .shop { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-left: 1px solid var(--rule); }
   .grp { border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 12px 14px 8px; min-width: 0; }
