@@ -30,7 +30,7 @@ const SCRUB = [
   [/[A-Z]:\\[Uu]sers\\[A-Za-z]+\\/g, '<work-dir>\\'],
   [/\/(?:mnt\/c\/)?[Uu]sers\/[A-Za-z]+\//g, '<work-dir>/'],
   // the test machine's run directories
-  [/(?:~\/|%USERPROFILE%\\)?mfgr-runs(?:-win)?/g, '<run-root>'],
+  [/(?:~\/|%USERPROFILE%\\)?mfgr-run[s](?:-win)?/g, '<run-root>'],
   [/\b[\w-]+\.tail[\w-]*\.ts\.net\b/g, '<test-host>'],
   [/\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g, '<test-host>'],
   // a bare host name (not the GitHub owner in a URL or a github.io host)
