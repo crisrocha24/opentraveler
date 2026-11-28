@@ -484,6 +484,26 @@ def _brake(op: PlannedOp, geo: PartGeometry, mat: Material) -> OpTimes:
                    {"n_bends": float(n), "n_bend_tools": float(len(tooling))})
 
 
+WELD_MM_PER_MIN = 150.0  # MIG fillet weld travel, arc-on
+TACK_MIN_PER_MEMBER = 1.5  # fit up and tack each member
+
+
+def _weld(op: PlannedOp, geo: PartGeometry, notes: list[str]) -> OpTimes:
+    wcd = wc_data(op.wc)
+    length = float(op.ctx.get("weld_length_mm") or 0.0)
+    if length <= 0:
+        s = part_dims(geo)
+        length = 2 * (s[0] + s[1])
+        notes.append("weld length unknown; assumed twice the base perimeter")
+    n = int(op.ctx.get("members") or 2)
+    arc = length / WELD_MM_PER_MIN
+    run = arc + TACK_MIN_PER_MEMBER * n + wcd.load_unload_min
+    setup = op.wc.default_setup_min + wcd.fixture_min
+    return OpTimes(setup, run, run, {"arc": arc, "fit_tack": TACK_MIN_PER_MEMBER * n,
+                                     "handling": wcd.load_unload_min},
+                   {"weld_length_mm": length, "members": float(n)})
+
+
 def _edge_length(geo: PartGeometry) -> float:
     s = part_dims(geo)
     e = 4 * (s[0] + s[1] + s[2])
@@ -567,6 +587,8 @@ def op_times(op: PlannedOp, part: PartInput, geo: PartGeometry, mat: Material) -
         t = _laser(op, geo, mat)
     elif op.tag == "brake":
         t = _brake(op, geo, mat)
+    elif op.tag == "weld":
+        t = _weld(op, geo, notes)
     elif op.tag == "deburr":
         t = _deburr(op, geo)
     elif op.tag == "wash":

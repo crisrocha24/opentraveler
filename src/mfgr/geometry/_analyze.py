@@ -9,12 +9,12 @@ import re
 
 import numpy as np
 
-from mfgr.model import BBox, Feature, FeatureKind, PartGeometry, PmiAnnotation, StockKind, Tolerance, Vec3
+from mfgr.model import BBox, Feature, FeatureKind, Member, PartGeometry, PmiAnnotation, StockKind, Tolerance, Vec3
 
 from . import _features as fx
 from . import _grooves as gv
 from ._glb import export_glb
-from ._occ import AxisLine, bbox, build_records, count_solids, mesh_only_share, mesh_volume, volume
+from ._occ import AxisLine, bbox, build_records, count_solids, mesh_only_share, mesh_volume, sub_shapes, volume
 from ._step import PmiItem, load_step, thread_callout
 
 KIND_ORDER = [
@@ -120,6 +120,35 @@ def _attach_pmi(feats: list[Feature], pmi: list[PmiItem]) -> list[PmiAnnotation]
             plus=item.plus, minus=item.minus, unit="deg" if item.unit == "deg" else "mm", zone=item.zone,
             datums=list(item.datums), face_ids=sorted(set(item.face_ids)),
             feature_ids=sorted({f.id for f in matches})))
+    return out
+
+
+def _members(shape) -> list[Member]:
+    """Each solid of a multi-body model with its envelope and a coarse kind: a plate is
+    thin (a rectangle or a profile such as a gusset), a bar is full and not thin, a tube
+    is a long hollow section."""
+    from OCP.TopAbs import TopAbs_SOLID
+
+    out: list[Member] = []
+    for i, sol in enumerate(sub_shapes(shape, TopAbs_SOLID)):
+        try:
+            lo, hi = bbox(sol)
+            v = abs(volume(sol))
+        except Exception:
+            continue
+        dims = sorted(float(x) for x in hi - lo)
+        env = max(dims[0] * dims[1] * dims[2], 1e-9)
+        fill = v / env
+        if fill >= 0.4 and dims[0] <= 0.4 * dims[1]:
+            kind = "plate"  # thin: a plate, rectangular or profile-cut (gusset)
+        elif fill >= 0.8:
+            kind = "bar"
+        elif fill < 0.6 and dims[2] >= 3 * dims[1]:
+            kind = "tube"
+        else:
+            kind = "other"
+        out.append(Member(index=i, kind=kind, bbox=BBox(min=_v(lo), max=_v(hi)), volume_mm3=round(v, 3),
+                          thickness_mm=round(dims[0], 4)))
     return out
 
 
@@ -268,5 +297,6 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         glb_path=glb_path,
         pmi=annotations,
         bodies=n_solids,
+        members=_members(shape) if n_solids > 1 else [],
         warnings=warnings,
     )

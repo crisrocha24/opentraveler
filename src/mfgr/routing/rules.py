@@ -216,6 +216,59 @@ def parse_finish(finish: str | None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# one machined body from one stock?
+# ---------------------------------------------------------------------------
+
+WELD_WORDS = ("weld", "weldment", "fillet weld", "braze", "fabricat")
+MAX_REMOVED_SHARE = 0.90  # machining away more than this of a bar / plate is not a believable plan
+MAX_UNCLAIMED_FACES = 0.50  # faces no recognised feature explains
+
+
+def single_body_doubts(part: PartInput, geo: PartGeometry) -> list[str]:
+    """Reasons the part may not be one machined body from one stock (a weldment, an
+    assembly, a casting). Any reason blocks every line: the route needs an engineer.
+    This is a fail-safe that stands whatever the geometry detection gets right."""
+    out: list[str] = []
+    tag = "possible weldment / multi-body: route needs engineer"
+    if geo.bodies > 1:
+        out.append(f"{tag} ({geo.bodies} solid bodies in the model)")
+    text = " ".join([part.description or "", part.finish or "", *part.notes,
+                     *(a.name for a in geo.pmi)]).lower()
+    if any(w in text for w in WELD_WORDS):
+        out.append(f"{tag} (weld called out on the part or its notes)")
+    if not geo.is_sheet_metal and geo.stock.value in ("plate", "bar_rect", "bar_round") and geo.bodies <= 1:
+        s = stock_dims(geo)
+        stock_vol = s[0] * s[1] * s[2] * (math.pi / 4 if geo.stock.value == "bar_round" else 1.0)
+        if stock_vol > 0 and geo.removed_volume_mm3 / stock_vol > MAX_REMOVED_SHARE:
+            out.append(f"{tag} (machining would remove {geo.removed_volume_mm3 / stock_vol:.0%} of the "
+                       f"{geo.stock.value.replace('_', ' ')} stock: fabricated or cast?)")
+    if geo.face_count > 0 and geo.features:
+        claimed = {i for f in geo.features for i in f.face_ids}
+        if claimed:  # hand-built geometry without face ids is not judged
+            share = 1.0 - len(claimed) / geo.face_count
+            if share > MAX_UNCLAIMED_FACES:
+                out.append(f"{tag} ({share:.0%} of the faces match no recognised feature)")
+    return out
+
+
+def _contacts(geo: PartGeometry) -> list[tuple[int, int, float]]:
+    """Member pairs whose envelopes touch, with the length of the shared edge (the joint)."""
+    out = []
+    ms = geo.members
+    for i, a in enumerate(ms):
+        for b in ms[i + 1:]:
+            lo = [max(p, q) for p, q in zip((a.bbox.min.x, a.bbox.min.y, a.bbox.min.z),
+                                            (b.bbox.min.x, b.bbox.min.y, b.bbox.min.z))]
+            hi = [min(p, q) for p, q in zip((a.bbox.max.x, a.bbox.max.y, a.bbox.max.z),
+                                            (b.bbox.max.x, b.bbox.max.y, b.bbox.max.z))]
+            ext = [h - l for l, h in zip(lo, hi)]
+            if min(ext) < -0.05:
+                continue
+            out.append((a.index, b.index, max(ext)))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # setup planning
 # ---------------------------------------------------------------------------
 
@@ -276,6 +329,18 @@ def _has_clamp_flats(geo: PartGeometry) -> bool | None:
     if prof is None or "clamp_flats" not in prof.params:
         return None
     return prof.params["clamp_flats"] > 0.5
+
+
+def _workholding(o: PlannedOp, prismatic: bool, flats: bool | None) -> str:
+    """How the part is held: the 5-axis on a fixture plate / dovetail, op 1 in a vise on
+    the saw-cut stock, op 2 in the vise on parallel flats or in soft jaws on the profile."""
+    if o.tag == "mill5":
+        return "fixture plate"
+    if not prismatic:
+        return "vise, V-block on the turned diameter"
+    if o.ctx.get("flip"):
+        return "soft jaws" if o.ctx.get("soft_jaws") else "vise"
+    return "vise"
 
 
 def plan_setups(geo: PartGeometry, shop: ShopConfig, mill_feats: list[Feature], prismatic: bool, on, need,
@@ -387,8 +452,9 @@ def plan_setups(geo: PartGeometry, shop: ShopConfig, mill_feats: list[Feature], 
             ops.append(op2)
     for n, o in enumerate(ops, start=1):
         o.ctx["setup_index"] = n
+        o.ctx["workholding"] = hold = _workholding(o, prismatic, _has_clamp_flats(geo))
         head = f"5-axis op {n}" if o.tag == "mill5" else f"Mill op {n}" + (" (flip)" if o.ctx.get("flip") else "")
-        o.description = f"{head}: {o.ctx['tail']}"
+        o.description = f"{head}, {hold}: {o.ctx['tail']}"
     if unassigned:
         ids = ", ".join(f.id for f in unassigned)
         questions.append(f"Features {ids} have no machining operation.")
@@ -464,10 +530,11 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
     for w in geo.warnings:
         questions.append(f"Geometry: {w}.")
         gblock.append(f"geometry: {w}")
-    if geo.bodies > 1:
-        questions.append(f"The model has {geo.bodies} solid bodies (a weldment or an assembly?): the draft routes "
-                         "them as one part; split into a cut list + weld routing or confirm.")
-        gblock.append(f"model has {geo.bodies} solid bodies; routed as one part")
+    doubts = single_body_doubts(part, geo)
+    if doubts:
+        questions.append("The part may not be one machined body from one stock (" + "; ".join(
+            d.split("(", 1)[-1].rstrip(")") for d in doubts) + "): confirm the route.")
+        gblock.extend(doubts)
     if part.quantity is None:
         questions.append("Lot quantity not given: enter the typical order quantity.")
         gblock.append("lot quantity unknown; setup/fixture plan and history match depend on it")
@@ -510,6 +577,34 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
                 op.ctx["thickness"] = t
                 cut_ops.append(op)
                 used |= {f.id for f in lf}
+    elif geo.bodies > 1 and geo.members:
+        plates = [m for m in geo.members if m.kind == "plate"]
+        others = [m for m in geo.members if m.kind != "plate"]
+        if plates:
+            blank = max((tuple(sorted((m.bbox.max.x - m.bbox.min.x, m.bbox.max.y - m.bbox.min.y,
+                                       m.bbox.max.z - m.bbox.min.z), reverse=True)) for m in plates),
+                        key=lambda d: d[0] * d[1])
+            wc = need("laser", blank, "laser cutting the plate members")
+            if wc is not None:
+                lf = [f for f in feats if f.kind in HOLE_KINDS | {K.slot}]
+                op = PlannedOp("laser", wc, f"Laser cut {len(plates)} plate member(s) with their holes",
+                               [f.id for f in lf])
+                op.ctx["thickness"] = max(m.thickness_mm for m in plates)
+                cut_ops.append(op)
+                used |= {f.id for f in lf}
+        if others:
+            wc, why = pick_wc(shop, "saw", sdims)
+            if wc is not None:
+                cut_ops.append(PlannedOp("stock_saw", wc, f"Saw cut {len(others)} bar / tube member(s)"))
+        wc = need("weld", pdims, "welding the members")
+        if wc is not None:
+            joints = _contacts(geo)
+            op = PlannedOp("weld", wc, f"Fit up, tack and weld {len(geo.members)} members ({len(joints)} joint(s))")
+            op.ctx["weld_length_mm"] = sum(2 * j[2] for j in joints)
+            op.ctx["members"] = len(geo.members)
+            op.blockers.append("weld sizes and lengths estimated from member contacts; take them from the "
+                               "weld symbols on the print")
+            cut_ops.append(op)
     elif on("stock_prep") and geo.stock.value in ("bar_round", "bar_rect", "plate"):
         wc, why = pick_wc(shop, "saw", sdims)
         if wc is not None:
@@ -547,8 +642,9 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
 
     # ---- milling: the fewest setups a shop would use ----------------------
     mill_feats = [f for f in feats if f.id not in used and f.kind != K.bend
-                  and not (geo.is_sheet_metal and f.kind == K.chamfer)]
-    prismatic = not geo.is_sheet_metal and not machining
+                  and not (geo.is_sheet_metal and f.kind == K.chamfer)
+                  and not (geo.bodies > 1 and f.kind in (K.planar_face, K.outer_profile, K.chamfer, K.fillet))]
+    prismatic = not geo.is_sheet_metal and not machining and geo.bodies <= 1
     mill_ops, deburr_feats = plan_setups(geo, shop, mill_feats, prismatic, on, need, questions, gblock,
                                          pdims if machining else stock_dims(geo))
     machining += mill_ops
@@ -568,7 +664,7 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
                 ops.append(op)
 
     # ---- deburr + wash ---------------------------------------------------
-    cutting = [o for o in ops if o.tag in ("laser", "turn", "mill", "mill5")]
+    cutting = [o for o in ops if o.tag in ("laser", "turn", "mill", "mill5", "weld")]
     if cutting and on("deburr_after_cut"):
         wc = need("deburr", pdims, "deburr")
         if wc is not None:

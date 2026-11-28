@@ -84,6 +84,16 @@ class StockKind(str, Enum):
     sheet = "sheet"
 
 
+class Member(BaseModel):
+    """One solid body of a multi-body model (a weldment member or an assembly part)."""
+
+    index: int
+    kind: Literal["plate", "bar", "tube", "other"]
+    bbox: BBox
+    volume_mm3: float
+    thickness_mm: float  # smallest envelope dimension (plate thickness, bar size)
+
+
 class PartGeometry(BaseModel):
     source_file: str
     units: Literal["mm"] = "mm"
@@ -102,10 +112,26 @@ class PartGeometry(BaseModel):
     glb_path: str | None = None  # tessellation for the viewer
     pmi: list[PmiAnnotation] = Field(default_factory=list)  # semantic PMI, when the model carries it
     bodies: int = 1  # solid bodies in the file (more than one: a weldment or an assembly)
+    members: list[Member] = Field(default_factory=list)  # the bodies when there is more than one
     warnings: list[str] = Field(default_factory=list)  # geometry problems every downstream line must flag
 
 
 # ---------- part / shop ----------
+
+class Requirement(BaseModel):
+    """A print / engineer requirement on the part (from the part's meta, a drawing or an
+    engineer): it drives the inspection plan, and the drawing reads its limits from the
+    plan characteristic that carries it."""
+
+    feature: str  # what it constrains, as the print words it: "Bearing seat dia (6204)"
+    nominal: float
+    plus: float  # upper deviation (positive)
+    minus: float  # lower deviation (positive, applied as nominal - minus)
+    unit: Literal["mm", "deg"] = "mm"
+    critical: bool = False
+    note: str | None = None  # fit class or remark: "H7"
+    source: Literal["engineer", "drawing", "pmi"] = "engineer"
+
 
 class PartInput(BaseModel):
     part_number: str
@@ -115,6 +141,8 @@ class PartInput(BaseModel):
     quantity: int | None = None  # typical lot size; None -> ask
     finish: str | None = None
     step_path: str
+    requirements: list[Requirement] = Field(default_factory=list)  # print tolerances (optional)
+    notes: list[str] = Field(default_factory=list)  # print notes ("weld all around", "break edges ...")
 
 
 class WorkCenter(BaseModel):
@@ -128,10 +156,11 @@ class WorkCenter(BaseModel):
     labor_rate_per_hr: float
     machine_rate_per_hr: float
     default_setup_min: float
-    # optional per-machine time-model data (spindle_kw, tool_change_min, load_unload_min,
-    # fixture_min, tool_load_min, prove_out_min, rapid_mm_min, mrr_factor, overhead_rate_per_hr).
-    # Set by mfgr.shopio from the shop's CSV; None = the routing module's defaults.
-    physics: dict[str, float] | None = None
+    # optional per-machine time-model data Carbon does not hold (spindle_kw, rapid_mm_min,
+    # tool_change_min, load_unload_min, fixture_min, tool_load_min, prove_out_min,
+    # mrr_factor, max_sheet_mm, overhead_rate_per_hr). Set by mfgr.shopio from the shop's
+    # CSV; None = the routing module's defaults for the work center's kind.
+    physics: dict | None = None
 
 
 class Material(BaseModel):
@@ -171,17 +200,38 @@ class Operation(BaseModel):
     confidence: Confidence
 
 
+class RoutingAlternative(BaseModel):
+    """A setup plan the draft priced and did not choose (e.g. 3-axis op1/op2/side setups
+    vs one 5-axis clamping), so the engineer sees the runner-up and why."""
+
+    label: str
+    operations: list[str]  # "work center: description" per machining op
+    setups: int
+    machine_min_per_part: float
+    cost_per_part: float  # (setup cost / lot + run cost), shop rates
+    lot_quantity: int
+    chosen: bool = False
+
+
 class Routing(BaseModel):
     part_number: str
     revision: str
     operations: list[Operation]
     questions: list[str] = Field(default_factory=list)  # missing info the engineer must answer
+    alternatives: list[RoutingAlternative] = Field(default_factory=list)  # setup plans priced (chosen first)
 
 
 class SamplingRule(BaseModel):
     kind: Literal["all", "first_last", "every_n", "aql"]
     n: int | None = None
     aql: float | None = None
+
+
+class BasicLocation(BaseModel):
+    feature_id: str
+    x: float
+    y: float
+    z: float
 
 
 class Characteristic(BaseModel):
@@ -199,12 +249,32 @@ class Characteristic(BaseModel):
     confidence: Confidence
     feature_ids: list[str] = Field(default_factory=list)  # every feature it covers (a 4X pattern lists all 4)
     source: Literal["pmi", "drawing", "default", "engineer"] | None = None  # where the tolerance came from
+    count: int | None = None  # pattern size: one characteristic, one (range) balloon, n features
+    kind: str | None = None  # gauge class: hole_diameter, position, profile, ... (drawing symbol choice)
+    zone: Literal["diameter"] | None = None  # geometric tolerance with a cylindrical zone
+    datum_refs: list[str] = Field(default_factory=list)  # DRF letters a geometric tolerance refers to
+    basic: list[BasicLocation] = Field(default_factory=list)  # true-position basic dims from the DRF origin
+    requirement: str | None = None  # the Requirement.feature it carries (print requirement)
+
+
+class Datum(BaseModel):
+    """One datum of the plan's datum reference frame. Positions are basic dimensions
+    from the DRF origin (A plane height, B axis / plane, C clocking) in part axes."""
+
+    letter: str  # "A", "B", "C"
+    kind: Literal["plane", "axis"]
+    feature_id: str | None = None
+    origin: Vec3 | None = None  # a point on the plane / axis
+    direction: Vec3 | None = None  # plane normal or axis direction
+    source: Literal["pmi", "engineer", "draft"] = "draft"  # draft = chosen by the drafter, to confirm
+    note: str = ""
 
 
 class InspectionPlan(BaseModel):
     part_number: str
     revision: str
     characteristics: list[Characteristic]
+    datums: list[Datum] = Field(default_factory=list)  # datum reference frame (A, B, C)
 
 
 class DrawingDimension(BaseModel):
