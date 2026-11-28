@@ -105,7 +105,13 @@ def main(name: str) -> int:
 
     approved = draft.model_copy(update={"status": DraftStatus.approved,
                                         "approved_by": "testbench/release_hero.py"})
-    with DbBackend(dsn()) as be:
+    # Mapping: $MFGR_CARBON_MAPPING if set (else nothing mapped, nothing created; the hero's work
+    # centers already exist from its first release). Storage: the test instance's own key, so the
+    # drawing and STEP land in the item's Files tab.
+    key_file = Path(os.environ.get("MFGR_CARBON_STATE", Path.home() / ".mfgr-carbon")) / "secrets" / "service_role_key"
+    key = key_file.read_text().strip() if key_file.exists() else None
+    with DbBackend(dsn(), storage_url="http://127.0.0.1:54321/storage/v1" if key else None,
+                   service_key=key) as be:
         r = release(approved, be, shop=shop)
         with be.tx():
             scales = be._q("SELECT column_name, numeric_precision, numeric_scale FROM "
@@ -116,7 +122,8 @@ def main(name: str) -> int:
                       "make_method_id": r.carbon_make_method_id,
                       "inspection_plan_id": r.carbon_inspection_plan_id,
                       "operations": len(r.carbon_operation_ids), "calls": r.calls,
-                      "error": r.error, "readback_diff": r.readback_diff[:10]}, indent=2))
+                      "error": r.error, "readback_diff": r.readback_diff[:10], "warnings": r.warnings},
+                     indent=2))
     if r.ok:
         print(f"ERP path: /x/part/{r.carbon_item_id}")
     return 0 if r.ok else 1

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from mfgr.carbon.mapping import OutsideProcess, approval_record
 from mfgr.model import (
     BBox, Characteristic, Confidence, Draft, DraftStatus, Drawing, InspectionPlan, Material,
     Operation, PartGeometry, PartInput, Routing, SamplingRule, ShopConfig, StockKind, Vec3, WorkCenter,
@@ -59,13 +60,60 @@ def backend():
     if not ok:
         pytest.skip("Carbon migrations not applied on this database")
     from mfgr.carbon.db_backend import CarbonReleaseError, DbBackend
+    from mfgr.carbon.mapping import CarbonMapping
 
+    state = Path(os.environ.get("MFGR_CARBON_STATE", Path.home() / ".mfgr-carbon"))
+    key = env.get("CARBON_SERVICE_KEY")
+    if not key and (state / "secrets" / "service_role_key").exists():
+        key = (state / "secrets" / "service_role_key").read_text().strip()
     try:
-        b = DbBackend(dsn, env.get("CARBON_COMPANY_ID") or None, env.get("CARBON_USER_ID") or None)
+        # The test instance opts in to creating our test work centers and processes.
+        b = DbBackend(dsn, env.get("CARBON_COMPANY_ID") or None, env.get("CARBON_USER_ID") or None,
+                      mapping=CarbonMapping(create_missing=True),
+                      storage_url=env.get("CARBON_STORAGE_URL") or ("http://127.0.0.1:54321/storage/v1" if key else None),
+                      service_key=key)
     except CarbonReleaseError as e:  # no company onboarded yet
         pytest.skip(f"Carbon instance has no usable company/user: {e}")
+    wc = b.ensure_shop(SHOP)
+    b.mapping = b.mapping.model_copy(update={
+        "materials": {"AL6061": _material_item(b)},
+        "outside": {"T-OSP": OutsideProcess(supplier_process_id=_supplier_process(b, wc["process:T-P-OSP"]),
+                                            unit_cost=4.5)},
+    })
     yield b
     b.close()
+
+
+MATERIAL_ITEM = "TB-AL6061-PLATE"
+
+
+def _material_item(b) -> str:
+    """A Material item to cut the test parts from (the ERP admin's record on a real shop)."""
+    with b.tx():
+        if not b._one('SELECT 1 AS ok FROM "item" WHERE "readableId" = %s AND "companyId" = %s AND "type" = \'Material\'',
+                      (MATERIAL_ITEM, b.company_id)):
+            b._q('INSERT INTO "item" ("readableId", "name", "type", "replenishmentSystem", "defaultMethodType", '
+                 '"itemTrackingType", "unitOfMeasureCode", "active", "companyId", "createdBy") VALUES '
+                 "(%s, %s, 'Material', 'Buy', 'Pull from Inventory', 'Inventory', 'EA', true, %s, %s)",
+                 (MATERIAL_ITEM, "6061-T6 plate blank (test)", b.company_id, b.user_id))
+    return MATERIAL_ITEM
+
+
+def _supplier_process(b, process_id: str) -> str:
+    """An outside anodizer with a 7-day lead time and a 150 minimum (purchasing's record)."""
+    with b.tx():
+        sup = b._one('SELECT "id" FROM "supplier" WHERE "name" = %s AND "companyId" = %s',
+                     ("TB Anodizer", b.company_id))
+        if sup is None:
+            sup = b._one('INSERT INTO "supplier" ("name", "companyId", "createdBy") VALUES (%s, %s, %s) RETURNING "id"',
+                         ("TB Anodizer", b.company_id, b.user_id))
+        sp = b._one('SELECT "id" FROM "supplierProcess" WHERE "supplierId" = %s AND "processId" = %s',
+                    (sup["id"], process_id))
+        if sp is None:
+            sp = b._one('INSERT INTO "supplierProcess" ("supplierId", "processId", "leadTime", "minimumCost", '
+                        '"companyId", "createdBy") VALUES (%s, %s, 7, 150, %s, %s) RETURNING "id"',
+                        (sup["id"], process_id, b.company_id, b.user_id))
+    return sp["id"]
 
 
 # ---------- a small hand-built shop and draft ----------
@@ -83,6 +131,7 @@ SHOP = ShopConfig(
         _wc("T-VMC", "Test VMC", "T-P-MILL", "Test Milling", "mill_3ax", 65.0, 85.0, 30.0),
         _wc("T-DEB", "Test Deburr", "T-P-DEB", "Test Deburr", "deburr", 40.0),
         _wc("T-INS", "Test Inspect", "T-P-INS", "Test Inspection", "inspect", 60.0),
+        _wc("T-OSP", "Test Anodize (outside)", "T-P-OSP", "Test Anodize", "outside", 0.0, 0.0, 0.0),
     ],
     materials=[Material(code="AL6061", name="6061-T6", density_g_cm3=2.70, machinability=1.0)],
 )
@@ -101,6 +150,7 @@ ROUTING_A = [
     _op(10, "T-SAW", "Saw blank 110 x 60 x 25", 5.0, 1.5, 1.5),
     _op(20, "T-VMC", "Mill op 1: face, profile, drill 4x 6.6", 30.0, 4.25, 3.8),
     _op(30, "T-DEB", "Deburr all edges", 0.0, 1.0, 0.0),
+    _op(35, "T-OSP", "Outside processing: clear anodize", 0.0, 0.0, 0.0),
     _op(40, "T-INS", "Inspect per plan", 5.0, 2.0, 0.0, ["C001", "C002", "C003"]),
 ]
 ROUTING_B = [
@@ -137,7 +187,8 @@ def make_draft(pn: str, ops=ROUTING_A, chars=CHARS_A, rev="A") -> Draft:
     return Draft(id=f"draft-{pn}", part=part, geometry=geo,
                  routing=Routing(part_number=pn, revision=rev, operations=list(ops)),
                  inspection=InspectionPlan(part_number=pn, revision=rev, characteristics=list(chars)),
-                 drawing=drawing, status=DraftStatus.approved)
+                 drawing=drawing, status=DraftStatus.approved, approved_by="test engineer",
+                 approved_at="2026-11-27T12:00:00Z")
 
 
 # ---------- row counting straight from Carbon's tables ----------
@@ -159,6 +210,9 @@ def counts(b, item_id: str) -> dict[str, int]:
                               'AND "status" = \'Active\'', (item_id,))[0]["n"],
             "features": q('SELECT count(*) AS n FROM "inspectionFeature" f JOIN "inspectionDocument" d '
                           'ON d."id" = f."inspectionDocumentId" WHERE d."partId" = %s', (item_id,))[0]["n"],
+            "stock_lines": q('SELECT count(*) AS n FROM "methodMaterial" x JOIN "makeMethod" m '
+                             "ON m.\"id\" = x.\"makeMethodId\" WHERE m.\"itemId\" = %s "
+                             "AND (x.\"customFields\"->'mfgr'->>'stock') = 'true'", (item_id,))[0]["n"],
             "work_centers": q('SELECT count(*) AS n FROM "workCenter" WHERE "companyId" = %s '
                               "AND \"customFields\"->'mfgr'->>'id' LIKE 'T-%%'", (b.company_id,))[0]["n"],
             "processes": q('SELECT count(*) AS n FROM "process" WHERE "companyId" = %s '
@@ -181,10 +235,22 @@ def test_release_creates_active_records_and_empty_diff(backend):
     assert len(r.carbon_operation_ids) == len(ROUTING_A)
     rb = backend.read_back(r.carbon_item_id)
     assert rb["make_method_id"] == r.carbon_make_method_id
-    assert [o["seq"] for o in rb["operations"]] == [10, 20, 30, 40]
-    assert [o["mfgr_work_center_id"] for o in rb["operations"]] == ["T-SAW", "T-VMC", "T-DEB", "T-INS"]
-    assert rb["operations"][3]["operation_type"] == "Inspection"
-    assert rb["operations"][3]["inspection_document_id"] == r.carbon_inspection_plan_id
+    assert [o["seq"] for o in rb["operations"]] == [10, 20, 30, 35, 40]
+    assert [o["mfgr_work_center_id"] for o in rb["operations"]] == ["T-SAW", "T-VMC", "T-DEB", "T-OSP", "T-INS"]
+    assert rb["operations"][-1]["operation_type"] == "Inspection"
+    assert rb["operations"][-1]["inspection_document_id"] == r.carbon_inspection_plan_id
+    # Outside processing carries purchasing's supplier process, its 7-day lead time and minimum.
+    osp = rb["operations"][3]
+    assert osp["operation_type"] == "Outside Processing"
+    assert osp["supplier_process_id"] == backend.mapping.outside["T-OSP"].supplier_process_id
+    assert (osp["lead_time_days"], osp["minimum_cost"], osp["unit_cost"]) == (7.0, 150.0, 4.5)
+    # One stock line: the mapped Material item, counted per part in its unit (EA).
+    [line] = rb["materials"]
+    assert line["readable_id"] == MATERIAL_ITEM and line["quantity"] == 1.0 and line["unit"] == "EA"
+    assert line["mfgr"]["size_mm"] == [110.0, 60.0, 25.0]
+    # Who approved which content, on the Carbon make-method version.
+    assert rb["approval"] == approval_record(make_draft(f"TB-{RUN}-001"))
+    assert rb["flags"] == [] and not [w for w in r.warnings if "outside" in w or "stock" in w]
     assert [c["id"] for c in rb["characteristics"]] == ["C001", "C002", "C003"]
     # Gauges reuse Carbon's existing gauge types by name, case-insensitively ("Pin Gauge").
     assert [c["gauge"].lower() for c in rb["characteristics"]] == ["caliper", "pin gauge", "cmm"]
@@ -193,7 +259,7 @@ def test_release_creates_active_records_and_empty_diff(backend):
     json.dumps(rb)  # the queue stores read-backs as JSON
     c = counts(backend, r.carbon_item_id)
     assert c["items"] == 1 and c["active_methods"] == 1 and c["active_plans"] == 1
-    assert c["work_centers"] == 4 and c["processes"] == 4
+    assert c["work_centers"] == 5 and c["processes"] == 5 and c["stock_lines"] == 1
 
 
 def test_rerelease_is_a_no_op_with_no_duplicates(backend):
@@ -207,6 +273,12 @@ def test_rerelease_is_a_no_op_with_no_duplicates(backend):
     assert (r2.carbon_item_id, r2.carbon_make_method_id, r2.carbon_operation_ids, r2.carbon_inspection_plan_id) == (
         r1.carbon_item_id, r1.carbon_make_method_id, r1.carbon_operation_ids, r1.carbon_inspection_plan_id)
     assert c1["methods"] == 1 and c1["operations"] == len(ROUTING_A) and c1["features"] == len(CHARS_A)
+    assert c1["stock_lines"] == 1 and r2.calls == 4  # ensure_shop, upsert_part, attach_documents, check_current
+    # A new approval of the same content is a new record: a new version, not an edit.
+    r3 = _release(d.model_copy(update={"approved_by": "second approver"}), backend)
+    assert r3.ok, (r3.error, r3.readback_diff)
+    assert r3.carbon_make_method_id != r1.carbon_make_method_id
+    assert backend.read_back(r3.carbon_item_id)["approval"]["approved_by"] == "second approver"
 
 
 def test_backend_steps_are_idempotent_on_a_draft(backend):
@@ -301,6 +373,7 @@ def test_100_releases(backend):
         assert c["items"] == 1 and c["methods"] == 2 and c["active_methods"] == 1, (pn, c)
         assert c["operations"] == len(ROUTING_A) + len(ROUTING_B), (pn, c)
         assert c["plans"] == 2 and c["active_plans"] == 1, (pn, c)
+        assert c["stock_lines"] == 2, (pn, c)  # one per make-method version
 
 
 def test_queue_release_with_db_backend(backend, tmp_path):
@@ -315,3 +388,127 @@ def test_queue_release_with_db_backend(backend, tmp_path):
     r2 = _release(d, backend)  # synchronous path sees it as already released
     assert r2.ok and counts(backend, r1.carbon_item_id) == c1
     assert r2.carbon_make_method_id == r1.carbon_make_method_id
+    assert c1["stock_lines"] == 1  # the queue passes the draft, so the stock line and approval land too
+
+
+# ---------- master data stays Carbon's (panel gaps G005, G016-G019) ----------
+
+def _with_mapping(b, **update):
+    """Swap the backend's mapping for one test; returns the old one to restore."""
+    old = b.mapping
+    b.mapping = old.model_copy(update=update)
+    return old
+
+
+def test_release_never_rewrites_work_center_rates(backend):
+    """The ERP admin changed a rate in Carbon. A release keeps Carbon's value and reports it."""
+    wc = backend.ensure_shop(SHOP)
+    with backend.tx():
+        backend._q('UPDATE "workCenter" SET "laborRate" = 99, "name" = %s WHERE "id" = %s',
+                   ("Haas VF-2 (renamed by admin)", wc["T-VMC"]))
+    old = _with_mapping(backend, work_centers={"T-VMC": wc["T-VMC"]})  # mapped by id, as an admin would
+    try:
+        r = _release(make_draft(f"TB-{RUN}-007"), backend)
+        assert r.ok, (r.error, r.readback_diff)
+        with backend.tx():
+            row = backend._one('SELECT "name", "laborRate" FROM "workCenter" WHERE "id" = %s', (wc["T-VMC"],))
+        assert row["name"] == "Haas VF-2 (renamed by admin)" and float(row["laborRate"]) == 99.0
+        assert any("work center T-VMC" in w and "laborRate" in w and "Carbon kept" in w for w in r.warnings)
+        assert any("work center T-VMC" in w and "name" in w for w in r.warnings)
+    finally:
+        backend.mapping = old
+        with backend.tx():
+            backend._q('UPDATE "workCenter" SET "laborRate" = 65, "name" = %s WHERE "id" = %s',
+                       ("Test VMC", wc["T-VMC"]))
+
+
+def test_missing_master_data_needs_opt_in(backend):
+    from mfgr.carbon.db_backend import CarbonReleaseError
+
+    extra = _wc(f"T-NEW-{RUN}", f"Test new cell {RUN}", f"T-P-NEW-{RUN}", f"Test new process {RUN}", "mill_3ax")
+    shop = SHOP.model_copy(update={"work_centers": [*SHOP.work_centers, extra]})
+    old = _with_mapping(backend, create_missing=False)
+    try:
+        with pytest.raises(CarbonReleaseError) as e:
+            backend.ensure_shop(shop)
+        assert f"T-NEW-{RUN}" in str(e.value) and f"T-P-NEW-{RUN}" in str(e.value)
+        with backend.tx():
+            n = backend._q("SELECT count(*) AS n FROM \"workCenter\" WHERE \"customFields\"->'mfgr'->>'id' = %s",
+                           (extra.id,))[0]["n"]
+        assert n == 0
+        backend.mapping = backend.mapping.model_copy(update={"work_centers": {"T-SAW": "wc_not_there"}})
+        with pytest.raises(CarbonReleaseError, match="does not exist"):
+            backend.ensure_shop(SHOP)
+    finally:
+        backend.mapping = old
+
+
+class _Rollback(Exception):
+    pass
+
+
+def test_location_must_be_explicit_when_ambiguous(backend):
+    """With two locations a release refuses to pick one; the mapped one is used."""
+    from mfgr.carbon.db_backend import CarbonReleaseError
+
+    old = _with_mapping(backend, location_id=None)
+    try:
+        with pytest.raises(_Rollback):
+            with backend.tx():
+                second = backend._one(
+                    'INSERT INTO "location" ("name", "addressLine1", "city", "postalCode", "timezone", '
+                    '"companyId", "createdBy") VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING "id"',
+                    ("Second site", "n/a", "n/a", "00000", "UTC", backend.company_id, backend.user_id))["id"]
+                backend._location_id = None
+                with pytest.raises(CarbonReleaseError, match="set location_id"):
+                    backend._location()
+                backend.mapping = backend.mapping.model_copy(update={"location_id": second})
+                backend._location_id = None
+                assert backend._location() == second
+                raise _Rollback()  # the second site never exists outside this test
+    finally:
+        backend.mapping = old
+        backend._location_id = None
+
+
+def test_unmapped_stock_and_outside_processing_are_flagged_not_invented(backend):
+    pn = f"TB-{RUN}-008"
+    old = _with_mapping(backend, materials={}, outside={})
+    try:
+        r = _release(make_draft(pn), backend)
+        assert r.ok, (r.error, r.readback_diff)
+        rb = backend.read_back(r.carbon_item_id)
+        assert rb["materials"] == []  # no item invented
+        osp = next(o for o in rb["operations"] if o["seq"] == 35)
+        assert osp["supplier_process_id"] is None and osp["lead_time_days"] is None  # never a silent 0
+        assert any(f.startswith("stock line:") and "AL6061" in f for f in rb["flags"])
+        assert any(f.startswith("op 35 outside processing") for f in rb["flags"])
+        assert set(rb["flags"]) <= set(r.warnings)
+        r2 = _release(make_draft(pn), backend)  # still idempotent, flags still reported
+        assert r2.ok and r2.carbon_make_method_id == r.carbon_make_method_id
+        assert set(rb["flags"]) <= set(r2.warnings)
+    finally:
+        backend.mapping = old
+    # Once purchasing maps the supplier and the admin maps the material, the next release fills them in.
+    r3 = _release(make_draft(pn), backend)
+    assert r3.ok, (r3.error, r3.readback_diff)
+    rb = backend.read_back(r3.carbon_item_id)
+    assert len(rb["materials"]) == 1 and rb["flags"] == []
+
+
+def test_documents_attach_to_the_item(backend, tmp_path):
+    if not (backend.storage_url and backend.service_key):
+        pytest.skip("no Carbon storage URL/key on this machine")
+    pdf, step = tmp_path / "d.pdf", tmp_path / "p.step"
+    pdf.write_bytes(b"%PDF-1.4\n% test drawing\n")
+    step.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")
+    d = make_draft(f"TB-{RUN}-009")
+    d = d.model_copy(update={"drawing": d.drawing.model_copy(update={"pdf_path": str(pdf)}),
+                             "part": d.part.model_copy(update={"step_path": str(step)})})
+    r = _release(d, backend)
+    assert r.ok, (r.error, r.readback_diff)
+    docs = backend.read_back(r.carbon_item_id)["documents"]
+    pn = d.part.part_number
+    assert docs == {f"{pn}_revA_drawing.pdf": pdf.stat().st_size, f"{pn}_revA_model.step": step.stat().st_size}
+    r2 = _release(d, backend)
+    assert r2.ok and r2.carbon_make_method_id == r.carbon_make_method_id
