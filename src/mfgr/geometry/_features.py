@@ -201,6 +201,31 @@ def find_holes(ctx: Ctx) -> None:
         _emit_hole(ctx, st)
 
 
+SPLIT_MIN_SPAN = 1.5 * math.pi  # a bore cut by a clamp slit still wraps most of the way round
+
+
+def find_split_bores(ctx: Ctx) -> None:
+    """Clamp bores split by a slit: coaxial concave cylinders of one radius that wrap at
+    least SPLIT_MIN_SPAN but not the full turn. A through hole with `split` = 1 and the
+    gap angle, so a fit requirement on the bore (16 H8) and datum selection can use it."""
+    cyl = [r for r in ctx.recs if r.stype == "cylinder" and r.concave and r.idx not in ctx.used
+           and r.axis is not None]
+    for run in _group_coaxial(cyl):
+        if _full_cylinder(run):
+            continue
+        span = sum(r.u_span for r in run)
+        if span < SPLIT_MIN_SPAN or span >= TWO_PI - 1e-6:
+            continue
+        r0 = run[0]
+        if any(abs(r.radius - r0.radius) > LIN_TOL for r in run):
+            continue
+        t0, t1 = _t_span(run)
+        params = {"diameter": _r(2 * r0.radius), "depth": _r(t1 - t0), "split": 1.0,
+                  "split_gap_deg": _r(math.degrees(TWO_PI - span))}
+        ctx.add(RawFeature(FeatureKind.through_hole, sorted(r.idx for r in run), params, r0.axis.dv.copy(),
+                           r0.axis.at(0.5 * (t0 + t1))))
+
+
 def _closure(ctx: Ctx, line: AxisLine, t_end: float, outward: float, cand: set[int]):
     """Face closing the stack at t_end (blind floor or drill point), or None if open."""
     q = line.at(t_end)
@@ -524,10 +549,18 @@ def find_depressions(ctx: Ctx, radial_to: np.ndarray | None = None) -> None:
 
 
 def find_through_cutouts(ctx: Ctx) -> None:
-    """Windows and through slots in a plate: a closed loop of walls along the plate
-    axis with no floor, every wall facing the material across the opening. (Holes are
-    full cylinders and were taken already; the outer profile faces open air.)"""
-    ax = ctx.primary_axis
+    """Windows and through slots: a closed loop of walls along a principal axis with no
+    floor, every wall facing the material across the opening. The plate axis first, then
+    the other two (a slot through the base plate of a tall weldment). (Holes are full
+    cylinders and were taken already; the outer profile faces open air.)"""
+    prim = ctx.primary_axis
+    for k in sorted(range(3), key=lambda k: -abs(float(prim[k]))):
+        ax = np.zeros(3)
+        ax[k] = 1.0
+        _through_cutouts_along(ctx, ax)
+
+
+def _through_cutouts_along(ctx: Ctx, ax: np.ndarray) -> None:
     cand = {
         r.idx for r in ctx.recs
         if r.idx not in ctx.used and (
@@ -614,6 +647,7 @@ def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
                     "angle": _r(math.degrees(C.semi_angle)),
                     "length": _r(math.pi * (C.r_range[0] + C.r_range[1])),  # run length (mean circumference)
                     "diameter": _r(2 * C.r_range[1]),
+                    "concave": 1.0 if C.concave else 0.0,  # 1: a countersink / bore chamfer, 0: an outside edge
                 }
                 params.update(_normal_params(C))
                 ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.axis.dv, C.axis.at(tm)))

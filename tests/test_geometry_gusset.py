@@ -43,6 +43,10 @@ def test_gussets_are_plates_not_steps(welded):
         assert g.params["leg_x"] == pytest.approx(80.0, abs=0.5)  # along the base, front of upright to x 30
         assert g.params["leg_z"] == pytest.approx(66.0, abs=0.5)  # up the upright
         assert abs(g.axis.y) == pytest.approx(1.0)
+    # the two 11 x 20 fixing slots through the 10 mm base (not the part's thinnest direction)
+    slots = [f for f in geo.features if f.kind == K.slot]
+    assert len(slots) == 2 and all(abs(f.axis.z) == pytest.approx(1.0) for f in slots)
+    assert all(f.params["width"] == pytest.approx(11.0, abs=1e-3) for f in slots)
     # the slanted face is not a step at its centroid (the old misread: z 33.889)
     assert not any(f.kind == K.step and f.location is not None and abs(f.location.z - 33.889) < 0.01
                    for f in geo.features)

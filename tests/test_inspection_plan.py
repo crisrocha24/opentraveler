@@ -419,3 +419,27 @@ def test_four_holes_on_a_square_are_a_grid_not_a_bolt_circle():
     assert tp.pattern == {"count_x": 2.0, "pitch_x": 32.0, "count_y": 2.0, "pitch_y": 31.99}
     assert not any("PCD" in c.description for c in plan.characteristics)
     assert len(tp.basic) == 1
+
+
+def test_model_values_snap_to_design_values_or_flag():
+    part, geo = bracket()
+    near = Feature(id="F55", kind=FeatureKind.pocket, axis=v(0, 0, 1),
+                   params={"length": 40.004, "width": 22.995, "depth": 4.0}, location=v(60.0, 30.0, 20))
+    plan = _plan(part, _with(geo, near))
+    w = next(c for c in plan.characteristics if c.feature_id == "F55" and "width" in c.description)
+    ln = next(c for c in plan.characteristics if c.feature_id == "F55" and "length" in c.description)
+    assert (w.nominal, ln.nominal) == (23.0, 40.0)
+    assert not any("design dimension" in x for c in (w, ln) for x in c.confidence.reasons)
+
+
+def test_outside_edge_chamfer_round_a_hole_is_not_a_countersink():
+    part, geo = bracket()
+    edge = Feature(id="F56", kind=FeatureKind.chamfer, axis=v(0, 0, 1), location=v(110.0, 30.0, 20),
+                   params={"width": 0.5, "radial": 0.5, "angle": 45.0, "diameter": 32.0, "concave": 0.0})
+    csk = Feature(id="F57", kind=FeatureKind.chamfer, axis=v(0, 0, 1), location=v(110.0, 30.0, 20),
+                  params={"width": 1.0, "radial": 1.0, "angle": 45.0, "diameter": 10.0, "concave": 1.0})
+    hole = Feature(id="F58", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 8.0, "depth": 20},
+                   location=v(110.0, 30.0, 20))
+    plan = _plan(part, _with(geo, edge, csk, hole))
+    assert any(c.feature_id == "F57" and "countersink" in c.description for c in plan.characteristics)
+    assert not any(c.feature_id == "F56" and "countersink" in c.description for c in plan.characteristics)

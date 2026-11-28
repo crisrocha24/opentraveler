@@ -477,8 +477,19 @@ def _drf_origin(datums: list[Datum], lo) -> tuple[float, float, float]:
     return (origin[0], origin[1], origin[2])
 
 
+SNAP_MM = 0.01  # a model value this close to a clean design value (0.5 mm steps) is that value
+SNAP_STEP = 0.5
+
+
+def _snap(v: float) -> float:
+    """Design intent: 22.99 or 68.505 from the model is 23 / 68.5 on the print. Values
+    further from a clean step keep their (2-decimal) model value and are flagged."""
+    s = round(v / SNAP_STEP) * SNAP_STEP
+    return s if abs(v - s) <= SNAP_MM + 1e-12 else v
+
+
 def _basic_at(fid: str, loc, drf: _DRF, odd: list[str]) -> BasicLocation:
-    raw = [v - o for v, o in zip(loc, drf.origin)]
+    raw = [_snap(v - o) for v, o in zip(loc, drf.origin)]
     x, y, z = (round(v, NOMINAL_DP) for v in raw)
     if any(abs(v - round(v, NOMINAL_DP)) > 1e-3 for v in raw):
         odd.append(fid)
@@ -758,6 +769,8 @@ def _countersinks(geo: PartGeometry) -> set[str]:
     for f in geo.features:
         if f.kind != K.chamfer or not _p(f, "diameter") or f.axis is None:
             continue
+        if f.params.get("concave") == 0.0:
+            continue  # an outside edge chamfer round a hole, not a countersink
         hole_dias = [(_p(h, "diameter") or 0.0) for h in holes if (dd := _line_dist(h, f)) is not None and dd < 0.05]
         if any(0 < hd < (_p(f, "diameter") or 0.0) for hd in hole_dias):
             out.add(f.id)
@@ -924,6 +937,49 @@ def _making_ops(routing: Routing) -> tuple[dict[str, int], int | None]:
     return first, last_new
 
 
+_ORIENT_RE = re.compile(r"(perpendicular|parallel|square)\w*\s+to\s+(?:the\s+)?(.+?)\s+within\s+(\d+(?:\.\d+)?)",
+                        re.I)
+_GENERIC = {"bore", "axis", "face", "hole", "dia", "diameter", "the", "datum", "surface", "seat"}
+
+
+def _note_orientations(part: PartInput, drafts: list[_Draft], drf: _DRF) -> list[_Draft]:
+    """A print note such as "Motor seat perpendicular to tube axis within 0.1" is an
+    orientation tolerance: its own characteristic, referenced to a datum on the feature
+    the note names. That feature is found through the requirement that claimed it (the
+    note's "tube" matches "Arm tube bore dia"); it becomes the next datum letter. With no
+    such feature the row is drafted without a datum and flagged."""
+    out: list[_Draft] = []
+    for note in part.notes:
+        m = _ORIENT_RE.search(note)
+        if not m:
+            continue
+        kind, target, zone = m.group(1).lower(), m.group(2), float(m.group(3))
+        subject = note[:m.start()].strip() or "feature"
+        words = {w for w in re.split(r"[^a-z]+", target.lower()) if len(w) >= 3} - _GENERIC
+        hit = next((d for d in drafts if d.feature is not None and d.requirement and d.feature.kind in HOLE_KINDS
+                    and words & set(re.split(r"[^a-z]+", d.requirement.lower()))), None)
+        name = {"perpendicular": "perpendicularity", "parallel": "parallelism", "square": "perpendicularity"}[kind]
+        d = _Draft(None, "profile", f"{subject} {name} {zone:g}", 0.0,
+                   tol=Tolerance(plus=zone, minus=0.0, source="drawing"), requirement=note,
+                   reasons=["orientation tolerance from a print note; confirm the feature and datum on the drawing"])
+        if hit is not None:
+            f = hit.feature
+            have = next((x for x in drf.datums if x.feature_id == f.id), None)
+            if have is None:
+                letter = chr(ord(max(drf.letters, default="@")) + 1)
+                have = Datum(letter=letter, kind="axis", feature_id=f.id, origin=f.location, direction=f.axis,
+                             note=f"{hit.requirement} (datum for: {note})")
+                drf.datums.append(have)
+                drf.letters.append(letter)
+                drf.feature_of[letter] = f.id
+            d.datum_refs = [have.letter]
+            d.description += f" to datum {have.letter} ({target})"
+        else:
+            d.reasons.append(f"no feature found for the datum '{target}'; add the datum on the drawing")
+        out.append(d)
+    return out
+
+
 def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> InspectionPlan:
     """Draft the inspection plan. Also writes each characteristic id onto the routing
     operations that make or re-check it (`Operation.inspection_characteristic_ids`)."""
@@ -938,6 +994,7 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
     derived += _general_note_drafts(general)
     drafts = pmi + _overall(geo) + [d for d in derived if not _covered_by_pmi(d, pmi)]
     drafts += _apply_requirements(part.requirements, drafts, _candidates(geo, units))
+    drafts += _note_orientations(part, drafts, drf)
 
     chars: list[Characteristic] = []
     for i, dr in enumerate(drafts, start=1):
@@ -948,6 +1005,8 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
             reasons.append("nominal not available from the geometry; enter it")
             nominal = 0.0
         exact = dr.tol is not None and dr.tol.source in CONFIRMED_SOURCES  # a print / PMI value stays as given
+        if not exact and dr.unit == "mm":
+            nominal = _snap(nominal)
         if not exact and abs(nominal - round(nominal, NOMINAL_DP)) > 1e-9:
             reasons.append(f"model value {nominal:g} is not a design dimension (more than {NOMINAL_DP} decimals); "
                            f"drafted as {round(nominal, NOMINAL_DP):g}, confirm")
