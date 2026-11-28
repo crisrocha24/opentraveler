@@ -11,8 +11,7 @@
  },
  "reasons": [
   "O12: '45.711' has more than 2 decimals; not a design value (construction point or bounding box)",
-  "text '(106)' is crossed by a line (E28)",
-  "text '45\u00b0' is crossed by the top view"
+  "text '(106)' is crossed by a line (E28)"
  ],
  "scale": 1.0,
  "characteristics": 52,
