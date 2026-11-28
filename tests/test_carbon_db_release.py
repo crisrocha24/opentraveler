@@ -186,7 +186,8 @@ def test_release_creates_active_records_and_empty_diff(backend):
     assert rb["operations"][3]["operation_type"] == "Inspection"
     assert rb["operations"][3]["inspection_document_id"] == r.carbon_inspection_plan_id
     assert [c["id"] for c in rb["characteristics"]] == ["C001", "C002", "C003"]
-    assert [c["gauge"] for c in rb["characteristics"]] == ["caliper", "pin gauge", "CMM"]
+    # Gauges reuse Carbon's existing gauge types by name, case-insensitively ("Pin Gauge").
+    assert [c["gauge"].lower() for c in rb["characteristics"]] == ["caliper", "pin gauge", "cmm"]
     assert rb["characteristics"][0]["sampling"]["samplingPlanType"] == "First"
     assert rb["characteristics"][1]["sampling"]["samplingPercentage"] == pytest.approx(20.0)
     json.dumps(rb)  # the queue stores read-backs as JSON
