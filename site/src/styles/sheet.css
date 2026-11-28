@@ -145,6 +145,8 @@ table.data td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .sheet-svg.recolor svg [stroke]:not([stroke='none']) { stroke: var(--sheet-line); }
 .sheet-svg.recolor svg text, .sheet-svg.recolor svg tspan { fill: var(--sheet-line); }
 .sheet-svg.recolor svg rect.sheet-bg { fill: var(--sheet-bg); }
+.sheet-svg.recolor svg [fill='#ffffff'], .sheet-svg.recolor svg [fill='#fff'], .sheet-svg.recolor svg [fill='white'] { fill: var(--sheet-bg); }
+.sheet-svg.recolor svg [fill='#111111'], .sheet-svg.recolor svg [fill='#000000'], .sheet-svg.recolor svg [fill='#000'], .sheet-svg.recolor svg [fill='black'] { fill: var(--sheet-line); }
 
 
 /* ---------- motion (only when html.reveal-on: JS present, no reduced motion) ---------- */
