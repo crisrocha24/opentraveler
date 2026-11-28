@@ -237,3 +237,6 @@ class ReleaseResult(BaseModel):
     calls: int = 0
     error: str | None = None
     readback_diff: list[str] = Field(default_factory=list)  # empty == Carbon matches the draft exactly
+    # Carbon master-data differences (never written) and release flags left for people
+    # (e.g. outside processing with no supplier, unmapped stock material).
+    warnings: list[str] = Field(default_factory=list)

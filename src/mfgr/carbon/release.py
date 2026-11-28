@@ -6,9 +6,12 @@ as the durable queue (:data:`mfgr.carbon.queue.STEPS`):
     ensure_shop -> upsert_part -> check_current -> draft_make_method
     -> replace_inspection_plan -> replace_operations -> activate (last) -> read_back
 
-then diffs the read-back against the draft with the queue's own
-:func:`~mfgr.carbon.queue.diff_readback` (plus two structural checks). An empty
-diff is the only success. It works with any :class:`CarbonBackend` whose
+(plus ``attach_documents`` after ``upsert_part`` on a backend that has it), then
+diffs the read-back against the draft with the queue's own
+:func:`~mfgr.carbon.queue.diff_readback`, two structural checks, and the checks
+on the approval record, stock line, outside-processing terms and documents when
+the backend reads those back. An empty diff is the only success. Master-data
+differences and open flags go to ``ReleaseResult.warnings``. It works with any :class:`CarbonBackend` whose
 ``read_back`` has the shared shape (HttpBackend, DbBackend, the API's InMemoryBackend).
 
 Idempotent: ``check_current`` reads what Carbon has live; if that already equals
@@ -25,6 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from mfgr.carbon.base import CarbonBackend
+from mfgr.carbon.mapping import STOCK_FLAG, approval_record, stock_spec, stock_tag
 from mfgr.carbon.queue import diff_readback
 from mfgr.model import Draft, DraftStatus, ReleaseResult, ShopConfig
 
@@ -43,13 +47,53 @@ def at_carbon_precision(draft: Draft) -> Draft:
     return draft.model_copy(update={"routing": draft.routing.model_copy(update={"operations": ops})})
 
 
-def diff(draft: Draft, readback: dict, wc_map: dict[str, str]) -> list[str]:
+def _extras_diff(draft: Draft, rb: dict, shop: ShopConfig | None,
+                 documents: dict[str, int] | None) -> list[str]:
+    """Checks on what only some backends read back (each runs only when its key is present):
+    the approval record, the stock line, outside-processing terms and attached documents."""
+    out: list[str] = []
+    flags = list(rb.get("flags") or [])
+    if "approval" in rb:
+        want = approval_record(draft)
+        if rb.get("approval") != want:
+            out.append(f"approval record in Carbon {rb.get('approval')!r} != {want!r}")
+    if "materials" in rb and shop is not None:
+        ours = [m for m in rb.get("materials") or [] if (m.get("mfgr") or {}).get("stock")]
+        spec, _ = stock_spec(draft, shop)
+        if len(ours) > 1:
+            out.append(f"{len(ours)} stock lines on the make method, expected at most 1")
+        elif ours:
+            if spec is None or ours[0].get("mfgr") != stock_tag(spec):
+                out.append(f"stock line {ours[0].get('mfgr')!r} != {stock_tag(spec) if spec else None!r}")
+            elif not ours[0].get("quantity") or ours[0]["quantity"] <= 0:
+                out.append(f"stock line quantity {ours[0].get('quantity')!r} is not positive")
+        elif not any(f.startswith(STOCK_FLAG) for f in flags):
+            out.append("no stock line and no flag saying why")
+    for o in rb.get("operations") or []:
+        if o.get("operation_type") != "Outside Processing" or "lead_time_days" not in o:
+            continue
+        if o.get("lead_time_days") == 0:
+            out.append(f"op {o.get('seq')}: outside processing lead time written as 0")
+        complete = o.get("supplier_process_id") and o.get("lead_time_days") and o.get("unit_cost") is not None
+        if not complete and not any(f.startswith(f"op {o.get('seq')} outside processing") for f in flags):
+            out.append(f"op {o.get('seq')}: outside processing terms incomplete and not flagged")
+    if documents and rb.get("documents") is not None:
+        for name, size in documents.items():
+            have = rb["documents"].get(name)
+            if have != size:
+                out.append(f"document {name}: Carbon has {have!r} bytes, expected {size}")
+    return out
+
+
+def diff(draft: Draft, readback: dict, wc_map: dict[str, str], shop: ShopConfig | None = None,
+         documents: dict[str, int] | None = None) -> list[str]:
     """Differences between the draft and Carbon's read-back. Empty == identical."""
+    extras = _extras_diff(draft, readback, shop, documents)
     draft = at_carbon_precision(draft)
-    out = diff_readback(draft, readback, wc_map)
+    out = diff_readback(draft, readback, wc_map) + extras
     seqs = [o.get("seq") for o in readback.get("operations") or []]
     want = sorted(o.seq for o in draft.routing.operations)
-    if seqs != want and not out:
+    if seqs != want and not diff_readback(draft, readback, wc_map):
         out.append(f"operation order {seqs} != {want}")
     plan_id = readback.get("inspection_plan_id")
     for o in readback.get("operations") or []:
@@ -101,6 +145,16 @@ def _shop_for(backend: CarbonBackend, shop: ShopConfig | None) -> ShopConfig | N
         return None
 
 
+def _warnings(backend: CarbonBackend, readback: dict) -> list[str]:
+    """What the reviewer and the ERP admin must look at: master-data differences the backend
+    saw (never written) plus the flags Carbon carries on the released make method."""
+    seen: list[str] = []
+    for w in list(getattr(backend, "warnings", None) or []) + list(readback.get("flags") or []):
+        if w not in seen:
+            seen.append(w)
+    return seen
+
+
 def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None) -> ReleaseResult:
     shop = _shop_for(backend, shop)
     res = ReleaseResult(draft_id=draft.id, ok=False)
@@ -112,20 +166,26 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
     calls = 0
     out: dict[str, Any] = {}
     step = "ensure_shop"
+    docs: dict[str, int] | None = None
     try:
         if hook is not None:
-            hook(draft_id=draft.id, shop=shop, inspection_plan_id=None)
+            hook(draft_id=draft.id, shop=shop, inspection_plan_id=None, draft=draft)
         wc_map = backend.ensure_shop(shop); calls += 1
         step = "upsert_part"
         item_id = backend.upsert_part(draft.part); calls += 1
         res.carbon_item_id = item_id
+        attach = getattr(backend, "attach_documents", None)
+        if attach is not None:  # item files, not versioned: safe before check_current
+            step = "attach_documents"
+            docs = attach(item_id, draft); calls += 1
 
         step = "check_current"
         live = backend.read_back(item_id); calls += 1
-        if live.get("make_method_id") and not diff(draft, live, wc_map):
+        if live.get("make_method_id") and not diff(draft, live, wc_map, shop, docs):
             res.carbon_make_method_id = live.get("make_method_id")
             res.carbon_operation_ids = list(live.get("operation_ids") or [])
             res.carbon_inspection_plan_id = live.get("inspection_plan_id")
+            res.warnings = _warnings(backend, live)
             res.calls, res.ok = calls, True
             return res
 
@@ -134,7 +194,7 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
         step = "replace_inspection_plan"
         plan_id = backend.replace_inspection_plan(item_id, list(draft.inspection.characteristics)); calls += 1
         if hook is not None:
-            hook(draft_id=draft.id, shop=shop, inspection_plan_id=plan_id)
+            hook(draft_id=draft.id, shop=shop, inspection_plan_id=plan_id, draft=draft)
         step = "replace_operations"
         ops = sorted(draft.routing.operations, key=lambda o: o.seq)
         out["op_ids"] = backend.replace_operations(mm_id, ops, wc_map); calls += 1
@@ -145,13 +205,15 @@ def release(draft: Draft, backend: CarbonBackend, shop: ShopConfig | None = None
     except Exception as e:  # surfaced to the reviewer, never swallowed
         res.calls = calls
         res.error = f"{step}: {type(e).__name__}: {e}"
+        res.warnings = _warnings(backend, {})
         return res
 
     res.calls = calls
     res.carbon_make_method_id = after.get("make_method_id")
     res.carbon_operation_ids = list(after.get("operation_ids") or out.get("op_ids") or [])
     res.carbon_inspection_plan_id = after.get("inspection_plan_id")
-    res.readback_diff = diff(draft, after, wc_map)
+    res.warnings = _warnings(backend, after)
+    res.readback_diff = diff(draft, after, wc_map, shop, docs)
     res.ok = not res.readback_diff
     if not res.ok:
         res.error = f"read-back differs from the draft ({len(res.readback_diff)} differences)"
