@@ -25,7 +25,7 @@ const src = P.tests ? `pytest --collect-only on main${P.source_commit ? ` @ ${P.
         <span class="dot" aria-hidden="true"></span>
         <span class="nl">{nd.label}</span>
         <span class="nm mono">{nd.module}</span>
-        <span class="nt mono">{nd.tests === null ? (nd.key === 'step' ? 'input' : '—') : `${nd.tests} tests`}{nd.key === 'carbon' && P.carbon && <span class="nr">{P.carbon.passed}/{P.carbon.total} releases</span>}</span>
+        <span class="nt mono">{nd.key === 'step' ? 'input' : nd.tests ? `${nd.tests} tests` : <span class="nip">tests in progress</span>}{nd.key === 'carbon' && P.carbon && <span class="nr">{P.carbon.passed}/{P.carbon.total} releases</span>}{nd.key === 'carbon' && P.soak?.total != null && <span class="nr">{P.soak.passed}/{P.soak.total} soak</span>}{nd.key === 'drawing' && P.drawings?.passed > 0 && <span class="nr">{P.drawings.passed} sheets passed</span>}</span>
       </li>
     ))}
   </ol>

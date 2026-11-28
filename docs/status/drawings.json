@@ -1,0 +1,110 @@
+{
+  "source": "docs/reviews/round-2.md",
+  "round": 2,
+  "commit": "03b1c85",
+  "date": "2026-11-27",
+  "rule": "0 critical, 0 major and at most 2 minor findings per sheet",
+  "checked": 11,
+  "passed": [],
+  "sheets": [
+    {
+      "sheet": "robot_elbow_bracket",
+      "part_number": "OT-1001",
+      "critical": 1,
+      "major": 24,
+      "minor": 3,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "gearbox_housing",
+      "part_number": "OT-1002",
+      "critical": 3,
+      "major": 43,
+      "minor": 4,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "quad_motor_mount",
+      "part_number": "OT-1003",
+      "critical": 0,
+      "major": 35,
+      "minor": 2,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "spindle_shaft",
+      "part_number": "OT-1004",
+      "critical": 0,
+      "major": 19,
+      "minor": 5,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "sheet_enclosure",
+      "part_number": "OT-1005",
+      "critical": 0,
+      "major": 23,
+      "minor": 1,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "heatsink_block",
+      "part_number": "OT-1006",
+      "critical": 1,
+      "major": 32,
+      "minor": 3,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "pump_hub",
+      "part_number": "OT-1007",
+      "critical": 2,
+      "major": 18,
+      "minor": 3,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "welded_bracket",
+      "part_number": "OT-1008",
+      "critical": 0,
+      "major": 31,
+      "minor": 3,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "make_plate",
+      "part_number": "PLT-1001",
+      "critical": 1,
+      "major": 12,
+      "minor": 1,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "make_shaft",
+      "part_number": "SHF-2002",
+      "critical": 0,
+      "major": 7,
+      "minor": 1,
+      "visual": "fails",
+      "verdict": "fail"
+    },
+    {
+      "sheet": "make_bracket",
+      "part_number": "BRK-3003",
+      "critical": 1,
+      "major": 6,
+      "minor": 0,
+      "visual": "fails",
+      "verdict": "fail"
+    }
+  ]
+}

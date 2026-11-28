@@ -1,7 +1,8 @@
 ---
 // A drawing sheet. Real drawings (SVG written by the drawing module) are inlined so
-// they can be recolored for dark mode and animated. Until one exists, an empty
-// A3 sheet frame with the part's title block is shown and marked as a placeholder.
+// they can be recolored for dark mode and animated. A sheet is shown only after it has
+// passed the drawing checker (docs/status/drawings.json); until then the A3 frame with
+// the part's title block carries a "drawing in progress" note.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 interface Props { part: any; animate?: boolean }
@@ -15,12 +16,14 @@ const W = 420, H = 297, m = 10;
 const cols = 8, rows = 6;
 const letters = 'ABCDEF';
 const tol = (part.tolerances ?? []).slice(0, 4);
+const chk = part.drawingCheck;
+const last = chk && chk.checked ? `LAST CHECK: ROUND ${chk.round}, ${chk.date}` : 'NOT CHECKED YET';
 ---
 <figure class:list={['sheet-svg', 'recolor', { animate }]} data-real={svg ? '1' : '0'}>
   {svg ? (
     <Fragment set:html={svg} />
   ) : (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Placeholder drawing sheet for ${part.part_number}`}>
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Drawing sheet for ${part.part_number}: in progress`}>
       <rect class="sheet-bg" x="0" y="0" width={W} height={H} fill="#ffffff" />
       <g fill="none" stroke="#1a1e23">
         <rect class="draw" x={m / 2} y={m / 2} width={W - m} height={H - m} stroke-width="0.35" />
@@ -49,13 +52,19 @@ const tol = (part.tolerances ?? []).slice(0, 4);
         <text x={W - m - 117} y={H - m - 13} font-size="2.6">FINISH</text>
         <text x={W - m - 117} y={H - m - 5} font-size="2.6">{part.finish?.slice(0, 32)}</text>
         <text x={W - m - 57} y={H - m - 13} font-size="2.6">SHEET / SCALE</text>
-        <text x={W - m - 57} y={H - m - 5} font-size="3.4">1 OF 1 / --</text>
+        <text x={W - m - 57} y={H - m - 5} font-size="3.4">1 OF 1</text>
         <text x={m + 3} y={H - m - 3 - tol.length * 7} font-size="2.6">CRITICAL TOLERANCES (FROM PART METADATA)</text>
         {tol.map((t: any, i: number) => (
           <text x={m + 3} y={H - m - 3 - (tol.length - 1 - i) * 7} font-size="2.9">{t.feature.slice(0, 34)}  {t.nominal} +{t.plus}/-{t.minus}</text>
         ))}
-        <text x={W / 2} y={H / 2 - 6} font-size="7" text-anchor="middle" fill="#c4401a" letter-spacing="1.5">PLACEHOLDER</text>
-        <text x={W / 2} y={H / 2 + 4} font-size="3.6" text-anchor="middle">views, dimensions and balloons appear here when the drawing module has run on this part</text>
+        <g class="ipnote">
+          <rect class="sheet-bg" x={W / 2 - 98} y={H / 2 - 30} width="196" height="50" fill="#ffffff" stroke="#1a1e23" stroke-width="0.35" stroke-dasharray="2 1.4" />
+          <circle class="ipdot" cx={W / 2 - 86} cy={H / 2 - 18.2} r="1.6" fill="#b7791f" />
+          <text x={W / 2 - 81} y={H / 2 - 16.8} font-size="4" letter-spacing="0.9">DRAWING IN PROGRESS</text>
+          <text x={W / 2 - 88} y={H / 2 - 5} font-size="3.1">Published here after it passes the drawing checker:</text>
+          <text x={W / 2 - 88} y={H / 2 + 0.6} font-size="3.1">0 critical, 0 major, at most 2 minor findings.</text>
+          <text x={W / 2 - 88} y={H / 2 + 10} font-size="2.7" opacity="0.7" letter-spacing="0.5">{last}</text>
+        </g>
       </g>
     </svg>
   )}
@@ -63,5 +72,9 @@ const tol = (part.tolerances ?? []).slice(0, 4);
 <style>
   .sheet-svg { margin: 0; }
   .sheet-svg :global(text) { font-family: var(--font-mono); }
-  .sheet-svg.recolor :global(svg text[fill='#c4401a']) { fill: var(--accent); }
+  .ipdot { fill: var(--warn); }
+  @media (prefers-reduced-motion: no-preference) {
+    .ipdot { animation: ipd 2.4s ease-in-out infinite; }
+    @keyframes ipd { 50% { opacity: 0.35; } }
+  }
 </style>

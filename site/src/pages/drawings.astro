@@ -3,29 +3,82 @@ import Sheet from '../layouts/Sheet.astro';
 import Dim from '../components/Dim.astro';
 import DrawingSheet from '../components/DrawingSheet.astro';
 import Zoom from '../components/Zoom.astro';
+import InProgress from '../components/InProgress.astro';
 import hero from '../data/hero.json';
+import pipeline from '../data/pipeline.json';
+import { src } from '../lib/parts';
 const base = import.meta.env.BASE_URL;
-const real = hero.filter((p: any) => p.drawing).length;
+const parts: any[] = [...hero].sort((a: any, b: any) => a.part_number.localeCompare(b.part_number));
+const D: any = (pipeline as any).drawings;
+const published = parts.filter((p) => p.drawing);
+const pending = parts.filter((p) => !p.drawing);
 ---
-<Sheet title="Drawings" description="Every generated drawing sheet, full size, with zoom and pan." sheet={3} og="drawings">
+<Sheet title="Drawings" description="Drawing sheets generated for the example parts, published once they pass the drawing checker." sheet={3} og="drawings">
   <section class="section">
     <div class="wrap">
       <Dim n="03">Drawing sheets</Dim>
-      <p class="lede">Every drawing sheet generated for the example parts. Use the buttons or double-click to zoom, drag to pan, ctrl + wheel to zoom at the pointer. In dark mode the sheets are recolored as blueprints.</p>
-      <p class="note">
-        {real} of {hero.length} sheets generated.
-        {real < hero.length && <span class="stamp">Placeholder</span>}
-        {real < hero.length && ' Empty frames carry the part title block until the drawing module has run.'}
-      </p>
+      <p class="lede">A sheet is published here once it passes the drawing checker: 0 critical, 0 major and at most 2 minor findings, from the linter and a full-size read of the sheet. Published sheets open full size with zoom and pan; in dark mode they are recolored as blueprints.</p>
+      <div class="gate mono">
+        <div><span class="k">Published</span><span class="v">{published.length} of {parts.length}</span></div>
+        <div><span class="k">Last check</span><span class="v">{D ? `round ${D.round}, ${D.date}` : 'not run yet'}</span></div>
+        <div><span class="k">Checker review</span><span class="v">{D ? <a href={`https://github.com/jeranaias/opentraveler/blob/main/${D.source}`}>{D.source}</a> : 'docs/reviews/'}</span></div>
+      </div>
     </div>
   </section>
-  {hero.map((p: any) => (
+
+  {published.map((p: any) => (
     <section class="section" id={p.id}>
       <div class="wrap">
         <p class="label">{p.part_number} rev {p.revision} · {p.description}</p>
         <Zoom label={`Drawing sheet for ${p.part_number}`}><DrawingSheet part={p} /></Zoom>
-        <p class="note">{p.drawing ? <a href={`${base}${p.drawing}`}>Open SVG</a> : 'No sheet yet.'}</p>
+        <p class="note"><a href={`${base}${p.drawing}`}>Open SVG</a></p>
       </div>
     </section>
   ))}
+
+  {pending.length > 0 && (
+    <section class="section">
+      <div class="wrap">
+        <InProgress
+          title={published.length ? `${pending.length} more sheets in progress` : 'Drawing sheets in progress'}
+          text="The drawing generator is being revised against the checker's findings. Each sheet appears on this page, full size, as soon as it passes."
+          source="docs/status/drawings.json"
+        />
+        <ul class="pend">
+          {pending.map((p: any) => (
+            <li id={p.id}>
+              <img class="l" src={`${base}${src(p, 'img', 'Sm')}`} alt="" width="480" height="360" loading="lazy" decoding="async" />
+              {p.imgDark && <img class="dk" src={`${base}${src(p, 'imgDark', 'Sm')}`} alt="" width="480" height="360" loading="lazy" decoding="async" />}
+              <span class="pn mono">{p.part_number} rev {p.revision}</span>
+              <span class="d">{p.description}</span>
+              <span class="st mono"><i aria-hidden="true"></i>Drawing in progress</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  )}
 </Sheet>
+<style>
+  .gate { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--ink); margin-top: 16px; }
+  .gate > div { padding: 10px 14px; border-left: 1px solid var(--rule); min-width: 0; }
+  .gate > div:first-child { border-left: 0; }
+  .gate .k { display: block; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); }
+  .gate .v { display: block; font-size: 15px; margin-top: 3px; overflow-wrap: anywhere; }
+  .pend { list-style: none; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .pend li { border: 1px solid var(--rule); background: var(--paper); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .pend img { width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; }
+  .pend img.dk { display: none; }
+  :global(:root[data-theme='dark']) .pend img.dk { display: block; }
+  :global(:root[data-theme='dark']) .pend img.l { display: none; }
+  .pend .pn { font-size: 11.5px; color: var(--accent); margin-top: 4px; }
+  .pend .d { font-size: 13px; line-height: 1.35; color: var(--ink-2); }
+  .pend .st { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); margin-top: 6px; }
+  .pend .st i { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+  @media (max-width: 760px) {
+    .gate { grid-template-columns: 1fr; }
+    .gate > div { border-left: 0; border-top: 1px solid var(--rule); }
+    .gate > div:first-child { border-top: 0; }
+    .pend { grid-template-columns: 1fr 1fr; }
+  }
+</style>

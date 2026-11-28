@@ -10,7 +10,7 @@ import hero from '../data/hero.json';
   <section class="section">
     <div class="wrap">
       <Dim n="02">Example parts</Dim>
-      <p class="lede">Eight parts modelled in build123d. Each has a STEP model, a metadata file with material, lot size and critical tolerances, and a drawing sheet once the drawing module has run. Source: <a href="https://github.com/jeranaias/opentraveler/tree/main/examples/hero">examples/hero</a>.</p>
+      <p class="lede">Eight parts modelled in build123d. Each has a STEP model, a metadata file with material, lot size and critical tolerances, and a drawing sheet once it passes the drawing checker. Source: <a href="https://github.com/jeranaias/opentraveler/tree/main/examples/hero">examples/hero</a>.</p>
       <nav class="jump" aria-label="Parts">
         {hero.map((p: any) => <a href={`#${p.id}`}>{p.part_number}</a>)}
       </nav>
@@ -26,7 +26,7 @@ import hero from '../data/hero.json';
         <div class="cols">
           <div class="view">
             <PartView part={p} spin={false} live />
-            <p class="note">{p.glb ? 'Drag to orbit.' : 'Static render. An orbitable view appears when the geometry module writes the GLB.'}</p>
+            <p class="note">{p.glb ? 'Drag to orbit.' : 'Static render.'}</p>
           </div>
           <div class="facts">
             <table class="data">
@@ -52,14 +52,17 @@ import hero from '../data/hero.json';
             </table>
           </div>
         </div>
-        <Zoom label={`Drawing sheet for ${p.part_number}`}>
-          <DrawingSheet part={p} />
-        </Zoom>
+        {p.drawing ? (
+          <Zoom label={`Drawing sheet for ${p.part_number}`}>
+            <DrawingSheet part={p} />
+          </Zoom>
+        ) : <div class="sheet-pending"><DrawingSheet part={p} /></div>}
       </div>
     </section>
   ))}
 </Sheet>
 <style>
+  .sheet-pending { max-width: 760px; margin: 14px auto 0; }
   .jump { display: flex; flex-wrap: wrap; gap: 0; margin-top: 12px; border-left: 1px solid var(--rule); }
   .jump a { font: 12px var(--font-mono); padding: 6px 10px; border: 1px solid var(--rule); border-left: 0; text-decoration: none; }
   .head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }

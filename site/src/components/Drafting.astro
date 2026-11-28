@@ -25,9 +25,9 @@ const stats = (o: any) => o ? `${o.visible.length} visible · ${o.hidden.length}
       <p class="d-desc">{first.description}</p>
       <p class="d-stats mono">{stats(firstOutline)}</p>
       <dl class="d-read mono" aria-hidden="true">
-        <div><dt>X</dt><dd class="rx">—</dd></div>
-        <div><dt>Y</dt><dd class="ry">—</dd></div>
-        <div><dt>Snap</dt><dd class="rs">—</dd></div>
+        <div><dt>X</dt><dd class="rx"></dd></div>
+        <div><dt>Y</dt><dd class="ry"></dd></div>
+        <div><dt>Snap</dt><dd class="rs">off</dd></div>
       </dl>
       <p class="note d-note">Projected from the STEP with build123d hidden-line removal. Dimensions are the view's overall size in mm.</p>
     </aside>
@@ -58,7 +58,7 @@ const stats = (o: any) => o ? `${o.visible.length} visible · ${o.hidden.length}
   .d-read div { display: grid; grid-template-columns: 44px 1fr; border-top: 1px solid var(--rule); }
   .d-read div:first-child { border-top: 0; }
   .d-read dt { color: var(--ink-3); padding: 4px 8px; border-right: 1px solid var(--rule); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
-  .d-read dd { margin: 0; padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+  .d-read dd { margin: 0; padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; min-height: 1.6em; box-sizing: content-box; }
   .d-read .rs { color: var(--accent); }
   .d-note { margin-top: auto !important; font-size: 11px; }
   .d-sheet { position: relative; min-width: 0; padding: 10px 14px; }
@@ -248,7 +248,7 @@ const stats = (o: any) => o ? `${o.visible.length} visible · ${o.hidden.length}
       holder.addEventListener('pointerleave', () => {
         aiming = false;
         root.classList.remove('aim', 'snapped');
-        rx.textContent = '—'; ry.textContent = '—'; rs.textContent = '—';
+        rx.textContent = ''; ry.textContent = ''; rs.textContent = 'off';
       });
     }
   }

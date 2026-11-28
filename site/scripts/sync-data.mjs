@@ -23,6 +23,10 @@ let commit = process.env.GITHUB_SHA?.slice(0, 7) || 'dev';
 try { commit = execSync('git rev-parse --short HEAD', { cwd: repo }).toString().trim(); } catch {}
 writeFileSync(join(data, 'build.json'), JSON.stringify({ commit, date: new Date().toISOString().slice(0, 10) }, null, 2));
 
+// drawing checker gate (site/scripts/drawings-status.mjs writes it from docs/reviews/round-N.md)
+const drawingFile = join(repo, 'docs', 'status', 'drawings.json');
+const drawingStatus = existsSync(drawingFile) ? readJson(drawingFile) : null;
+
 // hero parts: metadata, renders, and any pipeline outputs that exist
 const heroDir = join(repo, 'examples', 'hero');
 const parts = [];
@@ -52,7 +56,11 @@ if (existsSync(heroDir)) {
     item.geometry = existsSync(join(out, 'geometry.json')) ? readJson(join(out, 'geometry.json')) : null;
     if (existsSync(join(out, 'outline.json'))) { copy(join(out, 'outline.json'), join(pub, 'hero', `${id}.outline.json`)); item.outline = `hero/${id}.outline.json`; }
     else item.outline = null;
-    if (existsSync(join(out, 'drawing.svg'))) { copy(join(out, 'drawing.svg'), join(pub, 'drawings', `${id}.svg`)); item.drawing = `drawings/${id}.svg`; }
+    // a drawing sheet is published only when docs/status/drawings.json lists it as passed
+    const pass = drawingStatus?.passed?.find((d) => d.sheet === id || d.part_number === meta.part_number);
+    if (pass?.svg && existsSync(join(repo, pass.svg))) { copy(join(repo, pass.svg), join(pub, 'drawings', `${id}.svg`)); item.drawing = `drawings/${id}.svg`; }
+    const chk = drawingStatus?.sheets?.find((d) => d.sheet === id || d.part_number === meta.part_number);
+    item.drawingCheck = drawingStatus ? { round: drawingStatus.round, date: drawingStatus.date, checked: !!chk, passed: !!item.drawing } : null;
     parts.push(item);
   }
 }
@@ -76,6 +84,7 @@ const pipeline = {
   date: existsSync(siteJson) ? readJson(siteJson).date ?? null : null,
   soak: existsSync(soakFile) ? readJson(soakFile) : null,
   carbon: existsSync(carbonFile) ? readJson(carbonFile) : null,
+  drawings: drawingStatus ? { round: drawingStatus.round, date: drawingStatus.date, source: drawingStatus.source, rule: drawingStatus.rule, checked: drawingStatus.checked, passed: drawingStatus.passed.length } : null,
 };
 // screenshots from real runs (docs/media) for the site
 const media = join(repo, 'docs', 'media');
@@ -91,7 +100,13 @@ writeFileSync(join(data, 'pipeline.json'), JSON.stringify(pipeline, null, 2));
 const badge = join(repo, 'docs', 'status', 'testbench.json');
 if (existsSync(badge)) copy(badge, join(pub, 'status', 'testbench.json'));
 const resultsIndex = join(pub, 'results', 'index.json');
-const results = existsSync(resultsIndex) ? readJson(resultsIndex) : readJson(join(data, 'results.placeholder.json'));
+let results = existsSync(resultsIndex) ? readJson(resultsIndex) : readJson(join(data, 'results.placeholder.json'));
+// docs/status/testbench.json is the README badge (shields endpoint). If it also carries
+// { run, headline } the headline is used even before a gallery index is published.
+if (results.placeholder && existsSync(badge)) {
+  const tb = readJson(badge);
+  if (tb.headline && tb.headline.total != null) results = { ...results, placeholder: false, run: tb.run ?? results.run, headline: tb.headline };
+}
 writeFileSync(join(data, 'results.json'), JSON.stringify(results, null, 2));
 
 // landing-page story: a real run writes public/results/story.json
@@ -99,4 +114,4 @@ const storyFile = join(pub, 'results', 'story.json');
 const story = existsSync(storyFile) ? readJson(storyFile) : readJson(join(data, 'story.placeholder.json'));
 writeFileSync(join(data, 'story.json'), JSON.stringify(story, null, 2));
 
-console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, carbon ${pipeline.carbon ? `${pipeline.carbon.passed}/${pipeline.carbon.total}` : 'none'}, results ${results.placeholder ? 'placeholder' : 'real'}, story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);
+console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, carbon ${pipeline.carbon ? `${pipeline.carbon.passed}/${pipeline.carbon.total}` : 'none'}, drawings ${pipeline.drawings ? `${pipeline.drawings.passed}/${pipeline.drawings.checked} passed (round ${pipeline.drawings.round})` : 'none'}, results ${results.placeholder ? 'placeholder' : 'real'}, story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);

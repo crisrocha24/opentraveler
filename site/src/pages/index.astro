@@ -7,6 +7,7 @@ import HeroViewport from '../components/HeroViewport.astro';
 import Drafting from '../components/Drafting.astro';
 import Pipeline from '../components/Pipeline.astro';
 import Marquee from '../components/Marquee.astro';
+import InProgress from '../components/InProgress.astro';
 import heroData from '../data/hero.json';
 import pipeline from '../data/pipeline.json';
 import story from '../data/story.json';
@@ -22,7 +23,7 @@ const stats = [
   { k: 'B-rep faces analyzed', v: sum('face_count'), src: 'mfgr.geometry' },
   { k: 'Features recognized', v: sum('feature_count'), src: 'mfgr.geometry' },
   { k: 'Tests collected', v: P.tests?.total ?? null, src: 'pytest, main' },
-  { k: 'Releases to Carbon', v: P.carbon ? P.carbon.passed : null, of: P.carbon ? P.carbon.total : null, src: P.carbon ? `self-hosted Carbon, ${P.carbon.date}` : 'not run yet' },
+  { k: 'Releases to Carbon', v: P.carbon ? P.carbon.passed : null, of: P.carbon ? P.carbon.total : null, src: P.carbon ? `self-hosted Carbon, ${P.carbon.date}` : 'docs/status/carbon_db.json' },
 ];
 const part: any = hero.find((p: any) => p.id === story.part) ?? hero[0];
 const inspection: any[] = story.inspection_from === 'meta'
@@ -31,14 +32,17 @@ const inspection: any[] = story.inspection_from === 'meta'
 const geoFeatures: any[] = part?.geometry?.features ?? [];
 const featureKinds = Object.entries(part?.geometry?.features_by_kind ?? {}) as [string, number][];
 const featureRows = story.features.length ? story.features : geoFeatures.filter((f) => f.kind !== 'fillet' && f.kind !== 'planar_face').slice(0, 9);
-const fmt = (v: number | null | undefined, d = 1) => (v === null || v === undefined ? '—' : v.toFixed(d));
+const fmt = (v: number | null | undefined, d = 1) => (v === null || v === undefined ? '' : v.toFixed(d));
+const D: any = P.drawings;
+const timesReady = !story.placeholder && story.operations.every((o: any) => o.setup_min != null && o.run_min != null);
 const release: any = (story as any).release;
 // real release of this part to the self-hosted Carbon test instance, when recorded
 const carbon: any = P.carbon && P.carbon.hero?.part_number === part?.part_number ? P.carbon : null;
+const nDrawn = hero.filter((p: any) => p.drawing).length;
 const showcase = [
-  { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.' },
-  { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.' },
-  { key: 'Inspection plan', id: 'spindle_shaft', text: 'Characteristics with nominal, tolerance, gauge and sampling.' },
+  { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.', state: nDrawn ? `${nDrawn} of ${hero.length} sheets published` : 'in progress: sheets publish once they pass the checker' },
+  { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.', state: timesReady ? 'drafted' : 'in progress: times in calibration' },
+  { key: 'Inspection plan', id: 'spindle_shaft', text: 'Characteristics with nominal, tolerance, gauge and sampling.', state: 'drafted; counts under review' },
 ].map((s) => ({ ...s, part: hero.find((p: any) => p.id === s.id) }));
 ---
 <Sheet title="OpenTraveler" description="STEP file in; routing with setup and run times, inspection plan and 2D drawing out; engineer review; release to Carbon ERP." sheet={1} og="index">
@@ -57,7 +61,7 @@ const showcase = [
           {stats.map((st, i) => (
             <div class="reveal" style={`--r:${i}`}>
               <dt class="label">{st.k}</dt>
-              <dd class="mono">{st.v === null ? <span class="na">—</span> : <><span class="count" data-to={st.v}>{st.v}</span>{st.of != null && <>/{st.of}</>}</>}</dd>
+              <dd class="mono">{st.v === null ? <span class="na">in progress</span> : <><span class="count" data-to={st.v}>{st.v}</span>{st.of != null && <>/{st.of}</>}</>}</dd>
               <dd class="src mono">{st.src}</dd>
             </div>
           ))}
@@ -77,8 +81,8 @@ const showcase = [
   <section class="section">
     <div class="wrap">
       <Dim n="02">One part, start to finish</Dim>
-      {story.placeholder && (
-        <p class="note banner"><span class="stamp">Placeholder</span> The model, its features and the Carbon release are real. Operation times and the drawing sheet appear here once they pass review; until then they show "—".</p>
+      {(!timesReady || !part.drawing) && (
+        <p class="note banner"><span class="chip mono"><i aria-hidden="true"></i>In progress</span> Real today: the model, its features, the test counts and the Carbon release. {[!timesReady && 'Operation times', !part.drawing && 'the drawing sheet'].filter(Boolean).join(' and ').replace(/^t/, 'T')} appear here once they pass review.</p>
       )}
       <div class="pipe-wrap"><Pipeline /></div>
       <div class="story" id="story">
@@ -110,22 +114,26 @@ const showcase = [
                 <ul class="tick">{featureRows.map((f: any) => <li data-faces={JSON.stringify(f.face_ids ?? [])}><span class="mono">{f.id}</span> {f.label}</li>)}</ul>
                 {!story.features.length && <p class="note">From <code>mfgr.geometry.analyze()</code> on the STEP: {geoFeatures.length} features on {part.geometry.face_count} faces. Each one lights up on the model.</p>}
               </>
-            ) : <p class="note">— Geometry run pending. Holes, pockets, bores and their access directions are listed here, and each one lights up on the model.</p>}
+            ) : <InProgress title="Feature recognition" text="Holes, pockets, bores and their access directions, each one lit on the model." source="examples/hero/site_assets.py" />}
           </li>
           <li class="step" data-step="routing">
             <p class="label">Step 3 · Routing</p>
             <h3>Operations with setup and run times</h3>
-            <table class="data ops">
-              <thead><tr><th>Op</th><th>Work center</th><th>Description</th><th>Setup min</th><th>Run min</th></tr></thead>
-              <tbody>
-                {story.operations.map((o: any) => (
-                  <tr class="op" data-faces={JSON.stringify(o.face_ids ?? [])}>
-                    <td class="num">{o.seq}</td><td>{o.work_center}</td><td>{o.description}</td>
-                    <td class="num">{fmt(o.setup_min)}</td><td class="num">{fmt(o.run_min, 2)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {timesReady ? (
+              <table class="data ops">
+                <thead><tr><th>Op</th><th>Work center</th><th>Description</th><th>Setup min</th><th>Run min</th></tr></thead>
+                <tbody>
+                  {story.operations.map((o: any) => (
+                    <tr class="op" data-faces={JSON.stringify(o.face_ids ?? [])}>
+                      <td class="num">{o.seq}</td><td>{o.work_center}</td><td>{o.description}</td>
+                      <td class="num">{fmt(o.setup_min)}</td><td class="num">{fmt(o.run_min, 2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <InProgress title={`Routing times for ${part.part_number}`} text="Setup and run minutes are being calibrated against shop history, with a prediction interval per operation. The operation list and its times appear here once they pass the accuracy check." source="site/public/results/story.json" />
+            )}
           </li>
           <li class="step" data-step="drawing">
             <p class="label">Step 4 · Drawing</p>
@@ -168,7 +176,7 @@ const showcase = [
             ) : release ? (
               <p class="release mono">Released to Carbon · item {release.item_id} · {release.operations} operations · read-back diff {release.readback_diff_empty ? 'empty' : 'NOT empty'}</p>
             ) : (
-              <p class="release mono pending">Release not run yet. The result line from a test run appears here: item id, operation count and whether the read-back diff is empty.</p>
+              <InProgress title="Release to Carbon" text="Item, make method and inspection plan ids from a release, and whether the read-back diff is empty." source="docs/status/carbon_db.json" />
             )}
           </li>
         </ol>
@@ -185,10 +193,10 @@ const showcase = [
             {s.part && <PartView part={s.part} spin={false} />}
             <h3>{s.key}</h3>
             <p class="note">{s.text}</p>
+            <p class="state mono">{s.part?.part_number} · {s.state}</p>
           </div>
         ))}
       </div>
-      <p class="note">Placeholder images: part renders until real drawings, routings and plans exist.</p>
     </div>
   </section>
 
@@ -205,7 +213,7 @@ const showcase = [
       <div>
         <Dim n="05">Testbench</Dim>
         {results.placeholder ? (
-          <p class="note">No testbench run published yet. Releases, escaped errors and first-pass yield appear here and on the <a href={`${base}results/`}>results page</a> after the first run.</p>
+          <InProgress compact title="First testbench run" text="Releases, escaped errors and first-pass yield over parts with known answers." source="docs/status/testbench.json"><p class="ip-more"><a href={`${base}results/`}>Results page</a></p></InProgress>
         ) : (
           <p class="mono">{results.headline.released}/{results.headline.total} released · {results.headline.escaped_errors} escaped errors · run {results.run.date} @ {results.run.commit}</p>
         )}
@@ -238,7 +246,12 @@ const showcase = [
   .tick li { padding: 3px 0; border-bottom: 1px dotted var(--rule); font-size: 13.5px; }
   .tick li .mono { color: var(--accent); font-size: 11.5px; margin-right: 6px; }
   .pipe-wrap { position: sticky; top: 0; z-index: 5; margin: 0 0 18px; background: var(--paper); padding-top: 4px; }
-  .banner { display: flex; gap: 12px; align-items: center; margin: -6px 0 18px; }
+  .banner { display: flex; gap: 12px; align-items: center; margin: -6px 0 18px; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); border: 1px dashed var(--ink-3); padding: 3px 8px; white-space: nowrap; }
+  .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+  .state { font-size: 11px; color: var(--ink-3); margin: 4px 0 0; }
+  .ip-more { margin: 6px 0 0; font-size: 12.5px; }
+  .stats .na { font: 12px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
   .story { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 32px; }
   .story-pin { position: relative; }
   .pin-inner { position: sticky; top: 132px; border: 1px solid var(--rule); background: var(--paper); padding: 8px; }
