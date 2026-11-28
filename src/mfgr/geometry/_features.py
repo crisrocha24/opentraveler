@@ -63,6 +63,7 @@ class Ctx:
     used: set[int] = field(default_factory=set)
     feats: list[RawFeature] = field(default_factory=list)
     nb: dict[int, set[int]] = field(default_factory=dict)
+    weld_faces: set[int] = field(default_factory=set)  # fillet weld bead faces (find_welds)
 
     def __post_init__(self) -> None:
         self.nb = {r.idx: neighbors(r, self.edges) for r in self.recs}
@@ -408,6 +409,55 @@ def _axis_aligned(n: np.ndarray) -> bool:
     return float(np.max(np.abs(unit(n)))) > 1 - 1e-6
 
 
+WELD_MAX_LEG = 25.0  # a bead leg above this is a plate, not a weld
+
+
+def find_welds(ctx: Ctx) -> None:
+    """Fillet weld beads in a fused weldment model: a slanted plane filling the inside
+    corner between two square plate faces (both toes concave: the bead stands in front
+    of each plate face, where a chamfer would cut behind it), long against its legs.
+    Reported with its legs along each plate, the throat (a = legs' altitude), its
+    length and the two plate faces it joins: the weld joint list."""
+    for F in ctx.recs:
+        if F.stype != "plane" or F.idx in ctx.used or _axis_aligned(F.normal):
+            continue
+        n = unit(F.normal)
+        flat = [i for i in range(3) if abs(float(n[i])) < 1e-6]
+        if len(flat) != 1 or not F.vertices:
+            continue
+        L = flat[0]
+        others = [i for i in range(3) if i != L]
+        toes = {}
+        for j in ctx.nb[F.idx]:
+            N = ctx.recs[j]
+            if N.stype != "plane" or not _axis_aligned(N.normal):
+                continue
+            m = unit(N.normal)
+            k = int(np.argmax(np.abs(m)))
+            if k not in others or float(np.dot(m, n)) <= 1e-3:
+                continue
+            if float(np.dot(F.centroid - N.point, m)) <= LIN_TOL:
+                continue  # behind the face: a chamfer on an outside edge
+            toes.setdefault(k, N)
+        if len(toes) != 2:
+            continue
+        pts = np.array(F.vertices)
+        legs = [float(pts[:, i].max() - pts[:, i].min()) for i in others]
+        length = float(pts[:, L].max() - pts[:, L].min())
+        if min(legs) < 1.0 or max(legs) > WELD_MAX_LEG or length < 4 * max(legs):
+            continue
+        a, b = legs
+        params = {"leg_" + "xyz"[others[0]]: _r(a), "leg_" + "xyz"[others[1]]: _r(b), "length": _r(length),
+                  "throat": _r(a * b / math.hypot(a, b))}
+        for k, N in toes.items():
+            params["toe_face_" + "xyz"[k]] = _r(float(N.point[k]))  # the plate face it stands on
+        ax = np.zeros(3)
+        ax[L] = 1.0
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        ctx.weld_faces.add(F.idx)
+        ctx.add(RawFeature(FeatureKind.weld, [F.idx], params, ax, (lo + hi) / 2))
+
+
 def find_gussets(ctx: Ctx) -> None:
     """Gusset plates in a fused weldment model: a slanted face (square to no principal
     axis) between two parallel, opposed, outward side faces a plate thickness apart.
@@ -489,6 +539,8 @@ def find_depressions(ctx: Ctx) -> None:
             continue
         if ray_blocked(ctx.shape, F.point, F.normal):
             continue
+        if ctx.weld_faces & ctx.nb[F.idx]:
+            continue  # a plate face a weld bead stands on: a weldment member's face, not a machined step
         wall_set = set(ws) | set(blends)
         walled = sum(ctx.edges[k].length for k in F.outer_edges if wall_set & set(ctx.edges[k].faces))
         perim = sum(ctx.edges[k].length for k in F.outer_edges)
@@ -625,6 +677,12 @@ def _through_cutouts_along(ctx: Ctx, ax: np.ndarray) -> None:
             if all(abs(c.radius - gap / 2) < LIN_TOL for c in cyls):
                 kind = FeatureKind.slot
                 params["width"] = _r(gap)
+                # overall length over the round ends: the end centres apart plus the width
+                # (the half-cylinders' vertices sit on their tangent lines, not the apex)
+                d = cyls[1].axis.pv - cyls[0].axis.pv
+                d = d - float(np.dot(d, ax)) * ax
+                length = float(np.linalg.norm(d)) + gap
+                params["length"] = _r(length)
         if cyls:
             params["radius"] = _r(min(c.radius for c in cyls))
         w = params["width"]

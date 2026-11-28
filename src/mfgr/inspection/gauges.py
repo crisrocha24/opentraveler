@@ -34,6 +34,7 @@ CMM_ANGLE = Gauge("CMM", 0.01)  # degrees
 RADIUS = Gauge("radius gauge", 0.04, max_size=25.0)  # leaf comparator
 CHAMFER = Gauge("chamfer gauge", 0.02, max_size=10.0)  # dial chamfer gauge
 THREAD = Gauge("thread gauge", 0.0)
+WELD = Gauge("fillet weld gauge", 0.5, max_size=25.0)
 
 # simplest first
 BY_TYPE: dict[str, tuple[Gauge, ...]] = {
@@ -49,6 +50,7 @@ BY_TYPE: dict[str, tuple[Gauge, ...]] = {
     "radius": (RADIUS, CMM),
     "chamfer": (CHAMFER, CMM),
     "thread": (THREAD,),
+    "weld": (WELD,),
 }
 
 
@@ -57,6 +59,8 @@ def select(char_type: str, nominal: float, band: float) -> tuple[str, str | None
     options = [g for g in BY_TYPE[char_type] if g.min_size <= abs(nominal) <= g.max_size] or list(BY_TYPE[char_type])
     if char_type == "thread":
         return THREAD.name, None
+    if char_type == "weld":  # throat and leg by fillet weld gauge, accepted to the weld class
+        return WELD.name, None
     for g in options:
         if band >= RATIO * g.accuracy - 1e-12:
             return g.name, None

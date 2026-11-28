@@ -43,6 +43,7 @@ class FeatureKind(str, Enum):
     fillet = "fillet"
     bend = "bend"
     gusset = "gusset"  # a thin plate with a slanted edge between two plates (weldment), not a machined step
+    weld = "weld"  # a fillet weld bead modelled in a fused weldment: a joint between two plates
 
 
 class Tolerance(BaseModel):

@@ -242,6 +242,9 @@ def single_body_doubts(part: PartInput, geo: PartGeometry) -> list[str]:
     if gus:
         out.append(f"{tag} (gusset plate(s) {', '.join(gus)} in the model: weld joints are the gusset legs; "
                    "take weld sizes from the weld symbols)")
+    beads = [f.id for f in geo.features if f.kind == K.weld]
+    if beads:
+        out.append(f"{tag} (fillet weld bead(s) {', '.join(beads)} in the model)")
     if not geo.is_sheet_metal and geo.stock.value in ("plate", "bar_rect", "bar_round") and fab_bodies(geo) <= 1:
         s = stock_dims(geo)
         stock_vol = s[0] * s[1] * s[2] * (math.pi / 4 if geo.stock.value == "bar_round" else 1.0)

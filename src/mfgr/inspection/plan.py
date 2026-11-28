@@ -222,6 +222,18 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
             d.append(_Draft(f, "outside_size", f"gusset leg {key[-1].upper()} {f.params[key]:g}", f.params[key]))
         for x in d:
             x.reasons.append("gusset of a weldment: sizes are the plate's; fit-up and weld per the weld symbols")
+    elif k == K.weld:
+        # the joint list: throat a (ISO 2553), legs on each plate, length, the faces joined
+        a, L = _p(f, "throat"), _p(f, "length")
+        legs = sorted({f.params[x] for x in f.params if re.fullmatch(r"leg_[xyz]", x)})
+        joint = " to ".join(f"{x[-1].upper()} {f.params[x]:g} face" for x in sorted(f.params)
+                            if x.startswith("toe_face_"))
+        d.append(_Draft(f, "weld", f"fillet weld a{round(a, 1):g} (leg {' x '.join(f'{x:g}' for x in legs)}) x "
+                        f"{L:g} long, {joint}", round(a, 1), primary=True,
+                        tol=Tolerance(plus=0.0, minus=0.0, source="default"), default_kind="none",
+                        reasons=["weld size and length from the bead in the model; take them from the weld "
+                                 "symbols on the print; acceptance limits per the print's weld quality class "
+                                 "(none drafted)"]))
     elif k == K.bend:
         ang = _p(f, "angle")
         d.append(_Draft(f, "angle", f"bend angle {ang:g} deg" if ang else "bend angle", ang,
@@ -745,7 +757,7 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
     refs = [L for L in drf.letters if L not in own and not (own and L > own[0])]
     if geo.is_rotational and all(_on_axis(geo, f) for f in fs):
         return []
-    if f0.kind == K.gusset:
+    if f0.kind in (K.gusset, K.weld):
         return []  # located by the weld fixture, not a machined position
     dist = max(math.dist(_xyz(f.location), drf.origin) for f in fs)
     zone = "diameter" if f0.kind in HOLE_KINDS else None
@@ -930,7 +942,7 @@ def _pm_locations(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF | N
     and where its first member or centre sits), a single feature by each coordinate.
     Coordinates on the turning axis are made by the lathe and not listed."""
     f0 = fs[0]
-    if f0.kind == K.gusset or (geo.is_rotational and all(_on_axis(geo, f) for f in fs)):
+    if f0.kind in (K.gusset, K.weld) or (geo.is_rotational and all(_on_axis(geo, f) for f in fs)):
         return []
     why = why or ("the print gives no datum reference frame (the plan's DRF is a draft for the engineer to "
                   "confirm)")
@@ -1037,6 +1049,7 @@ GDT_WORDS = ("flatness", "flat", "perpendicularity", "perpendicular", "paralleli
 
 _FAMILY = (
     (("thread",), {"thread"}),
+    (("weld", "fillet", "throat"), {"weld"}),
     (("above", "below", "offset", "location", "located"), {"location"}),
     (("pcd", "bolt circle", "pitch circle"), {"pcd"}),
     (("distance", "centre", "center", "spacing", "pattern"), {"distance"}),
@@ -1185,10 +1198,15 @@ def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: li
                 best.optional = None
                 extra.append(best)
         else:
-            extra.append(_Draft(None, "outside_size" if r.unit == "mm" else "angle", f"{tag} {r.nominal:g}",
-                                r.nominal, unit=r.unit, tol=tol, requirement=r.feature, critical=r.critical,
-                                reasons=["print requirement not located on a model feature; locate and balloon "
-                                         "it on the drawing"]))
+            why = ["print requirement not located on a model feature; locate and balloon it on the drawing"]
+            welds = sorted({round(d.nominal, 1) for d in drafts if d.char_type == "weld" and d.nominal})
+            if "weld" in fam and welds:
+                # a weld size the model's beads do not show (a leg read as a throat, or the other way)
+                why.append(f"the model's fillet weld beads are a{' / a'.join(f'{w:g}' for w in welds)} "
+                           f"(throat); the print says {r.nominal:g}: confirm throat (a) or leg (z)")
+            extra.append(_Draft(None, "weld" if "weld" in fam else "outside_size" if r.unit == "mm" else "angle",
+                                f"{tag} {r.nominal:g}", r.nominal, unit=r.unit, tol=tol, requirement=r.feature,
+                                critical=r.critical, reasons=why))
     return extra
 
 
@@ -1664,7 +1682,7 @@ def coverage_gaps(geo: PartGeometry, plan: InspectionPlan, part: PartInput | Non
         for fid in _covers(c):
             by_feat.setdefault(fid, []).append(c)
     dimensional = HOLE_KINDS | {K.pocket, K.slot, K.step, K.turned_diameter, K.chamfer, K.fillet, K.bend,
-                                K.gusset}
+                                K.gusset, K.weld}
     for f in geo.features:
         cs = by_feat.get(f.id, [])
         if (f.tolerance is not None or f.kind in dimensional) and not cs:

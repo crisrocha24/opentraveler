@@ -69,3 +69,26 @@ def test_gusset_rows_and_routing_are_flagged(welded):
     rows = [c for c in plan.characteristics if "gusset" in c.description]
     assert rows and not any("true position" in c.description for c in rows)
     assert all(not c.confidence.ready for c in rows)
+
+
+def test_weld_beads_are_the_joint_list(welded):
+    """The modelled fillet beads are weld joints (legs, throat, length, the two plate
+    faces joined); the plate faces they stand on are no machined steps."""
+    step, geo = welded
+    welds = [f for f in geo.features if f.kind == K.weld]
+    assert len(welds) == 9  # upright to base, and each gusset side to the base and to the upright
+    up = [w for w in welds if w.params["length"] == pytest.approx(80.0, abs=0.1)]
+    assert len(up) == 1 and up[0].params["throat"] == pytest.approx(6 / 2 ** 0.5, abs=1e-3)
+    assert (up[0].params["toe_face_x"], up[0].params["toe_face_z"]) == (pytest.approx(-50.0), pytest.approx(10.0))
+    gus = [w for w in welds if w is not up[0]]
+    assert sorted(round(w.params["length"]) for w in gus) == [58] * 4 + [72] * 4
+    assert all(w.params["throat"] == pytest.approx(5 / 2 ** 0.5, abs=1e-3) for w in gus)
+    assert not any(f.kind == K.step for f in geo.features)
+    # the 11 wide slots are 20 long over their round ends (9 between centres)
+    slots = [f for f in geo.features if f.kind == K.slot]
+    assert all(f.params["length"] == pytest.approx(20.0, abs=1e-3) for f in slots)
+    part = PartInput(part_number="OT-1008", material="S355", quantity=10, step_path=str(step))
+    plan = draft_plan(part, geo, draft_routing(part, geo, demo_shop()))
+    rows = [c for c in plan.characteristics if c.kind == "weld"]
+    assert len(rows) == 9 and not any(c.confidence.ready for c in rows)
+    assert all(c.gauge == "fillet weld gauge" and not c.datum_refs for c in rows)
