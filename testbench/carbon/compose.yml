@@ -97,6 +97,8 @@ services:
       GOTRUE_SMTP_SENDER_NAME: Carbon test
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://erp:3000/templates/magic-link.html
       GOTRUE_MAILER_TEMPLATES_INVITE: http://erp:3000/templates/invite.html
+    volumes:
+      - *shim
 
   postgrest:
     <<: *restart
