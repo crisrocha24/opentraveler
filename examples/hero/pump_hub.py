@@ -18,7 +18,7 @@ from _common import save
 
 NAME = "pump_hub"
 VIEW = (1.0, -1.3, 1.15)
-RENDER_ROTATE = (Axis.X, 180.0)  # show the sealing face
+RENDER_ROTATE = [(Axis.X, 180.0)]  # show the sealing face
 
 BORE_R = 12.5
 PROFILE = [  # (r, z): spigot at z<0, flange 0..14, hub to z=54

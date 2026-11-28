@@ -16,8 +16,8 @@ from build123d import (Axis, BuildPart, BuildSketch, Box, Locations, Mode, Plane
 from _common import save
 
 NAME = "spindle_shaft"
-VIEW = (1.0, -1.6, 0.7)
-RENDER_ROTATE = (Axis.Y, 90.0)  # lay the shaft horizontal for the picture
+VIEW = (1.0, -1.7, 1.0)
+RENDER_ROTATE = [(Axis.Z, 180.0), (Axis.Y, 90.0)]  # horizontal, keyway up, for the picture
 
 # (radius, z) outline, front (thread) end at z=0
 PROFILE = [

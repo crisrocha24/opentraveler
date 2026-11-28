@@ -18,7 +18,7 @@ from build123d import (Box, BuildPart, BuildSketch, Circle, Locations, Mode, Pla
 from _common import gtype, near, save, try_op
 
 NAME = "sheet_enclosure"
-VIEW = (1.0, -1.4, 1.35)
+VIEW = (1.0, -1.25, 2.1)
 
 T = 1.5          # sheet
 RI = 1.5         # inside bend radius
@@ -72,7 +72,7 @@ def build():
                 RectangleRounded(16, 13.5, 1.0)
         extrude(amount=4, both=True, mode=Mode.SUBTRACT)
         # 40 mm fan grille (hex pattern of 4.0 holes) and M3 fan holes
-        cx = -60.0
+        cx = 50.0
         pitch = 5.5
         grille = []
         for j in range(-4, 5):
@@ -87,7 +87,7 @@ def build():
             with Locations(*[(cx + sx * 16, sy * 16) for sx in (1, -1) for sy in (1, -1)]):
                 Circle(1.7)
             # SO-M3 standoff holes for a 92 x 72 board pattern
-            with Locations(*[(24 + sx * 46, sy * 36) for sx in (1, -1) for sy in (1, -1)]):
+            with Locations(*[(-40 + sx * 46, sy * 36) for sx in (1, -1) for sy in (1, -1)]):
                 Circle(2.7)
         extrude(amount=-T, mode=Mode.SUBTRACT)
         # CLS-M3 holes in the top flanges

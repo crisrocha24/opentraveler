@@ -14,7 +14,7 @@ import sys
 from build123d import (Align, Axis, BuildPart, BuildSketch, Circle, Cylinder, Hole, Location, Locations, Mode,
                        PolarLocations, Pos, Rot, RectangleRounded, add, extrude, fillet)
 
-from _common import near, save, try_op
+from _common import near, prism, save, try_op
 
 NAME = "gearbox_housing"
 VIEW = (1.0, -1.35, 1.25)
@@ -41,9 +41,6 @@ def build():
             with Locations((OUT_X, 0)):
                 Circle(50)
         extrude(amount=-8)
-        # cross-bore boss on the +X end wall
-        with Locations(Location((126, 0, CROSS_Z), (0, 90, 0))):
-            Cylinder(24, 12)
     part = p.part
 
     def flange_root(s):
@@ -51,6 +48,19 @@ def build():
                  and abs(e.center().X) < 121 and abs(e.center().Y) < 76]
         return fillet(edges, 3.0) if edges else None
     part = try_op(flange_root, part, "flange root fillet")
+
+    with BuildPart() as p:
+        add(part)
+        # stiffening ribs under the flange on both long walls, between the bolts
+        for x in (-99.0, -33.0, 33.0, 99.0):
+            for sy in (1, -1):
+                y0, y1 = sy * 74.0, sy * 96.0
+                add(prism([(x - 4, y0, 16.0), (x - 4, y0, H - FLANGE_T + 1), (x - 4, y1, H - FLANGE_T + 1),
+                           (x - 4, y1, H - FLANGE_T - 2)], (8, 0, 0)))
+        # cross-bore boss on the +X end wall
+        with Locations(Location((126, 0, CROSS_Z), (0, 90, 0))):
+            Cylinder(24, 12)
+    part = p.part
 
     with BuildPart() as p:
         add(part)

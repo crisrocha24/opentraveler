@@ -111,12 +111,12 @@ def render(shape, path: str | Path, view=(1.0, -1.3, 1.0), size=(1200, 900), ss=
     n[flip] *= -1
 
     key = _unit(0.55 * d + 0.75 * cup - 0.45 * right)
-    fill = _unit(0.85 * d + 0.45 * right - 0.25 * cup)
+    fill = _unit(0.75 * d + 0.55 * right - 0.15 * cup)
     half = _unit(key + d)
-    diff = 0.58 * np.clip(n @ key, 0, 1) + 0.24 * np.clip(n @ fill, 0, 1)
+    diff = 0.50 * np.clip(n @ key, 0, 1) + 0.30 * np.clip(n @ fill, 0, 1)
     sky = 0.10 * (n @ up)
     spec = 0.22 * np.clip(n @ half, 0, 1) ** 36
-    rgb = np.clip(np.asarray(color) * (0.30 + diff + sky)[..., None] + spec[..., None], 0, 1)
+    rgb = np.clip(np.asarray(color) * (0.36 + diff + sky)[..., None] + spec[..., None], 0, 1)
 
     # outlines: face changes, depth jumps, silhouette against the background
     edge = np.zeros((H, W), dtype=bool)
@@ -127,7 +127,8 @@ def render(shape, path: str | Path, view=(1.0, -1.3, 1.0), size=(1200, 900), ss=
         za, zb = zbuf, np.roll(zbuf, -1, axis=axis)
         e = (a != b) & (fg | np.roll(fg, -1, axis=axis))
         both = fg & np.roll(fg, -1, axis=axis)
-        e |= both & (np.abs(za - zb) > jump)
+        with np.errstate(invalid="ignore"):
+            e |= both & (np.abs(za - zb) > jump)
         edge |= e
         edge |= np.roll(e, 1, axis=axis)
     if ss >= 3:

@@ -50,7 +50,8 @@ def main() -> int:
         try:
             mod = importlib.import_module(name)
             part = mod.build()
-            if not part.is_valid():
+            from _common import valid
+            if not valid(part):
                 raise RuntimeError("shape is not valid")
             from _common import save
             step = save(part, name, out)
@@ -65,9 +66,8 @@ def main() -> int:
             if args.render:
                 from render import render
                 shape = part
-                rot = getattr(mod, "RENDER_ROTATE", None)
-                if rot:
-                    shape = shape.rotate(rot[0], rot[1])
+                for axis, angle in getattr(mod, "RENDER_ROTATE", []):
+                    shape = shape.rotate(axis, angle)
                 img.mkdir(exist_ok=True)
                 render(shape, img / f"{name}.png", view=getattr(mod, "VIEW", (1, -1.3, 1)),
                        color=COLORS.get(name, (0.74, 0.77, 0.81)), dark_variant=img / f"{name}_dark.png")

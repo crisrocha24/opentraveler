@@ -50,7 +50,7 @@ def try_op(fn, shape, label: str):
     """Apply an optional cosmetic operation; keep the shape unchanged if OCCT refuses."""
     try:
         out = fn(shape)
-        if out is not None and out.is_valid():
+        if out is not None and valid(out):
             return out
     except Exception as exc:  # noqa: BLE001
         print(f"  note: skipped {label}: {exc}")
@@ -70,3 +70,8 @@ def gtype(edge) -> str:
     g = edge.geom_type
     g = g() if callable(g) else g
     return getattr(g, "name", str(g)).upper()
+
+
+def valid(shape) -> bool:
+    v = shape.is_valid
+    return bool(v() if callable(v) else v)

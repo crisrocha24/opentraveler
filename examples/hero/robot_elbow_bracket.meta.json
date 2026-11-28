@@ -26,8 +26,8 @@
     },
     {
       "feature": "Reducer pilot bore dia",
-      "nominal": 32.0,
-      "plus": 0.025,
+      "nominal": 30.0,
+      "plus": 0.021,
       "minus": 0.0,
       "unit": "mm",
       "critical": true,
@@ -43,7 +43,7 @@
     },
     {
       "feature": "M5 counterbore bolt circle PCD",
-      "nominal": 46.0,
+      "nominal": 44.0,
       "plus": 0.1,
       "minus": 0.1,
       "unit": "mm",
