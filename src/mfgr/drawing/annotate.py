@@ -40,11 +40,19 @@ class Val:
     ref: bool = False
     kind: str = "linear"  # linear | edge | bend: which general-tolerance row covers it
     waxis: str = ""  # world axis a position/size runs along (binds "position X" to an X value)
+    remain: float | None = None  # shown as remain - nominal (a keyseat depth as t1 from the far side)
 
     def render(self) -> str:
         th = thread_of(self.chars[0]) if self.chars else None
         if th:
             return th  # a thread is called out by its designation; the gauge is the tolerance
+        if self.remain is not None:
+            t = self.prefix + value_text(round(self.remain - self.nominal, 4), self.unit)
+            if self.chars and not self.ref:
+                c = self.chars[0]
+                # depth +a/-b from the surface is -a/+b on the remaining size
+                t += tol_suffix(self.remain - self.nominal, c.minus, c.plus, self.unit, "explicit")
+            return t
         t = self.prefix + value_text(self.nominal, self.unit)
         if self.chars and not self.no_tol and not self.ref:
             c = self.chars[0]
@@ -298,6 +306,7 @@ class Builder:
         self.anns: list[Ann] = []
         self.reasons: list[str] = []
         self.threads: dict[str, str] = {}  # feature id -> thread designation (tapped holes)
+        self.removed: dict[str, View] = {}  # feature id -> its removed section view
         self.thread_depth: dict[str, float] = {}  # feature id -> full-thread depth (blind tapped holes)
         self.plan_chars: list = []  # the inspection plan (set by the caller before build)
         self.section_view: str | None = None  # the view that will be drawn as SECTION A-A
@@ -906,6 +915,11 @@ class Builder:
         if P(p, "keyway") and P(p, "internal"):
             self._keyway_over_bore(ft)
             return [["KEYWAY ", Val(P(p, "width"), feature_ids=fid), " WIDE"]]
+        if P(p, "keyway") and ft.id in self.removed:
+            self._across_in_section(ft, self.removed[ft.id], P(p, "depth"), P(p, "shaft_diameter") or 0,
+                                    P(p, "width") or 0, keyseat=True)
+            return [["KEYSEAT ", Val(P(p, "width"), feature_ids=fid), " WIDE X ",
+                     Val(P(p, "length"), feature_ids=fid), " LONG"]]
         if P(p, "keyway"):
             return [["KEYSEAT ", Val(P(p, "width"), feature_ids=fid), " WIDE X ",
                      Val(P(p, "length"), feature_ids=fid), " LONG"],
@@ -962,6 +976,39 @@ class Builder:
             self.add(Ann(self.nid("D"), "linear", v.name, [[Val(over, feature_ids=(ft.id,))]], orient="h",
                          side=side, p1=p1, p2=p2, rank=1))
 
+    def _across_in_section(self, ft: Feature, v: View, size: float, shaft_d: float, width: float,
+                           keyseat: bool) -> None:
+        """In a removed section: a keyseat's depth as the size left from its floor to the
+        far side of the shaft (t1), or the size across a pair of flats."""
+        c3 = np.array(self.geo.bbox.center) if hasattr(self.geo.bbox, "center") else np.array(
+            [(self.geo.bbox.min.x + self.geo.bbox.max.x) / 2, (self.geo.bbox.min.y + self.geo.bbox.max.y) / 2,
+             (self.geo.bbox.min.z + self.geo.bbox.max.z) / 2])
+        cx, cy = v.project(c3)
+        n = np.array(v.project_dir(_vec(ft.axis)), dtype=float)
+        if np.linalg.norm(n) < 1e-6:
+            return
+        n /= np.linalg.norm(n)
+        lx, ly = v.project(_vec(ft.location))
+        if (lx - cx) * n[0] + (ly - cy) * n[1] < 0:
+            n = -n
+        horiz = abs(n[0]) >= abs(n[1])
+        q = np.array([-n[1], n[0]])  # along the cut face
+        if (q[1] if horiz else q[0]) < 0:
+            q = -q
+        r = shaft_d / 2
+        fid = (ft.id,)
+        if keyseat:
+            p1 = (cx + n[0] * (r - size) + q[0] * width / 2, cy + n[1] * (r - size) + q[1] * width / 2)
+            p2 = (cx - n[0] * r, cy - n[1] * r)
+            val = Val(size, feature_ids=fid, remain=shaft_d, kind="explicit")
+        else:
+            half = math.sqrt(max(0.0, r * r - (size / 2) ** 2))
+            p1 = (cx + n[0] * size / 2 + q[0] * half, cy + n[1] * size / 2 + q[1] * half)
+            p2 = (cx - n[0] * size / 2 + q[0] * half, cy - n[1] * size / 2 + q[1] * half)
+            val = Val(size, feature_ids=fid)
+        self.add(Ann(self.nid("D"), "linear", v.name, [[val]], orient="h" if horiz else "v",
+                     side="top" if horiz else "right", p1=p1, p2=p2, rank=1))
+
     def _shaft_flat(self, ft: Feature) -> None:
         """Wrench flats on a turned part: across-flats and length on a callout to the
         flat the front view sees face-on, its start located along the axis."""
@@ -989,9 +1036,13 @@ class Builder:
         if on_face:
             # target the flat's outline (its upper edge), not its middle
             pt = (pt[0], y_ax + half)
-        self.add(Ann(self.nid("L"), "callout", "front",
-                     [["2X FLAT ", Val(af, feature_ids=fid), " A/F"],
-                      [Val(L, feature_ids=fid), " LONG"]], target=pt, target_r=0.0, edge_snap=False))
+        if ft.id in self.removed:
+            # the size across the flats where it is seen: in the removed section
+            self._across_in_section(ft, self.removed[ft.id], af, sd, 0.0, keyseat=False)
+            lines = [["2X FLAT ", Val(L, feature_ids=fid), " LONG"]]
+        else:
+            lines = [["2X FLAT ", Val(af, feature_ids=fid), " A/F"], [Val(L, feature_ids=fid), " LONG"]]
+        self.add(Ann(self.nid("L"), "callout", "front", lines, target=pt, target_r=0.0, edge_snap=False))
         start = round(float(loc[i]) - L / 2 - lo, 4)
         b = f.bbox
         x_from = b[0] if A[i] > 0 else b[2]

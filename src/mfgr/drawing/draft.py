@@ -22,7 +22,7 @@ from .sheet import SYMBOLS, Sheet, Text, prim_bbox, rect_inflate, rects_overlap,
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
 from .gdt import apply_gdt
 from .surface import apply_surface
-from .section import apply_section, plan_section
+from .section import apply_section, plan_removed_sections, plan_section
 from .views import View, project_view
 
 SHEETS = {"A3": (420.0, 297.0), "A4": (297.0, 210.0), "B": (431.8, 279.4), "C": (558.8, 431.8)}
@@ -86,6 +86,40 @@ class Attempt:
         self.layout: Layout | None = None
         self.problems: list[str] = []
         self.iso_scale = scale
+
+
+def _place_removed(views, secs: list[str], env: dict, frame, tb, s: float, at) -> None:
+    """Removed sections in a row under the principal views (room for a dimension above
+    each and the label below), else beside the end view."""
+    if not secs:
+        return
+    def hits(r):
+        return rects_overlap(r, rect_inflate(tb, 3.0)) or r[0] < frame[0] + 4 or r[1] < frame[1] + 4 \
+            or r[2] > frame[2] - 4 or r[3] > frame[3] - 4 or any(rects_overlap(r, e) for e in env.values())
+    gap = 45.0
+    tops = min(e[1] for e in env.values()) - VIEW_GAP - 14.0
+    x = env["front"][0] + 20.0
+    rows = [(x, tops, "below")]
+    rows.append((env["right"][2] + VIEW_GAP + 20.0, env["front"][3] - 14.0, "beside"))
+    for x, top, _ in rows:
+        ok, xs = True, []
+        for n in secs:
+            w, h = views[n].size
+            r = (x - 6, top - h * s - 14, x + w * s + 6, top + 14)
+            if hits(r):
+                ok = False
+                break
+            xs.append((n, x, top - h * s))
+            x += w * s + gap
+        if ok:
+            for n, ox, oy in xs:
+                views[n].scale, views[n].ox, views[n].oy = s, ox, oy
+            return
+    at.problems.append("no room for the removed sections")
+    x = frame[0] + 10
+    for n in secs:
+        views[n].scale, views[n].ox, views[n].oy = s, x, frame[1] + 20
+        x += views[n].size[0] * s + gap
 
 
 def _group(anns: list[Ann], view: str, kind: str, side: str | None = None) -> list[Ann]:
@@ -190,8 +224,11 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             x0 += dx
     pos, env = place(x0, y0)
     for name in names:
+        if name not in pos:
+            continue
         v = views[name]
         v.scale, (v.ox, v.oy) = s, pos[name]
+    _place_removed(views, [n for n in names if n not in pos], env, frame, tb, s, at)
     # iso: the first free region in the upper right that takes the largest scale
     regions = []
     if has_top:
@@ -273,6 +310,11 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     for vname in names:
         if views[vname].cut_plane:
             lay.cutting_plane(views[vname])
+        for cp in getattr(views[vname], "extra_cuts", []) or []:
+            keep = views[vname].cut_plane
+            views[vname].cut_plane = cp
+            lay.cutting_plane(views[vname])
+            views[vname].cut_plane = keep
     for vname in names:
         if views[vname].section:
             lay.section_label(views[vname], 6.0)
@@ -339,6 +381,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     else:
         for a in best_try[1]:
             lay.callout(views[a.view], a)
+    lay.fix_crossed_balloons()
     lay.notes(placed[0] + 1.0, placed[3] - 1.0, notes, size=nsz)
     at.sheet = sheet
     at.layout = lay
@@ -539,6 +582,19 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     sp = plan_section(shape, geo, views, orient, names)
     if sp is not None and sp[2] in names:
         b.section_view = sp[0]  # its hidden internal edges will be visible cut edges
+    # removed sections across a turned part (keyseat depth, across flats)
+    # section letters never repeat a datum letter (or I, O, Q: Y14.3)
+    taken = set("IOQ")
+    if sp is not None and sp[2] in names:
+        taken.add("A")
+    for n in part_notes:
+        m = re.match(r"^\s*datums?\s+([A-Z](?:\s*(?:,|and)\s*[A-Z])*)\s*=", n, re.I)
+        if m:
+            taken |= set(re.findall(r"[A-Z]", m.group(1)))
+    first = next(ch for ch in "ABCDEFGHJKLMNPRSTUVWXYZ" if ch not in taken)
+    removed = plan_removed_sections(shape, geo, views, orient, first, taken)
+    for fid, sv, cut in removed:
+        b.removed[fid] = sv
     for c in plan.characteristics:  # tapped holes the engineer named
         m = re.search(r"\bthread (M[\d.]+[xX][\d.]+(?:-\w+)?)(?: depth ([\d.]+))?", c.description)
         for fid in c.feature_ids or [c.feature_id]:  # every hole of a 4X pattern
@@ -548,6 +604,10 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
                 if m.group(2):
                     b.thread_depth[f.id] = float(m.group(2))
     b.build()
+    for fid, sv, cut in removed:
+        views[sv.name] = sv
+        names.append(sv.name)
+        views["front"].extra_cuts = getattr(views["front"], "extra_cuts", []) + [cut]
 
     unbound, bind_reasons = bind(b.anns, plan.characteristics)
     reasons += bind_reasons

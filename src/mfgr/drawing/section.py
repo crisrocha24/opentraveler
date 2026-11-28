@@ -234,3 +234,88 @@ def apply_section(shape, views: dict, orient, plan) -> bool:
     look = -np.asarray(v.zdir, dtype=float)
     w.cut_plane = (w.project(p0), w.project_dir(look), "A")
     return True
+
+
+def removed_section(shape, A, V, depth: float, letter: str) -> View | None:
+    """A removed section across the turning axis (Y14.3): only the cut face, outlined
+    and hatched, seen from the right (as the end view). `depth` is the plane's position
+    along the end view's direction."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    x, y, z = frame_for("right", A, V)
+    big = 1e4
+    origin = z * depth - x * big / 2 - y * big / 2
+    try:
+        box = BRepPrimAPI_MakeBox(gp_Ax2(gp_Pnt(*origin), gp_Dir(*z), gp_Dir(*x)), big, big, big).Shape()
+        cut = BRepAlgoAPI_Cut(shape, box)
+        cut.Build()
+        if not cut.IsDone():
+            return None
+        faces = _cut_faces(cut.Shape(), x, y, z, depth)
+    except Exception:
+        return None
+    if not faces:
+        return None
+    v = View(f"sec{letter}", x, y, z)
+    pts = []
+    for loops in faces:
+        for lp in loops:
+            v.visible.append(list(lp) + [lp[0]])
+            pts += lp
+            for a, b in zip(lp, lp[1:] + [lp[0]]):
+                if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0:
+                    v.lines_v.append((a[0], a[1], b[0], b[1]))
+    from .views import ViewCircle
+
+    for loops in faces:
+        for lp in loops:
+            if len(lp) < 12:
+                continue
+            cx = (min(p[0] for p in lp) + max(p[0] for p in lp)) / 2
+            cy = (min(p[1] for p in lp) + max(p[1] for p in lp)) / 2
+            rs = [math.hypot(p[0] - cx, p[1] - cy) for p in lp]
+            if max(rs) - min(rs) < 0.02 * max(rs):
+                v.circles.append(ViewCircle(cx, cy, sum(rs) / len(rs), True))
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    v.bbox = (min(xs), min(ys), max(xs), max(ys))
+    v.hatch = faces
+    v.section = letter
+    return v
+
+
+def plan_removed_sections(shape, geo, views: dict, orient, first_letter: str, taken=frozenset()) -> list:
+    """Removed sections a turned part needs: one through each outside keyseat (its
+    depth is given there, from the opposite side) and one through each pair of
+    wrench flats (the across-flats size). Returns [(feature id, view, cut)], cut =
+    (point on the plane in front-view coords, viewing direction, letter)."""
+    from mfgr.model import FeatureKind as K
+
+    from .annotate import _vec
+
+    if orient.family != "rotational" or "front" not in views:
+        return []
+    f = views["front"]
+    out = []
+    letter = first_letter
+    for ft in geo.features:
+        if ft.location is None:
+            continue
+        p = ft.params
+        keyseat = ft.kind == K.slot and p.get("keyway") and not p.get("internal")
+        flats = ft.kind == K.step and p.get("flat")
+        if not (keyseat or flats):
+            continue
+        _, _, z = frame_for("right", orient.A, orient.V)
+        loc = _vec(ft.location)
+        depth = float(loc @ z)
+        v = removed_section(shape, orient.A, orient.V, depth, letter)
+        if v is None:
+            continue
+        cut = (f.project(loc), f.project_dir(-z), letter)
+        out.append((ft.id, v, cut))
+        letter = chr(ord(letter) + 1)
+        while letter in taken or letter in "IOQ":
+            letter = chr(ord(letter) + 1)
+    return out

@@ -189,6 +189,16 @@ class Gdt:
             return None
         return (best[1] + frac * (best[2] - best[1]), y)
 
+    def _journal_size_callout(self, ft):
+        """The diameter callout of journal `ft` (its size characteristic is bound to it)."""
+        for a in self.b.anns:
+            if a.kind != "callout" or a.view != "front":
+                continue
+            for v in a.values():
+                if ft.id in v.feature_ids or any(getattr(c, "feature_id", None) == ft.id for c in v.chars):
+                    return a
+        return None
+
     def _size_callouts(self, pred) -> list[Ann]:
         out = []
         for a in self.b.anns:
@@ -226,12 +236,19 @@ class Gdt:
                     if not js:
                         continue
                     for k, ft in enumerate(js):
-                        pt = self._journal_point(ft)
-                        if pt is None:
-                            continue
                         val = Fcf(0.0, unit="gdt", sym=sym, tol=tol, datums=ref)
                         if k == 0:
                             val.chars.append(c)
+                        # under the journal's own size callout: the frame (and the datum
+                        # below it) then applies to the journal axis (Y14.5 7.11)
+                        size = self._journal_size_callout(ft)
+                        if size is not None:
+                            size.lines.append([val])
+                            self.surface_anns[f"journal:{ft.id}"] = size
+                            continue
+                        pt = self._journal_point(ft)
+                        if pt is None:
+                            continue
                         self._frame_callout("front", pt, [[val]], f"journal:{ft.id}")
                     self.placed.append(c)
                     continue

@@ -191,12 +191,15 @@ class Layout:
             self.sheet.add(arrowhead((ax, ay), (dx, dy), own, length=ARROW, width=1.0))
             # the letter beyond the arrow tip, or beside the arrow when that is taken
             spots = [(ax + dx * 3.5, ay + dy * 3.5)]
-            for k in (4.0, 7.0, 10.0, 14.0):
-                for back in (3.5, -3.0, 8.0):
+            for k in (3.5, 4.5, 5.5, 7.0, 10.0, 14.0):
+                for back in ((0.0, 2.0, -2.0, 3.5) if k < 6 else (3.5, -3.0, 8.0)):
                     spots.append((ax + dx * back + tx * sgn * k, ay + dy * back + ty * sgn * k))
-            for lx, ly in spots:
+            # close to the arrow first (it must read as the arrow's letter), tighter
+            # clearance before going further out
+            tries = [(p, 0.8) for p in spots[:13]] + [(p, 0.2) for p in spots[:13]] + [(p, 0.8) for p in spots[13:]]
+            for (lx, ly), pad in tries:
                 t = Text(lx, ly, letter, 5.0, anchor="middle", owner=own, kind="label")
-                if self.free(t.bbox(), pad=0.8):
+                if self.free(t.bbox(), pad=pad):
                     break
             self.text(t)
 
@@ -493,6 +496,9 @@ class Layout:
         ids = a.char_ids
         if not ids:
             return
+        if not hasattr(self, "balloon_req"):
+            self.balloon_req = {}
+        self.balloon_req[a.id] = (a, box, list(prefer))
         n = ids
         dirs = list(prefer) + [(1, 0), (-1, 0), (0, 1), (0, -1)]
         chosen = None
@@ -519,6 +525,25 @@ class Layout:
             chosen = self.balloon_candidates(box, n, dirs[0])
             self.problems.append(f"balloons for {', '.join(ids)} overlap other content")
         self.draw_balloons(a, ids, chosen)
+
+    def fix_crossed_balloons(self) -> None:
+        """Balloons placed before a later dimension drew its extension lines through
+        them: placed again now that every line is down."""
+        for aid, (a, box, prefer) in list(getattr(self, "balloon_req", {}).items()):
+            own = f"{a.id}:b"
+            rs = [q for q, o in self.rects if o == own]
+            if not rs or a.id not in self.placed:
+                continue
+            if not any(seg_hits_rect(*s, rect_inflate(q, -0.4)) for q in rs for s, o in self.segs if o != own):
+                continue
+            self.sheet.prims = [p for p in self.sheet.prims if getattr(p, "owner", None) != own]
+            self.rects = [(q, o) for q, o in self.rects if o != own]
+            self.placed[a.id].balloons = []
+            n0 = len(self.problems)
+            self.balloons_for(a, box, prefer)
+            del self.balloon_req[aid]
+            if len(self.problems) > n0:
+                pass  # reported by balloons_for
 
     def draw_balloons(self, a: Ann, ids: list[str], r: Rect) -> None:
         pl = self.placed.setdefault(a.id, Placed(a))
