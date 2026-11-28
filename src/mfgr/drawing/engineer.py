@@ -66,6 +66,10 @@ def _ref_far_ordinate(b: Builder, a: Ann) -> None:
         far = max((a.p1, a.p2), key=lambda p: abs(p[idx] - o.datum))
         if abs(o.p1[idx] - far[idx]) < 1e-3:
             o.ref = True
+            if a.orient == "v" and a.side == "left":
+                # the vertical ordinates stand on the left: the hole-to-hole dimension goes
+                # to the right, so its extension line does not run through the ordinate values
+                a.side = "right"
 
 
 def _holes(b: Builder, vname: str) -> list:
