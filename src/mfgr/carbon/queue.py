@@ -34,6 +34,7 @@ import json
 import os
 import socket
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -131,22 +132,52 @@ class ReleaseQueue:
     def __init__(self, path: str, *, lease_s: float = 900.0):
         self.path = path
         self.lease_s = lease_s
+        self._local = threading.local()
         with self._conn() as c:
             c.executescript(_SCHEMA)
 
     # ------------------------------------------------------------ plumbing
 
+    def _open(self) -> sqlite3.Connection:
+        """Open with retries: opening can fail transiently (e.g. a scanner holding the WAL file)."""
+        delay = 0.02
+        for attempt in range(12):
+            try:
+                c = sqlite3.connect(self.path, timeout=60.0, isolation_level=None, check_same_thread=False)
+                c.row_factory = sqlite3.Row
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA synchronous=FULL")
+                c.execute("PRAGMA foreign_keys=ON")
+                return c
+            except sqlite3.OperationalError:
+                if attempt == 11:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 1.0)
+        raise AssertionError("unreachable")  # pragma: no cover
+
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
-        c = sqlite3.connect(self.path, timeout=60.0, isolation_level=None)
+        """This thread's connection, kept open between calls (one open per thread, not per call)."""
+        c = getattr(self._local, "conn", None)
+        if c is None or getattr(self._local, "pid", None) != os.getpid():
+            c = self._local.conn = self._open()
+            self._local.pid = os.getpid()
         try:
-            c.row_factory = sqlite3.Row
-            c.execute("PRAGMA journal_mode=WAL")
-            c.execute("PRAGMA synchronous=FULL")
-            c.execute("PRAGMA foreign_keys=ON")
             yield c
-        finally:
-            c.close()
+        except sqlite3.DatabaseError as e:
+            if not isinstance(e, sqlite3.OperationalError) or "locked" not in str(e):
+                self.close()  # a broken connection is reopened on next use
+            raise
+
+    def close(self) -> None:
+        c = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if c is not None:
+            try:
+                c.close()
+            except sqlite3.Error:
+                pass
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -155,7 +186,8 @@ class ReleaseQueue:
             try:
                 yield c
             except BaseException:
-                c.execute("ROLLBACK")
+                if c.in_transaction:
+                    c.execute("ROLLBACK")
                 raise
             else:
                 c.execute("COMMIT")
