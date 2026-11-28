@@ -1,0 +1,167 @@
+// Mirrors src/mfgr/model.py. Units: mm, minutes.
+
+export interface Vec3 { x: number; y: number; z: number }
+export interface BBox { min: Vec3; max: Vec3 }
+
+export type FeatureKind =
+  | "through_hole" | "blind_hole" | "threaded_hole" | "counterbore" | "pocket" | "slot"
+  | "step" | "planar_face" | "outer_profile" | "turned_diameter" | "chamfer" | "fillet" | "bend";
+
+export interface Tolerance { plus: number; minus: number; source: "pmi" | "drawing" | "default" | "engineer" }
+
+export interface Feature {
+  id: string;
+  kind: FeatureKind;
+  face_ids: number[];
+  params: Record<string, number>;
+  axis?: Vec3 | null;
+  location?: Vec3 | null;
+  tolerance?: Tolerance | null;
+}
+
+export type StockKind = "plate" | "bar_round" | "bar_rect" | "sheet";
+
+export interface PartGeometry {
+  source_file: string;
+  units: "mm";
+  bbox: BBox;
+  volume_mm3: number;
+  surface_area_mm2: number;
+  face_count: number;
+  is_rotational: boolean;
+  is_sheet_metal: boolean;
+  sheet_thickness_mm?: number | null;
+  stock: StockKind;
+  stock_size_mm: [number, number, number];
+  removed_volume_mm3: number;
+  features: Feature[];
+  has_pmi: boolean;
+  glb_path?: string | null;
+}
+
+export interface PartInput {
+  part_number: string;
+  revision: string;
+  description: string;
+  material?: string | null;
+  quantity?: number | null;
+  finish?: string | null;
+  step_path: string;
+}
+
+export interface Confidence {
+  score: number;
+  ready: boolean;
+  reasons: string[];
+  estimates: Record<string, number>;
+}
+
+export interface Operation {
+  seq: number;
+  work_center_id: string;
+  process_id: string;
+  description: string;
+  setup_min: number;
+  run_min_per_part: number;
+  machine_min_per_part: number;
+  feature_ids: string[];
+  inspection_characteristic_ids: string[];
+  confidence: Confidence;
+}
+
+export interface Routing {
+  part_number: string;
+  revision: string;
+  operations: Operation[];
+  questions: string[];
+}
+
+export interface SamplingRule { kind: "all" | "first_last" | "every_n" | "aql"; n?: number | null; aql?: number | null }
+
+export interface Characteristic {
+  id: string;
+  feature_id?: string | null;
+  description: string;
+  nominal: number;
+  plus: number;
+  minus: number;
+  unit: "mm" | "deg";
+  gauge: string;
+  sampling: SamplingRule;
+  operation_seq?: number | null;
+  critical: boolean;
+  confidence: Confidence;
+}
+
+export interface InspectionPlan { part_number: string; revision: string; characteristics: Characteristic[] }
+
+export interface DrawingDimension { characteristic_id: string | null; view: string; text: string; balloon?: number | null }
+
+export interface Drawing {
+  part_number: string;
+  revision: string;
+  sheet: "A3" | "A4" | "B" | "C";
+  views: string[];
+  dimensions: DrawingDimension[];
+  svg_path: string;
+  pdf_path: string;
+  dxf_path: string;
+  checks: Record<string, boolean>;
+  confidence: Confidence;
+}
+
+export type DraftStatus = "drafted" | "in_review" | "approved" | "releasing" | "released" | "failed";
+
+export interface Draft {
+  id: string;
+  part: PartInput;
+  geometry: PartGeometry;
+  routing: Routing;
+  inspection: InspectionPlan;
+  drawing: Drawing;
+  status: DraftStatus;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  edits: Record<string, unknown>[];
+}
+
+export interface ReleaseResult {
+  draft_id: string;
+  ok: boolean;
+  carbon_item_id?: string | null;
+  carbon_make_method_id?: string | null;
+  carbon_operation_ids: string[];
+  carbon_inspection_plan_id?: string | null;
+  calls: number;
+  error?: string | null;
+  readback_diff: string[];
+}
+
+/** Row in the parts list. GET /drafts may return full drafts or summaries; api.ts normalises. */
+export interface DraftSummary {
+  id: string;
+  part_number: string;
+  revision: string;
+  description: string;
+  status: DraftStatus;
+  flags: number;
+  questions: number;
+  updated_at: string | null;
+}
+
+/** Normalised view of GET /jobs/{id}. */
+export interface JobState {
+  id: string;
+  state: "queued" | "running" | "done" | "failed";
+  step: number;
+  total: number;
+  label: string;
+  result: ReleaseResult | null;
+  error: string | null;
+}
+
+export type OperationPatch = Partial<Pick<Operation,
+  "work_center_id" | "description" | "setup_min" | "run_min_per_part" | "machine_min_per_part">> & { accept?: boolean };
+
+export type CharacteristicPatch = Partial<Pick<Characteristic,
+  "description" | "nominal" | "plus" | "minus" | "gauge" | "sampling" | "operation_seq">> & { accept?: boolean };
