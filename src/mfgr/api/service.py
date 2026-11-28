@@ -2,16 +2,29 @@
 
 Rules enforced here (not in the UI):
 - An engineer's edit makes that line ``ready=True`` with reason "engineer confirmed",
-  and every changed field is written to the append-only audit table.
-- Approval is refused while any line is flagged, unless the approver explicitly
-  accepts that line, or while routing questions are open. The approval is signed
-  with the user, a timestamp and a hash of the approved content.
+  and every changed field is written to the append-only audit table. Confirming a
+  line *unchanged* needs a reason.
+- Every audit row records who acted, how they were identified (local or proxy
+  mode, roles), when, what changed and why.
+- Approval is refused while any question is open, while a re-draft merge is
+  unresolved, or while any line is flagged unless the approver accepts that line
+  with a reason. Ordinary flagged lines may share one reason. Critical
+  characteristics, print-required lines and the drawing itself need their own
+  confirmation and their own reason. The approval is signed with the approver,
+  a timestamp and a hash of the approved content.
+- Answering a question re-drafts routing, inspection and drawing. Lines the
+  engineer edited or confirmed keep the engineer's values; where the re-draft
+  changed such a field the line is flagged with a merge (before / yours /
+  re-draft) that must be resolved by keeping one value.
 - Only an approved draft whose content still matches the signed hash can be released.
 - A released draft is frozen: any change goes into a new revision.
+
+Roles (reviewer, approver) are checked by the HTTP layer; see :mod:`mfgr.api.auth`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import threading
 from dataclasses import dataclass, field
@@ -19,12 +32,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from mfgr import pipeline
+from mfgr.api.auth import Identity
 from mfgr.api.carbon import CarbonConfig, basic_release, make_backend, release_fn
-from mfgr.api.store import FrozenDraft, NotFound, Store, content_hash, now
+from mfgr.api.store import ACTING_AUTH, FrozenDraft, NotFound, Store, content_hash, now
 from mfgr.carbon.base import CarbonBackend
 from mfgr.model import Confidence, Draft, DraftStatus, PartInput, ReleaseResult
 
 ENGINEER_CONFIRMED = "engineer confirmed"
+MERGE_REASON = "re-draft changed a value you reviewed; keep yours or take the re-draft"
 
 OP_FIELDS = {"work_center_id", "process_id", "description", "setup_min", "run_min_per_part",
              "machine_min_per_part", "feature_ids", "inspection_characteristic_ids"}
@@ -33,6 +48,9 @@ CHAR_FIELDS = {"feature_id", "description", "nominal", "plus", "minus", "unit", 
 NON_NEGATIVE = {"setup_min", "run_min_per_part", "machine_min_per_part", "plus", "minus"}
 # answers that change the part, and therefore the routing, inspection and drawing
 ANSWER_FIELDS = {"material", "quantity", "finish", "description", "revision"}
+MIN_REASON = 3
+
+Actor = "Identity | str"
 
 
 class Conflict(Exception):
@@ -45,6 +63,38 @@ class Conflict(Exception):
 
 class Invalid(ValueError):
     """Bad input (HTTP 422)."""
+
+    def __init__(self, message: str, detail: Any = None):
+        super().__init__(message)
+        self.detail = detail if detail is not None else message
+
+
+def _name(actor) -> str:
+    return (actor.user if isinstance(actor, Identity) else actor) or ""
+
+
+def clean_reason(reason: Any) -> str | None:
+    r = reason.strip() if isinstance(reason, str) else ""
+    return r if len(r) >= MIN_REASON else None
+
+
+def needs_line_confirmation(d: Draft, ref: str) -> bool:
+    """Lines that can only be accepted as drafted with their own confirmation and reason:
+    critical characteristics, print-required lines, and the drawing (the print itself)."""
+    if ref == "drawing":
+        return True
+    kind, _, key = ref.partition(":")
+    if kind == "char":
+        c = next((c for c in d.inspection.characteristics if c.id == key), None)
+        return bool(c and (c.critical or getattr(c, "print_required", False)))
+    if kind == "op":
+        o = next((o for o in d.routing.operations if str(o.seq) == key), None)
+        return bool(o and getattr(o, "print_required", False))
+    return False
+
+
+def pending_merges(d: Draft) -> list[dict]:
+    return [e for e in d.edits if e.get("kind") == "merge" and not e.get("resolved")]
 
 
 @dataclass
@@ -62,6 +112,16 @@ class Service:
         self.data_dir = Path(self.data_dir)
         (self.data_dir / "drafts").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "uploads").mkdir(parents=True, exist_ok=True)
+
+    @contextlib.contextmanager
+    def _acting(self, actor):
+        """Stamp every audit row written inside with how ``actor`` was identified."""
+        stamp = actor.stamp() if isinstance(actor, Identity) else None
+        token = ACTING_AUTH.set(stamp)
+        try:
+            yield _name(actor)
+        finally:
+            ACTING_AUTH.reset(token)
 
     # ---------- paths ----------
 
@@ -86,7 +146,7 @@ class Service:
 
     # ---------- drafting ----------
 
-    def run_submission(self, sub_id: str, part: PartInput, actor: str) -> None:
+    def run_submission(self, sub_id: str, part: PartInput, actor) -> None:
         """Background task: run the pipeline for an uploaded STEP file."""
         self.store.set_submission(sub_id, "running")
         try:
@@ -94,9 +154,9 @@ class Service:
         except Exception as e:  # noqa: BLE001 - surfaced through the submission
             self.store.set_submission(sub_id, "failed", str(e))
             return
-        with self.store.tx():
+        with self._acting(actor) as who, self.store.tx():
             self.store.insert_draft(draft)
-            self.store.audit(draft.id, actor, "drafted", None, None,
+            self.store.audit(draft.id, who, "drafted", None, None,
                              {"part": part.model_dump(mode="json"), "flags": len(flags(draft))})
             self.store.set_submission(sub_id, "done")
 
@@ -142,9 +202,55 @@ class Service:
                 diffs[k] = (old_j, v)
         return diffs
 
-    def edit_operation(self, draft_id: str, seq: int, changes: dict, actor: str) -> Draft:
-        with self._lock, self.store.tx():
-            d = self._editable(draft_id, actor)
+    def _resolve_merges(self, d: Draft, ref: str, fields: set[str] | None, who: str, at: str,
+                        values: dict) -> tuple[Draft, list[dict]]:
+        """Resolve the line's pending merges for ``fields`` (None = all) with the value now on
+        the line. Returns the draft and the merges resolved."""
+        done, edits = [], []
+        for e in d.edits:
+            if (e.get("kind") == "merge" and not e.get("resolved") and e["ref"] == ref
+                    and (fields is None or e["field"] in fields)):
+                v = values.get(e["field"])
+                choice = ("engineer" if v == e["engineer"] else "redraft" if v == e["redrafted"]
+                          else "other")
+                e = {**e, "resolved": {"at": at, "by": who, "value": v, "choice": choice}}
+                done.append(e)
+            edits.append(e)
+        return d.model_copy(update={"edits": edits}), done
+
+    def _edit_line(self, d: Draft, orig_id: str, who: str, ref: str, path: str, line, changes: dict,
+                   allowed: set[str], reason: str | None):
+        diffs = self._apply_fields(line, changes, allowed)
+        has_merge = any(e["ref"] == ref for e in pending_merges(d))
+        if not diffs and not has_merge and clean_reason(reason) is None:
+            raise Invalid("confirming a line unchanged needs a reason (at least "
+                          f"{MIN_REASON} characters): say what you checked")
+        try:
+            new_line = line.model_validate({**line.model_dump(mode="json"),
+                                            **{k: v for k, (_, v) in diffs.items()}})
+        except Exception as e:  # pydantic validation
+            raise Invalid(str(e)) from e
+        at = now()
+        values = new_line.model_dump(mode="json")
+        # a merge is resolved by the fields sent (keep one value); a bare confirm keeps yours
+        d, resolved = self._resolve_merges(d, ref, set(changes) if changes else None, who, at, values)
+        still_open = any(e["ref"] == ref for e in pending_merges(d))
+        conf = line.confidence
+        if still_open:
+            new_conf = conf.model_copy(update={"ready": False, "reasons": [MERGE_REASON]})
+        else:
+            new_conf = self._confirm(conf)
+        new_line = new_line.model_copy(update={"confidence": new_conf})
+        for m in resolved:
+            self.store.audit(d.id, who, "merge_resolved", f"{path}.{m['field']}",
+                             {"before": m["before"], "engineer": m["engineer"], "redrafted": m["redrafted"]},
+                             m["resolved"]["value"], at=at, reason=clean_reason(reason) or
+                             f"kept the {'re-drafted' if m['resolved']['choice'] == 'redraft' else 'reviewed'} value")
+        return d, new_line, diffs, at
+
+    def edit_operation(self, draft_id: str, seq: int, changes: dict, actor, reason: str | None = None) -> Draft:
+        with self._acting(actor) as who, self._lock, self.store.tx():
+            d = self._editable(draft_id, who)
             ops = list(d.routing.operations)
             idx = next((i for i, o in enumerate(ops) if o.seq == seq), None)
             if idx is None:
@@ -154,53 +260,49 @@ class Service:
                 wc = self._work_center(changes["work_center_id"])
                 if wc is not None:
                     changes = {**changes, "process_id": wc.process_id}
-            diffs = self._apply_fields(op, changes, OP_FIELDS)
-            try:
-                new_op = op.model_validate({**op.model_dump(mode="json"),
-                                            **{k: v for k, (_, v) in diffs.items()}})
-            except Exception as e:  # pydantic validation
-                raise Invalid(str(e)) from e
-            new_op = new_op.model_copy(update={"confidence": self._confirm(op.confidence)})
+            path = f"routing.operations[{seq}]"
+            d, new_op, diffs, at = self._edit_line(d, draft_id, who, f"op:{seq}", path, op, changes,
+                                                   OP_FIELDS, reason)
             ops[idx] = new_op
             d = d.model_copy(update={"routing": d.routing.model_copy(update={"operations": ops})})
-            return self._record_edit(d, draft_id, actor, f"routing.operations[{seq}]", diffs,
-                                     op.confidence, new_op.confidence)
+            return self._record_edit(d, draft_id, who, path, diffs, op.confidence, new_op.confidence,
+                                     reason, at)
 
-    def edit_characteristic(self, draft_id: str, char_id: str, changes: dict, actor: str) -> Draft:
-        with self._lock, self.store.tx():
-            d = self._editable(draft_id, actor)
+    def edit_characteristic(self, draft_id: str, char_id: str, changes: dict, actor,
+                            reason: str | None = None) -> Draft:
+        with self._acting(actor) as who, self._lock, self.store.tx():
+            d = self._editable(draft_id, who)
             chars = list(d.inspection.characteristics)
             idx = next((i for i, c in enumerate(chars) if c.id == char_id), None)
             if idx is None:
                 raise NotFound(f"characteristic {char_id}")
             ch = chars[idx]
-            diffs = self._apply_fields(ch, changes, CHAR_FIELDS)
-            try:
-                new_ch = ch.model_validate({**ch.model_dump(mode="json"),
-                                            **{k: v for k, (_, v) in diffs.items()}})
-            except Exception as e:
-                raise Invalid(str(e)) from e
-            new_ch = new_ch.model_copy(update={"confidence": self._confirm(ch.confidence)})
+            path = f"inspection.characteristics[{char_id}]"
+            d, new_ch, diffs, at = self._edit_line(d, draft_id, who, f"char:{char_id}", path, ch, changes,
+                                                   CHAR_FIELDS, reason)
             chars[idx] = new_ch
             d = d.model_copy(update={"inspection": d.inspection.model_copy(update={"characteristics": chars})})
-            d = self._record_edit(d, draft_id, actor, f"inspection.characteristics[{char_id}]", diffs,
-                                  ch.confidence, new_ch.confidence)
+            d = self._record_edit(d, draft_id, who, path, diffs, ch.confidence, new_ch.confidence, reason, at)
             if diffs:
-                d = self._redraw(d, actor)
+                d = self._redraw(d, who)
             return d
 
     def _record_edit(self, d: Draft, orig_id: str, actor: str, path: str, diffs: dict,
-                     old_conf: Confidence, new_conf: Confidence) -> Draft:
+                     old_conf: Confidence, new_conf: Confidence, reason: str | None = None,
+                     at: str | None = None) -> Draft:
         if d.id != orig_id:
             self._copy_files(orig_id, d.id)
-        at = now()
+        at = at or now()
+        why = clean_reason(reason)
         edits = list(d.edits)
         for k, (old, new) in diffs.items():
-            self.store.audit(d.id, actor, "edit", f"{path}.{k}", old, new, at=at)
-            edits.append({"at": at, "by": actor, "field": f"{path}.{k}", "old": old, "new": new})
+            self.store.audit(d.id, actor, "edit", f"{path}.{k}", old, new, at=at, reason=why)
+            edits.append({"at": at, "by": actor, "field": f"{path}.{k}", "old": old, "new": new,
+                          **({"reason": why} if why else {})})
         if old_conf != new_conf:
             self.store.audit(d.id, actor, "confirm", f"{path}.confidence",
-                             old_conf.model_dump(mode="json"), new_conf.model_dump(mode="json"), at=at)
+                             old_conf.model_dump(mode="json"), new_conf.model_dump(mode="json"), at=at,
+                             reason=why or ("edited" if diffs else None))
         d = d.model_copy(update={"edits": edits})
         self.store.save_draft(d)
         return d
@@ -226,7 +328,7 @@ class Service:
 
     # ---------- answers ----------
 
-    def answer(self, draft_id: str, answers: dict, actor: str) -> Draft:
+    def answer(self, draft_id: str, answers: dict, actor) -> Draft:
         bad = set(answers) - ANSWER_FIELDS
         if bad:
             raise Invalid(f"unknown answers {sorted(bad)}; answerable: {sorted(ANSWER_FIELDS)}")
@@ -234,8 +336,8 @@ class Service:
             q = answers["quantity"]
             if not isinstance(q, int) or isinstance(q, bool) or q < 1:
                 raise Invalid("quantity must be a positive integer")
-        with self._lock, self.store.tx():
-            d = self._editable(draft_id, actor)
+        with self._acting(actor) as who, self._lock, self.store.tx():
+            d = self._editable(draft_id, who)
             if d.id != draft_id:
                 self._copy_files(draft_id, d.id)
             changed = {k: (getattr(d.part, k), v) for k, v in answers.items() if getattr(d.part, k) != v}
@@ -243,60 +345,119 @@ class Service:
             at = now()
             edits = list(d.edits)
             for k, (old, new) in changed.items():
-                self.store.audit(d.id, actor, "answer", f"part.{k}", old, new, at=at)
-                edits.append({"at": at, "by": actor, "field": f"part.{k}", "old": old, "new": new})
+                self.store.audit(d.id, who, "answer", f"part.{k}", old, new, at=at)
+                edits.append({"at": at, "by": who, "field": f"part.{k}", "old": old, "new": new})
             d = d.model_copy(update={"part": part, "edits": edits})
             if changed:
                 before = len(flags(d))
+                prev = self._pipeline_values(d)
                 try:
                     new = pipeline.redraft(d, self.draft_dir(d.id), self.stages)
                 except pipeline.PipelineError as e:
                     raise Conflict(f"re-draft failed: {e}") from e
-                d = new.model_copy(update={"status": DraftStatus.in_review})
-                self.store.audit(d.id, actor, "redraft", "routing,inspection,drawing",
-                                 {"flags": before}, {"flags": len(flags(d)),
-                                                     "questions": d.routing.questions})
+                new = new.model_copy(update={"status": DraftStatus.in_review})
+                new, carried, merges = carry_review(d, new, prev, who, at)
+                if carried["char"]:
+                    new = self._redraw(new, who)
+                d = new
+                self.store.audit(d.id, who, "redraft", "routing,inspection,drawing",
+                                 {"flags": before}, {"flags": len(flags(d)), "questions": d.routing.questions,
+                                                     "kept_lines": sorted(carried["op"] + carried["char"]),
+                                                     "confirmation_dropped": carried["unconfirmed"],
+                                                     "merges": len(merges)}, at=at)
+                for m in merges:
+                    self.store.audit(d.id, who, "merge_needed", f"{m['path']}.{m['field']}",
+                                     {"before": m["before"], "redrafted": m["redrafted"]}, m["engineer"], at=at,
+                                     reason="re-draft after answering a question changed a reviewed value")
             self.store.save_draft(d)
             return d
 
+    def _pipeline_values(self, d: Draft) -> dict:
+        """What the pipeline last produced for this draft (before any engineer edit), keyed
+        by line ref; read from the stage files. Missing files give an empty map."""
+        out: dict[str, dict] = {}
+        try:
+            for o in pipeline.load_stage(self.draft_dir(d.id), "routing").get("operations", []):
+                out[f"op:{o['seq']}"] = o
+        except (OSError, ValueError, KeyError):
+            pass
+        try:
+            for c in pipeline.load_stage(self.draft_dir(d.id), "inspection").get("characteristics", []):
+                out[f"char:{c['id']}"] = c
+        except (OSError, ValueError, KeyError):
+            pass
+        return out
+
     # ---------- approval ----------
 
-    def approve(self, draft_id: str, user: str, accept: list[str] | None = None) -> Draft:
-        user = (user or "").strip()
+    def approve(self, draft_id: str, actor, accept: list | None = None, reason: str | None = None) -> Draft:
+        """``accept``: flag refs accepted as drafted, as strings or ``{"ref", "reason",
+        "confirm"}``. ``reason`` is shared by ordinary accepted lines that give none."""
+        user = _name(actor).strip()
         if not user:
             raise Invalid("approval needs the approver's name")
-        accept = list(dict.fromkeys(accept or []))
-        with self._lock, self.store.tx():
+        items = normalize_accept(accept)
+        shared = clean_reason(reason)
+        with self._acting(actor), self._lock, self.store.tx():
             d = self.store.get_draft(draft_id)
             if self.store.draft_meta(draft_id)["superseded_by"]:
                 raise Conflict("draft was superseded by a newer revision")
             if d.status not in (DraftStatus.drafted, DraftStatus.in_review):
                 raise Conflict(f"cannot approve a draft that is {d.status.value}")
-            open_flags = [f for f in flags(d) if f["ref"] not in accept or not f["acceptable"]]
-            unknown = set(accept) - {f["ref"] for f in flags(d)}
+            current = flags(d)
+            unknown = set(items) - {f["ref"] for f in current}
             if unknown:
                 raise Invalid(f"accepted refs are not flagged lines: {sorted(unknown)}")
+            open_flags = [f for f in current if f["ref"] not in items or not f["acceptable"]]
             if open_flags:
                 raise Conflict("draft has flagged lines; edit them or accept them explicitly",
                                {"message": "draft has flagged lines", "flags": open_flags})
+            missing_reason, unconfirmed, accepted = [], [], []
+            for f in current:
+                it = items[f["ref"]]
+                own = clean_reason(it.get("reason"))
+                if f["confirm_each"]:
+                    if not it.get("confirm") or not own:
+                        unconfirmed.append(f["ref"])
+                        continue
+                    accepted.append({"ref": f["ref"], "reason": own, "confirmed": True})
+                else:
+                    why = own or shared
+                    if not why:
+                        missing_reason.append(f["ref"])
+                        continue
+                    accepted.append({"ref": f["ref"], "reason": why, "confirmed": bool(it.get("confirm"))})
+            if missing_reason or unconfirmed:
+                parts = []
+                if missing_reason:
+                    parts.append(f"{len(missing_reason)} accepted line(s) need a reason")
+                if unconfirmed:
+                    parts.append(f"{len(unconfirmed)} critical or print line(s) need their own "
+                                 "confirmation and reason")
+                raise Invalid("; ".join(parts), {"message": "; ".join(parts),
+                                                 "missing_reason": missing_reason,
+                                                 "needs_confirmation": unconfirmed})
             at = now()
-            for ref in accept:
-                self.store.audit(d.id, user, "accept", ref, None, "accepted as drafted", at=at)
+            for a in accepted:
+                self.store.audit(d.id, user, "accept", a["ref"], None,
+                                 "confirmed as drafted" if a["confirmed"] else "accepted as drafted",
+                                 at=at, reason=a["reason"])
             d = d.model_copy(update={"status": DraftStatus.approved, "approved_by": user, "approved_at": at})
             sha = content_hash(d)
-            self.store.record_approval(d.id, user, at, sha, accept)
-            self.store.audit(d.id, user, "approve", "status", "in_review", "approved", at=at)
+            self.store.record_approval(d.id, user, at, sha, accepted)
+            self.store.audit(d.id, user, "approve", "status", "in_review", "approved", at=at,
+                             reason=shared)
             self.store.audit(d.id, user, "sign", "content_sha256", None, sha, at=at)
             self.store.save_draft(d)
             return d
 
     # ---------- release ----------
 
-    def request_release(self, draft_id: str, user: str) -> str:
-        user = (user or "").strip()
+    def request_release(self, draft_id: str, actor) -> str:
+        user = _name(actor).strip()
         if not user:
             raise Invalid("release needs the requesting user's name")
-        with self._lock, self.store.tx():
+        with self._acting(actor), self._lock, self.store.tx():
             d = self.store.get_draft(draft_id)
             appr = self.store.get_approval(draft_id)
             retry = d.status == DraftStatus.failed and d.approved_by
@@ -341,26 +502,146 @@ class Service:
             return None
 
 
+# ---------- carrying review across a re-draft ----------
+
+def _reviewed(conf: Confidence) -> bool:
+    return ENGINEER_CONFIRMED in conf.reasons or MERGE_REASON in conf.reasons
+
+
+def carry_review(old: Draft, new: Draft, prev: dict[str, dict], who: str, at: str
+                 ) -> tuple[Draft, dict[str, list[str]], list[dict]]:
+    """Keep the engineer's work when ``new`` (a re-draft of ``old``) replaces it.
+
+    Only lines the engineer edited or confirmed in ``old`` are touched; the rest take the
+    re-draft. For each field of such a line three values are compared: ``before`` (what the
+    pipeline drafted last time, from the stage files in ``prev``), ``engineer`` (the value on
+    the reviewed line) and ``redrafted``.
+
+    - A field the engineer *edited* keeps the engineer's value. If the re-draft moved it
+      away from both ``before`` and ``engineer``, a merge is recorded and the line stays
+      flagged until the engineer keeps one value.
+    - A field the engineer only *confirmed* takes the re-draft. If any such field changed,
+      the confirmation no longer applies and the line returns to the pipeline's own
+      confidence (listed in the redraft audit row).
+    - A reviewed line whose fields all came back unchanged keeps the engineer's confirmation.
+    """
+    carried: dict[str, list[str]] = {"op": [], "char": [], "unconfirmed": []}
+    merges: list[dict] = []
+    first_old: dict[tuple[str, str], Any] = {}
+    edited: set[tuple[str, str]] = set()
+    for e in old.edits:
+        f = e.get("field")
+        if e.get("kind") or not isinstance(f, str) or "[" not in f:
+            continue
+        path, _, name = f.rpartition(".")
+        edited.add((path, name))
+        first_old.setdefault((path, name), e.get("old"))
+    for e in pending_merges(old):  # unresolved from an earlier round: still the engineer's edit
+        edited.add((e.get("path") or "", e["field"]))
+
+    def carry(kind, path_fmt, old_lines, new_lines, key, fields):
+        new_by = {key(x): x for x in new_lines}
+        out = list(new_lines)
+        for o in old_lines:
+            if not _reviewed(o.confidence):
+                continue
+            k = key(o)
+            ref, path = f"{kind}:{k}", path_fmt.format(k)
+            n = new_by.get(k)
+            if n is None:
+                merges.append({"kind": "merge", "ref": ref, "path": path, "field": "*", "before": None,
+                               "engineer": None, "redrafted": None, "at": at, "by": who,
+                               "resolved": {"at": at, "by": "system", "value": None, "choice": "removed"},
+                               "note": "line not in the re-draft"})
+                continue
+            ov, nv, pv = o.model_dump(mode="json"), n.model_dump(mode="json"), prev.get(ref) or {}
+            keep: dict[str, Any] = {}
+            line_merges, changed = [], []
+            for f in sorted(fields):
+                ev, rv = ov.get(f), nv.get(f)
+                if (path, f) in edited:
+                    bv = pv.get(f, first_old.get((path, f), ev))
+                    if rv != ev:
+                        keep[f] = ev
+                        if rv != bv:
+                            line_merges.append({"kind": "merge", "ref": ref, "path": path, "field": f,
+                                                "before": bv, "engineer": ev, "redrafted": rv,
+                                                "at": at, "by": who, "resolved": None})
+                elif rv != ev:
+                    changed.append(f)
+            try:
+                kept = n.model_validate({**nv, **keep})
+            except Exception:  # noqa: BLE001 - engineer value no longer valid: take the re-draft
+                kept, line_merges = n, []
+                changed.append("*")
+            if line_merges:
+                conf = kept.confidence.model_copy(update={"ready": False, "reasons": [MERGE_REASON]})
+            elif changed:
+                conf = n.confidence
+                carried["unconfirmed"].append(f"{ref}:{','.join(changed)}")
+            else:
+                conf = o.confidence
+            out[out.index(n)] = kept.model_copy(update={"confidence": conf})
+            carried[kind].append(ref)
+            merges.extend(line_merges)
+        return out
+
+    ops = carry("op", "routing.operations[{}]", old.routing.operations, new.routing.operations,
+                lambda x: str(x.seq), OP_FIELDS)
+    chars = carry("char", "inspection.characteristics[{}]", old.inspection.characteristics,
+                  new.inspection.characteristics, lambda x: x.id, CHAR_FIELDS)
+    # unresolved merges from an earlier round are replaced by this round's records
+    edits = [e for e in new.edits if not (e.get("kind") == "merge" and not e.get("resolved"))]
+    n0 = len(edits)
+    for i, m in enumerate(merges):
+        edits.append({**m, "id": f"m{n0 + i}"})
+    out = new.model_copy(update={
+        "routing": new.routing.model_copy(update={"operations": ops}),
+        "inspection": new.inspection.model_copy(update={"characteristics": chars}),
+        "edits": edits})
+    return out, carried, [m for m in merges if not m.get("resolved")]
+
+
+def normalize_accept(accept: list | None) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for a in accept or []:
+        if isinstance(a, str):
+            out.setdefault(a, {"ref": a})
+        elif isinstance(a, dict) and isinstance(a.get("ref"), str):
+            out[a["ref"]] = {"ref": a["ref"], "reason": a.get("reason"), "confirm": bool(a.get("confirm"))}
+        else:
+            raise Invalid("accept items are flag refs or {ref, reason, confirm}")
+    return out
+
+
 # ---------- flags ----------
 
 def flags(d: Draft) -> list[dict]:
     """Everything the engineer must look at before approval."""
+    merges: dict[str, list[dict]] = {}
+    for m in pending_merges(d):
+        merges.setdefault(m["ref"], []).append(
+            {"field": m["field"], "before": m["before"], "engineer": m["engineer"],
+             "redrafted": m["redrafted"]})
     out: list[dict] = []
     for q_i, q in enumerate(d.routing.questions):
         out.append({"ref": f"question:{q_i}", "kind": "question", "label": q, "reasons": [q],
-                    "acceptable": False})
+                    "acceptable": False, "confirm_each": False})
+
+    def line(ref, kind, label, conf, **extra):
+        m = merges.get(ref)
+        out.append({"ref": ref, "kind": kind, "label": label, "score": conf.score,
+                    "reasons": conf.reasons or ["not marked ready"],
+                    "acceptable": not m, "confirm_each": needs_line_confirmation(d, ref),
+                    **({"merge": m} if m else {}), **extra})
+
     for o in d.routing.operations:
-        if not o.confidence.ready:
-            out.append({"ref": f"op:{o.seq}", "kind": "operation", "seq": o.seq,
-                        "label": f"Op {o.seq} {o.description}", "score": o.confidence.score,
-                        "reasons": o.confidence.reasons or ["not marked ready"], "acceptable": True})
+        if not o.confidence.ready or f"op:{o.seq}" in merges:
+            line(f"op:{o.seq}", "operation", f"Op {o.seq} {o.description}", o.confidence, seq=o.seq)
     for c in d.inspection.characteristics:
-        if not c.confidence.ready:
-            out.append({"ref": f"char:{c.id}", "kind": "characteristic", "char_id": c.id,
-                        "label": f"{c.id} {c.description}", "score": c.confidence.score,
-                        "reasons": c.confidence.reasons or ["not marked ready"], "acceptable": True})
+        if not c.confidence.ready or f"char:{c.id}" in merges:
+            line(f"char:{c.id}", "characteristic", f"{c.id} {c.description}", c.confidence,
+                 char_id=c.id, critical=c.critical)
     if not d.drawing.confidence.ready:
-        out.append({"ref": "drawing", "kind": "drawing", "label": "Drawing",
-                    "score": d.drawing.confidence.score,
-                    "reasons": d.drawing.confidence.reasons or ["not marked ready"], "acceptable": True})
+        line("drawing", "drawing", "Drawing", d.drawing.confidence)
     return out

@@ -4,13 +4,15 @@
   draft is frozen: the store refuses to overwrite it (``FrozenDraft``). A change
   to a released draft goes into a new revision row (``new_revision``).
 - ``audit``: append-only. SQLite triggers abort any UPDATE or DELETE on it.
-  Every edit records who, when, which field, the old and the new value.
+  Every row records who (and how they were identified), when, which field, the
+  old and the new value, and the reason given.
 - ``submissions``: uploads whose pipeline run is pending, running, done or failed.
 - ``jobs``: release jobs and their ReleaseResult.
 """
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import sqlite3
@@ -21,6 +23,9 @@ from pathlib import Path
 from typing import Any
 
 from mfgr.model import Draft, DraftStatus
+
+#: how the current actor was identified; Service sets it around each state change
+ACTING_AUTH: contextvars.ContextVar[dict | None] = contextvars.ContextVar("acting_auth", default=None)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS drafts (
@@ -43,7 +48,9 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL,
     field TEXT,
     old TEXT,
-    new TEXT
+    new TEXT,
+    reason TEXT,
+    auth TEXT
 );
 CREATE INDEX IF NOT EXISTS audit_draft ON audit (draft_id, seq);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
@@ -112,6 +119,11 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        # databases made before reasons and identity stamps were recorded
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(audit)")}
+        for col in ("reason", "auth"):
+            if col not in cols:
+                self._db.execute(f"ALTER TABLE audit ADD COLUMN {col} TEXT")
 
     def close(self) -> None:
         self._db.close()
@@ -212,13 +224,17 @@ class Store:
     # ---------- audit ----------
 
     def audit(self, draft_id: str, actor: str, action: str, field: str | None = None,
-              old: Any = None, new: Any = None, at: str | None = None) -> dict:
+              old: Any = None, new: Any = None, at: str | None = None, reason: str | None = None,
+              auth: dict | None = None) -> dict:
+        """Append who (actor, and how they were identified), when, what and why."""
         rec = {"draft_id": draft_id, "at": at or now(), "actor": actor, "action": action,
-               "field": field, "old": old, "new": new}
+               "field": field, "old": old, "new": new, "reason": reason,
+               "auth": auth if auth is not None else ACTING_AUTH.get()}
         with self._lock:
             cur = self._db.execute(
-                "INSERT INTO audit (draft_id, at, actor, action, field, old, new) VALUES (?,?,?,?,?,?,?)",
-                (draft_id, rec["at"], actor, action, field, _j(old), _j(new)))
+                "INSERT INTO audit (draft_id, at, actor, action, field, old, new, reason, auth)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (draft_id, rec["at"], actor, action, field, _j(old), _j(new), reason, _j(rec["auth"])))
             rec["seq"] = cur.lastrowid
         return rec
 
@@ -229,12 +245,13 @@ class Store:
             d = dict(r)
             d["old"] = None if d["old"] is None else json.loads(d["old"])
             d["new"] = None if d["new"] is None else json.loads(d["new"])
+            d["auth"] = None if d.get("auth") is None else json.loads(d["auth"])
             out.append(d)
         return out
 
     # ---------- approvals ----------
 
-    def record_approval(self, draft_id: str, user: str, at: str, sha: str, accepted: list[str]) -> None:
+    def record_approval(self, draft_id: str, user: str, at: str, sha: str, accepted: list) -> None:
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO approvals (draft_id, approved_by, approved_at, content_sha256,"

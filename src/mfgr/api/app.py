@@ -7,7 +7,9 @@ the same origin). The built web UI in ``web/dist`` (or ``MFGR_WEB_DIST``) is
 served at ``/`` when present.
 
 Config (env): MFGR_DATA_DIR (default ./out/data), MFGR_SHOP_CONFIG,
-CARBON_BACKEND / CARBON_API_URL / CARBON_API_KEY / CARBON_DB_URL.
+CARBON_BACKEND / CARBON_API_URL / CARBON_API_KEY / CARBON_DB_URL, and the
+identity settings in :mod:`mfgr.api.auth` (MFGR_AUTH_HEADER and friends; unset =
+local single-user mode).
 """
 
 from __future__ import annotations
@@ -26,7 +28,8 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mfgr.api import auth
-from mfgr.api.service import Conflict, Invalid, Service, flags
+from mfgr.api.auth import APPROVER, REVIEWER, Identity
+from mfgr.api.service import Conflict, Invalid, Service, flags, pending_merges
 from mfgr.api.store import FrozenDraft, NotFound, Store
 from mfgr.model import PartInput
 
@@ -37,10 +40,19 @@ MEDIA = {".glb": "model/gltf-binary", ".svg": "image/svg+xml", ".pdf": "applicat
 FILE_KINDS = {"glb", "svg", "pdf", "dxf"}
 
 
+class AcceptItem(BaseModel):
+    ref: str = Field(description="flag ref: op:<seq>, char:<id> or drawing")
+    reason: str | None = Field(None, description="why this line is accepted as drafted")
+    confirm: bool = Field(False, description="explicit per-line confirmation; required for critical "
+                                             "characteristics, print-required lines and the drawing")
+
+
 class ApproveBody(BaseModel):
     user: str | None = None
-    accept: list[str] = Field(default_factory=list,
-                              description="flag refs (op:<seq>, char:<id>, drawing) accepted as drafted")
+    accept: list[str | AcceptItem] = Field(
+        default_factory=list, description="flagged lines accepted as drafted: refs, or items with "
+                                          "their own reason and confirmation")
+    reason: str | None = Field(None, description="reason shared by accepted ordinary lines that give none")
 
 
 class UserBody(BaseModel):
@@ -76,11 +88,6 @@ class SPAStatic(StaticFiles):
             raise
 
 
-def _need_user(authenticated: str | None, claimed: str | None, what: str) -> str:
-    who = auth.actor(authenticated, claimed)
-    if not who:
-        raise HTTPException(422, f"{what} needs a user name (X-User header or 'user' field)")
-    return who
 
 
 def create_app(service: Service | None = None, web_dist: Path | str | None | bool = None) -> FastAPI:
@@ -94,7 +101,9 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
 
     app = FastAPI(title="mfg-release", version="0.1.0", lifespan=lifespan)
     app.state.service = svc
-    r = APIRouter()
+    open_r = APIRouter()
+    # every other route needs an identity in proxy mode (no-op in local mode)
+    r = APIRouter(dependencies=[Depends(auth.current_identity)])
 
     def view(draft_id: str) -> dict:
         d = svc.store.get_draft(draft_id)
@@ -102,13 +111,19 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
         out["flags"] = flags(d)
         out["lineage"] = svc.store.draft_meta(draft_id)
         out["approval"] = svc.store.get_approval(draft_id)
+        out["merges"] = pending_merges(d)
         return out
 
     # ---------- health ----------
 
-    @r.get("/health")
+    @open_r.get("/health")
     def health():
-        return {"ok": True, "carbon": svc.carbon.public()}
+        return {"ok": True, "carbon": svc.carbon.public(), "auth": auth.config().mode}
+
+    @r.get("/me")
+    def me(ident: Identity = Depends(auth.current_identity)):
+        """Who the API thinks is acting, their roles, and the auth mode."""
+        return ident.public()
 
     # ---------- upload + drafting ----------
 
@@ -122,7 +137,7 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
                         quantity: str | None = Form(None),
                         finish: str | None = Form(None),
                         user: str | None = Form(None),
-                        authed: str | None = Depends(auth.current_user)):
+                        ident: Identity = Depends(auth.current_identity)):
         name = file.filename or "part.step"
         if Path(name).suffix.lower() not in STEP_SUFFIXES:
             raise HTTPException(422, "upload a STEP file (.step or .stp)")
@@ -150,7 +165,9 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
         part = PartInput(part_number=(part_number or Path(name).stem).strip(), revision=revision or "A",
                          description=description or "", material=material or None, quantity=qty,
                          finish=finish or None, step_path=str(dest.resolve()))
-        who = auth.actor(authed, user) or "anonymous"
+        if ident.mode == "local" and not ident.user and not (user or "").strip():
+            ident = Identity(user="anonymous", roles=ident.roles, mode="local")
+        who = auth.acting(ident, user, "an upload", REVIEWER)
         svc.store.add_submission(sub_id, name)
         background.add_task(svc.run_submission, sub_id, part, who)
         return {"draft_id": sub_id, "state": "pending", "status_url": f"/parts/{sub_id}"}
@@ -192,44 +209,50 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
         svc.store.get_draft(draft_id)
         return {"draft_id": draft_id, "audit": svc.store.audit_trail(draft_id)}
 
+    def _edit_body(body: dict | None, ident: Identity) -> tuple[dict, Identity, str | None]:
+        body = dict(body or {})
+        who = auth.acting(ident, body.pop("user", None), "an edit", REVIEWER)
+        reason = body.pop("reason", None)
+        body.pop("accept", None)  # older clients: an empty edit with accept=true confirms the line
+        return body, who, reason
+
     @r.patch("/drafts/{draft_id}/routing/operations/{seq}")
     def patch_operation(draft_id: str, seq: int, body: dict | None = Body(None),
-                        authed: str | None = Depends(auth.current_user)):
-        body = dict(body or {})
-        who = _need_user(authed, body.pop("user", None), "an edit")
-        body.pop("accept", None)  # an empty edit with accept=true just confirms the line
-        d = svc.edit_operation(draft_id, seq, body, who)
+                        ident: Identity = Depends(auth.current_identity)):
+        """Edit fields of an operation (the line becomes engineer confirmed). An edit that
+        changes nothing confirms the line unchanged and needs ``reason``."""
+        changes, who, reason = _edit_body(body, ident)
+        d = svc.edit_operation(draft_id, seq, changes, who, reason)
         return view(d.id)
 
     @r.patch("/drafts/{draft_id}/inspection/{char_id}")
     def patch_characteristic(draft_id: str, char_id: str, body: dict | None = Body(None),
-                             authed: str | None = Depends(auth.current_user)):
-        body = dict(body or {})
-        who = _need_user(authed, body.pop("user", None), "an edit")
-        body.pop("accept", None)
-        d = svc.edit_characteristic(draft_id, char_id, body, who)
+                             ident: Identity = Depends(auth.current_identity)):
+        changes, who, reason = _edit_body(body, ident)
+        d = svc.edit_characteristic(draft_id, char_id, changes, who, reason)
         return view(d.id)
 
     @r.post("/drafts/{draft_id}/answers")
-    def post_answers(draft_id: str, body: AnswersBody, authed: str | None = Depends(auth.current_user)):
-        who = _need_user(authed, body.user, "an answer")
+    def post_answers(draft_id: str, body: AnswersBody, ident: Identity = Depends(auth.current_identity)):
+        who = auth.acting(ident, body.user, "an answer", REVIEWER)
         d = svc.answer(draft_id, body.answers, who)
         return view(d.id)
 
     @r.post("/drafts/{draft_id}/approve")
     def approve(draft_id: str, body: ApproveBody | None = None,
-                authed: str | None = Depends(auth.current_user)):
+                ident: Identity = Depends(auth.current_identity)):
         body = body or ApproveBody()
-        who = _need_user(authed, body.user, "approval")
-        d = svc.approve(draft_id, who, body.accept)
+        who = auth.acting(ident, body.user, "approval", APPROVER)
+        accept = [a if isinstance(a, str) else a.model_dump() for a in body.accept]
+        d = svc.approve(draft_id, who, accept, body.reason)
         return view(d.id)
 
     @r.post("/drafts/{draft_id}/release", status_code=202)
     def release(draft_id: str, background: BackgroundTasks,
                 body: UserBody | None = None,
-                authed: str | None = Depends(auth.current_user)):
+                ident: Identity = Depends(auth.current_identity)):
         body = body or UserBody()
-        who = _need_user(authed, body.user, "release")
+        who = auth.acting(ident, body.user, "release", APPROVER)
         job_id = svc.request_release(draft_id, who)
         background.add_task(svc.run_release, job_id)
         return {"job_id": job_id, "draft_id": draft_id, "backend": svc.carbon.backend,
@@ -287,8 +310,9 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
                  ".pdf": "application/pdf", ".qif": "application/xml", ".csv": "text/csv"}
         return FileResponse(p, media_type=media.get(p.suffix, "application/octet-stream"), filename=p.name)
 
-    app.include_router(r)
-    app.include_router(r, prefix="/api", include_in_schema=False)
+    for router in (open_r, r):
+        app.include_router(router)
+        app.include_router(router, prefix="/api", include_in_schema=False)
 
     # ---------- errors ----------
 
@@ -306,7 +330,7 @@ def create_app(service: Service | None = None, web_dist: Path | str | None | boo
 
     @app.exception_handler(Invalid)
     async def _iv(_: Request, e: Invalid):
-        return JSONResponse({"detail": str(e)}, status_code=422)
+        return JSONResponse({"detail": e.detail}, status_code=422)
 
     # ---------- web UI ----------
 

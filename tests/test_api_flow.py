@@ -119,12 +119,19 @@ def test_approve_refused_while_lines_flagged(ctx, tmp_path):
     # approval needs a name
     r = client.post(f"/drafts/{did}/approve", json={"accept": ["op:20", "char:C002"]})
     assert r.status_code == 422
-    # explicit acceptance of every flagged line is allowed and audited
+    # accepting every flagged line still needs a reason
     r = client.post(f"/drafts/{did}/approve", json={"user": "j.engineer", "accept": ["op:20", "char:C002"]})
+    assert r.status_code == 422
+    assert sorted(r.json()["detail"]["missing_reason"]) == ["char:C002", "op:20"]
+    # explicit acceptance of every flagged line with a shared reason is allowed and audited
+    r = client.post(f"/drafts/{did}/approve", json={"user": "j.engineer", "accept": ["op:20", "char:C002"],
+                                                    "reason": "first article will verify"})
     assert r.status_code == 200, r.text
     accepts = [a for a in client.get(f"/drafts/{did}/audit").json()["audit"] if a["action"] == "accept"]
     assert sorted(a["field"] for a in accepts) == ["char:C002", "op:20"]
-    assert all(a["actor"] == "j.engineer" for a in accepts)
+    assert all(a["actor"] == "j.engineer" and a["reason"] == "first article will verify" for a in accepts)
+    assert {a["ref"]: a["reason"] for a in r.json()["approval"]["accepted"]} == {
+        "op:20": "first article will verify", "char:C002": "first article will verify"}
 
 
 def test_open_questions_cannot_be_accepted(ctx, tmp_path):
@@ -133,7 +140,8 @@ def test_open_questions_cannot_be_accepted(ctx, tmp_path):
     for ref in ("op:20", "char:C002"):
         kind, key = ref.split(":")
         path = f"routing/operations/{key}" if kind == "op" else f"inspection/{key}"
-        assert client.patch(f"/drafts/{did}/{path}", json={}, headers=U).status_code == 200
+        assert client.patch(f"/drafts/{did}/{path}", json={"reason": "checked against the model"},
+                            headers=U).status_code == 200
     r = client.post(f"/drafts/{did}/approve", json={"user": "j.engineer", "accept": ["question:0", "question:1"]})
     assert r.status_code == 409
     assert {f["kind"] for f in r.json()["detail"]["flags"]} == {"question"}
@@ -143,9 +151,9 @@ def test_release_refused_unless_approved(ctx, tmp_path):
     client, svc, backend = ctx
     did = upload(client, tmp_path, material="6061-T6", quantity="10")
     assert client.post(f"/drafts/{did}/release", json={"user": "x"}).status_code == 409
-    client.patch(f"/drafts/{did}/routing/operations/20", json={}, headers=U)
+    client.patch(f"/drafts/{did}/routing/operations/20", json={"reason": "times match the shop"}, headers=U)
     assert client.post(f"/drafts/{did}/release", json={"user": "x"}).status_code == 409
-    client.patch(f"/drafts/{did}/inspection/C002", json={}, headers=U)
+    client.patch(f"/drafts/{did}/inspection/C002", json={"reason": "general tolerance ok"}, headers=U)
     assert client.post(f"/drafts/{did}/approve", json={"user": "j.engineer"}).status_code == 200
 
     # an edit after approval revokes it
