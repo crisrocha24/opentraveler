@@ -140,3 +140,7 @@ approves and releases. In proxy mode they come from a group header
 `MFGR_ROLE_APPROVER_GROUP`), or a static map
 `MFGR_AUTH_ROLES="ann=approver,bo=reviewer"` (or a JSON file path). Without
 either, signed-in users are reviewers only.
+
+`MFGR_INDEPENDENT_APPROVAL=1` (off by default) refuses approval, with a 409, by
+anyone who edited, confirmed or answered in the revision being approved; see
+[on-prem-itar.md](on-prem-itar.md).

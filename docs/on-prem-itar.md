@@ -43,33 +43,37 @@ Do the same for the Carbon images if you self-host Carbon. Record the image dige
 
 ## Access control and identity (800-171 3.1, 3.5)
 
-Out of the box the API runs in **local mode**: no sign-in, and the acting user is whatever name the client sends. That is only acceptable for one person on their own machine. `/me`, the review UI and every audit row say `mode: local`. Since round 1, compose binds the API to `127.0.0.1` only. To serve the shop LAN, use **proxy mode** (built in, `src/mfgr/api/auth.py`):
+The API does not sign anyone in itself. With no configuration it runs in **local mode**: the acting user is whatever name the client sends, every role is granted, and the UI and every audit row say `local`. That is only acceptable on a single-user laptop. Compose binds the API to `127.0.0.1` only. To serve the shop LAN, use **proxy mode**:
 
 1. Put a reverse proxy in front: Caddy, nginx, Traefik or IIS ARR.
    - Terminate **TLS** there (FIPS-validated modules if your SSP requires them).
    - Authenticate there against your IdP (AD/LDAP, Entra ID, Okta, Keycloak) with OIDC or forward-auth.
-2. The proxy sets the verified user name in a header and **strips any copy that arrives from the client**.
-3. Configure the API:
+2. The proxy passes the authenticated user name in a header and strips any copy the client sent. Optionally it also passes the user's groups.
+3. Tell the API to trust that header, and only from the proxy:
 
-   | Variable | Example | Effect |
-   |---|---|---|
-   | `MFGR_AUTH_HEADER` | `X-Forwarded-User` | Turns on proxy mode. Requests without the header get 401; `X-User` and body `user` fields are ignored. |
-   | `MFGR_AUTH_PROXY_SECRET` | a long random value | The proxy must also send it as `X-Proxy-Secret`, so a client that reaches the API around the proxy cannot claim an identity. Set it. |
-   | `MFGR_AUTH_ROLES_HEADER` | `X-Forwarded-Groups` | Group list from the IdP. |
-   | `MFGR_ROLE_REVIEWER_GROUP`, `MFGR_ROLE_APPROVER_GROUP` | `mfg-review`, `mfg-approve` | Which groups are reviewers (edit, confirm, answer, upload) and approvers (also approve and release). |
-   | `MFGR_AUTH_ROLES` | `ann=approver,bo=reviewer` or a JSON file path | A static role map, when there is no group header. Without either, signed-in users are reviewers only. |
+   ```sh
+   MFGR_AUTH_HEADER=X-Forwarded-User          # the identity header the proxy sets
+   MFGR_AUTH_PROXY_SECRET=<random>            # the proxy sends it as X-Proxy-Secret
+   MFGR_AUTH_ROLES_HEADER=X-Forwarded-Groups  # optional: groups from the IdP
+   MFGR_ROLE_REVIEWER_GROUP=mfg-reviewers
+   MFGR_ROLE_APPROVER_GROUP=mfg-approvers
+   # or a static map instead of groups:
+   # MFGR_AUTH_ROLES="ann=approver,bo=reviewer"   (or a path to a JSON file)
+   ```
 
-Every route requires the identity in proxy mode, read-only ones included. Each audit row records the user, how they were identified (mode and roles), the field, old and new values, and the reason.
+   In proxy mode the API answers 401 without the header (or with a wrong secret), and ignores names in request bodies. Every edit, approval and release in the audit trail is a signed-in identity, with how it was established (`auth.mode`, `auth.roles`).
 
-Approvals are not rubber stamps:
-- Confirming a line unchanged needs a reason.
-- Accepting a flagged line needs a reason.
-- Critical characteristics, print-required lines and the drawing each need their own explicit confirmation.
-- A re-draft conflict (merge) cannot be accepted.
+**Roles** (800-171 3.1.2, 3.1.5): `reviewer` uploads, edits, confirms and answers questions; `approver` also approves and releases. Signed-in users with no mapped group are reviewers. Approval needs a reason for every flagged line accepted as drafted, and critical lines and the drawing each need their own confirmation and reason (G006).
 
-Not built yet (panel round 2, G047): separation of duties. An approver may approve a draft they edited themselves. If your quality system needs independence, enforce it procedurally, or split the reviewer and approver groups so nobody holds both.
+**Separation of duties** (800-171 3.1.4, panel gap G047): set
 
-The **MCP server** (`--profile mcp`) acts as the session identity, with no name arguments. In a CUI environment, either don't run it, or run it only with a local, approved model client inside the boundary, behind the same proxy.
+```sh
+MFGR_INDEPENDENT_APPROVAL=1
+```
+
+and the API refuses approval (409) by anyone who edited, confirmed, resolved a merge or answered a question in the revision being approved. The refusal is logged in the audit trail as `approval_refused`, and the review UI shows the reason in the approve dialog. Authorship counts per revision: a change to a released draft starts a new revision, and only what was done in that revision counts. It is off by default, so a one-person shop can still approve its own work. With it on, plan for at least two approvers.
+
+The **MCP server** (`--profile mcp`) lets an assistant act through the API as the same signed-in identity, with the same roles and the same independent-approval rule; no tool takes a person's name (G033). In a CUI environment, either don't run it, or run it behind the same proxy with only a local, approved model client inside the boundary.
 
 ## Data at rest
 
@@ -88,7 +92,6 @@ The **MCP server** (`--profile mcp`) acts as the session identity, with no name 
   - Don't paste them into support tickets.
   - `*_FILE` variables for Docker secrets are on the gap list (G038).
 - Give the Carbon API key the smallest scope Carbon allows for items, methods and quality documents, and rotate it on staff changes.
-- Document upload (drawing and STEP into the item's Files) uses Carbon's storage API. On the test instance it runs with the storage **service-role key**, which bypasses row-level security. Never configure that key on a production install. Keep the secrets file outside the repository and the data volume, readable only by the service account.
 - The `db` backend is for a self-hosted **test** instance only. It connects with a role that bypasses Carbon's row-level security; never point it at production.
 
 ## Logs and audit (800-171 3.3)
@@ -110,7 +113,7 @@ That is panel gap G029. Until it is closed, mark printed and exported documents 
 
 - [ ] Image built outside, digest recorded, loaded inside.
 - [ ] API reachable only through the TLS proxy; the proxy authenticates against the IdP.
-- [ ] Proxy mode on (`MFGR_AUTH_HEADER`, `MFGR_AUTH_PROXY_SECRET`); roles from IdP groups; `/me` shows `mode: proxy`.
+- [ ] Authenticator installed; audit trail shows real user names.
 - [ ] Carbon self-hosted inside the boundary (or the mock); no other outbound route.
 - [ ] `mfgr-data` on encrypted storage, backed up, with retention set.
 - [ ] Secrets out of compose files; Carbon key least-privilege.
