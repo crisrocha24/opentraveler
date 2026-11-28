@@ -14,6 +14,14 @@ from OCP.BRep import BRep_Builder
 from ._occ import face_list, sub_shapes
 
 
+def _label_sequence():
+    try:  # OCP < 7.8
+        from OCP.TDF import TDF_LabelSequence
+    except ImportError:  # OCP 7.8+
+        from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
+    return TDF_LabelSequence
+
+
 class StepLoadError(RuntimeError):
     pass
 
@@ -52,7 +60,7 @@ def _plain_reader(path: str):
 def _xcaf_read(path: str):
     from OCP.STEPCAFControl import STEPCAFControl_Reader
     from OCP.TCollection import TCollection_ExtendedString
-    from OCP.TDF import TDF_LabelSequence
+    TDF_LabelSequence = _label_sequence()
     from OCP.TDocStd import TDocStd_Document
     from OCP.XCAFDoc import XCAFDoc_DocumentTool
 
@@ -123,7 +131,7 @@ def load_shape(path: str):
 # ---------------------------------------------------------------- PMI
 
 def _ref_faces(dtool, stool, label, fmap_index) -> list[int]:
-    from OCP.TDF import TDF_LabelSequence
+    TDF_LabelSequence = _label_sequence()
     from OCP.XCAFDoc import XCAFDoc_DimTolTool
 
     first, second = TDF_LabelSequence(), TDF_LabelSequence()
@@ -163,7 +171,7 @@ def _enum_name(v) -> str:
 
 
 def _read_pmi(doc, stool, shape) -> list[PmiItem]:
-    from OCP.TDF import TDF_LabelSequence
+    TDF_LabelSequence = _label_sequence()
     from OCP.XCAFDoc import XCAFDoc_DimTolTool, XCAFDoc_Dimension, XCAFDoc_DocumentTool, XCAFDoc_GeomTolerance
 
     faces = face_list(shape)

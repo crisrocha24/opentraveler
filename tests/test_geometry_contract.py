@@ -66,6 +66,15 @@ def test_garbage_step(tmp_path):
         analyze(str(bad), str(tmp_path))
 
 
+def test_pmi_path_runs_clean(step):
+    """No PMI in a build123d export, but the XCAF + GD&T reader must run without errors."""
+    from mfgr.geometry._step import load_step
+
+    loaded = load_step(str(step))
+    assert loaded.pmi_error is None
+    assert loaded.pmi == []
+
+
 def test_timeout(step, tmp_path):
     with pytest.raises(GeometryError, match="timed out"):
         analyze(str(step), str(tmp_path), timeout_s=0.01)
