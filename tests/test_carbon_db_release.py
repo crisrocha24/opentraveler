@@ -4,8 +4,8 @@ Runs on jeranaias: ``bash scripts/jtest.sh carbon-db tests/test_carbon_db_releas
 Skips cleanly when the instance is not reachable.
 
 Connection: ``CARBON_DSN`` (and optional ``CARBON_COMPANY_ID`` / ``CARBON_USER_ID``)
-from the environment, else from the gitignored ``testbench/carbon/.env`` that
-``testbench/carbon/up.sh`` writes.
+from the environment, else from ``~/.mfgr-carbon/.env`` that ``testbench/carbon/up.sh``
+writes (or a gitignored ``testbench/carbon/.env``).
 """
 
 from __future__ import annotations
@@ -27,8 +27,10 @@ RUN = uuid.uuid4().hex[:6].upper()  # unique part numbers per test run
 
 def _env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k.startswith("CARBON_")}
-    f = ROOT / "testbench" / "carbon" / ".env"
-    if "CARBON_DSN" not in env and f.exists():
+    state = Path(os.environ.get("MFGR_CARBON_STATE", Path.home() / ".mfgr-carbon"))
+    for f in (state / ".env", ROOT / "testbench" / "carbon" / ".env"):
+        if "CARBON_DSN" in env or not f.exists():
+            continue
         for line in f.read_text().splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
