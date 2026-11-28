@@ -86,9 +86,11 @@ def _attach_pmi(feats: list[Feature], pmi: list[PmiItem]) -> None:
         call = thread_callout(item.name)
         if call and f.kind in (FeatureKind.through_hole, FeatureKind.blind_hole):
             f.kind = FeatureKind.threaded_hole
-            m = re.match(r"M(\d+(?:[.,]\d+)?)", call)
+            m = re.match(r"M(\d+(?:[.,]\d+)?)(?:\s*[xX]\s*(\d+(?:[.,]\d+)?))?", call)
             if m:
                 f.params["thread_nominal"] = float(m.group(1).replace(",", "."))
+                if m.group(2):
+                    f.params["pitch"] = float(m.group(2).replace(",", "."))
 
 
 def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> PartGeometry:

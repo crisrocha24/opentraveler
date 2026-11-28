@@ -43,9 +43,9 @@ def test_shaft(shaft):
     td = sorted((f.params["diameter"], f.params["length"]) for f in shaft.features if f.kind == K.turned_diameter)
     assert td == [pytest.approx((20.0, 29.0)), pytest.approx((30.0, 40.0)), pytest.approx((40.0, 30.0))]
     (ch,) = [f for f in shaft.features if f.kind == K.chamfer]
-    assert ch.params["size"] == pytest.approx(1.0, abs=1e-4)
+    assert ch.params["width"] == pytest.approx(1.0, abs=1e-4)
     assert ch.params["radial"] == pytest.approx(1.0, abs=1e-4)
-    assert ch.params["angle_deg"] == pytest.approx(45.0, abs=1e-3)
+    assert ch.params["angle"] == pytest.approx(45.0, abs=1e-3)
     assert shaft.stock == StockKind.bar_round
     assert shaft.stock_size_mm == (105.0, 45.0, 45.0)
     assert shaft.removed_volume_mm3 == pytest.approx(math.pi / 4 * 45**2 * 105 - shaft.volume_mm3, rel=1e-9)
@@ -77,9 +77,9 @@ def test_bracket(bracket):
     for none in (K.blind_hole, K.counterbore, K.pocket, K.slot, K.step, K.fillet, K.chamfer, K.turned_diameter):
         assert k[none] == 0, none
     for b in (f for f in bracket.features if f.kind == K.bend):
-        assert b.params["inner_radius"] == pytest.approx(2.0, abs=1e-4)
+        assert b.params["radius"] == pytest.approx(2.0, abs=1e-4)
         assert b.params["thickness"] == pytest.approx(2.0, abs=1e-4)
-        assert b.params["angle_deg"] == pytest.approx(90.0, abs=1e-3)
+        assert b.params["angle"] == pytest.approx(90.0, abs=1e-3)
         assert b.params["length"] == pytest.approx(40.0, abs=1e-4)
         assert abs(b.axis.y) == pytest.approx(1.0)
     dias = sorted(f.params["diameter"] for f in bracket.features if f.kind == K.through_hole)

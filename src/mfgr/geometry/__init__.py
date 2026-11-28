@@ -16,7 +16,18 @@ Conventions
   (sheet: flat blank incl. border) and (length, diameter, diameter) for bar_round.
 * Feature ids ``F001``... are ordered by kind, then by lowest face id.
 * Thread geometry is never inferred; holes at a metric tap-drill size carry
-  ``params["tap_drill_for_M"]`` as a flag. Only a PMI callout makes a ``threaded_hole``.
+  ``params["tap_drill_for_M"]`` as a flag. Only a PMI callout makes a ``threaded_hole``
+  (with ``thread_nominal`` and, when given, ``pitch``).
+* ``Feature.params`` (mm, degrees) use the shared keys diameter, depth, length, width,
+  height, angle, radius, pitch, cbore_diameter, area. Per kind:
+  holes: diameter, depth (+ point_angle, tap_drill_for_M); counterbore: diameter, depth,
+  cbore_diameter, cbore_depth, through; pocket: length, width, depth (+ radius = corner);
+  slot / step: length, width, depth; turned_diameter: diameter, length;
+  chamfer: width (= chamfer size), length (run length), angle (+ leg_a, leg_b, radial,
+  diameter for conical ones); fillet: radius, angle, length; bend: radius (inside),
+  angle, length, thickness; outer_profile: length, width, height, perimeter;
+  planar_face: area. ``axis`` is the outward access direction for holes, pockets,
+  slots and steps.
 """
 
 from __future__ import annotations

@@ -46,10 +46,10 @@ def test_sizes(block):
     assert st.axis.z == pytest.approx(1.0)
     for f in (f for f in block.features if f.kind == K.fillet):
         assert f.params["radius"] == pytest.approx(3.0)
-        assert f.params["angle_deg"] == pytest.approx(90.0)
+        assert f.params["angle"] == pytest.approx(90.0)
     for f in (f for f in block.features if f.kind == K.chamfer):
-        legs = (f.params.get("leg_a", f.params.get("size")), f.params.get("leg_b", f.params.get("radial")))
+        legs = (f.params["width"], f.params.get("leg_b", f.params.get("radial")))
         assert legs == pytest.approx((1.5, 1.5), abs=1e-4)
-        assert f.params["angle_deg"] == pytest.approx(45.0, abs=1e-3)
+        assert f.params["angle"] == pytest.approx(45.0, abs=1e-3)
     (prof,) = [f for f in block.features if f.kind == K.outer_profile]
     assert prof.params["perimeter"] == pytest.approx(50 + 44 + 2 * 77 + 2 * (math.pi / 2 * 3), abs=1e-3)

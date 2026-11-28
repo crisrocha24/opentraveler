@@ -270,7 +270,7 @@ def _emit_hole(ctx: Ctx, st: list[_Seg]) -> None:
     if closer is not None:
         face_ids.append(closer.idx)
         if closer.stype == "cone":
-            params["point_angle_deg"] = _r(math.degrees(2 * closer.semi_angle))
+            params["point_angle"] = _r(math.degrees(2 * closer.semi_angle))
     ctx.add(RawFeature(kind, sorted(set(face_ids)), params, axis, line.at(t_open)))
 
 
@@ -351,7 +351,7 @@ def find_depressions(ctx: Ctx) -> None:
             else:
                 kind = FeatureKind.pocket
                 if cyls:
-                    params["corner_radius"] = _r(min(c.radius for c in cyls))
+                    params["radius"] = _r(min(c.radius for c in cyls))
         elif opposed and not cyls:
             kind = FeatureKind.slot
             params["width"] = _r(gap)
@@ -380,9 +380,10 @@ def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
             if slant <= 0.15 * ctx.max_dim and dt <= max(C.r_range[1], LIN_TOL) and C.r_range[0] > 1e-3:
                 tm = 0.5 * (C.t_range[0] + C.t_range[1])
                 params = {
-                    "size": _r(dt),
+                    "width": _r(dt),  # chamfer size, axial leg
                     "radial": _r(dr),
-                    "angle_deg": _r(math.degrees(C.semi_angle)),
+                    "angle": _r(math.degrees(C.semi_angle)),
+                    "length": _r(math.pi * (C.r_range[0] + C.r_range[1])),  # run length (mean circumference)
                     "diameter": _r(2 * C.r_range[1]),
                 }
                 ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.axis.dv, C.axis.at(tm)))
@@ -422,11 +423,12 @@ def find_chamfers(ctx: Ctx, planar: bool = True) -> None:
             continue
         s = math.sin(phi)
         params = {
-            "width": _r(w),
-            "length": _r(L),
+            "width": _r(w * math.sin(tb) / s),  # chamfer size = leg on face A
+            "length": _r(L),  # run length along the edge
+            "angle": _r(math.degrees(ta)),
             "leg_a": _r(w * math.sin(tb) / s),
             "leg_b": _r(w * math.sin(ta) / s),
-            "angle_deg": _r(math.degrees(ta)),
+            "face_width": _r(w),
         }
         ctx.add(RawFeature(FeatureKind.chamfer, [C.idx], params, C.normal.copy(), C.centroid.copy()))
 
@@ -440,7 +442,7 @@ def find_fillets(ctx: Ctx) -> None:
                 continue
             params = {
                 "radius": _r(F.radius),
-                "angle_deg": _r(math.degrees(F.u_span)),
+                "angle": _r(math.degrees(F.u_span)),
                 "length": _r(F.t_range[1] - F.t_range[0]),
                 "concave": 1.0 if F.concave else 0.0,
             }
@@ -608,9 +610,9 @@ def find_bends(ctx: Ctx, info: SheetInfo) -> None:
         t0 = max(I.t_range[0], ctx.recs[o].t_range[0])
         t1 = min(I.t_range[1], ctx.recs[o].t_range[1])
         params = {
-            "inner_radius": _r(I.radius),
+            "radius": _r(I.radius),  # inside bend radius
             "thickness": _r(info.thickness),
-            "angle_deg": _r(math.degrees(I.u_span)),
+            "angle": _r(math.degrees(I.u_span)),
             "length": _r(t1 - t0),
         }
         ctx.add(RawFeature(FeatureKind.bend, [i, o], params, I.axis.dv, I.axis.at(0.5 * (t0 + t1))))
