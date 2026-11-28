@@ -25,7 +25,7 @@ const src = P.tests ? `pytest --collect-only on main${P.source_commit ? ` @ ${P.
         <span class="dot" aria-hidden="true"></span>
         <span class="nl">{nd.label}</span>
         <span class="nm mono">{nd.module}</span>
-        <span class="nt mono">{nd.tests === null ? (nd.key === 'step' ? 'input' : '—') : `${nd.tests} tests`}</span>
+        <span class="nt mono">{nd.tests === null ? (nd.key === 'step' ? 'input' : '—') : `${nd.tests} tests`}{nd.key === 'carbon' && P.carbon && <span class="nr">{P.carbon.passed}/{P.carbon.total} releases</span>}</span>
       </li>
     ))}
   </ol>
@@ -41,6 +41,7 @@ const src = P.tests ? `pytest --collect-only on main${P.source_commit ? ` @ ${P.
   .nl { font-size: 13px; font-weight: 500; color: var(--ink-2); transition: color 0.3s; }
   .nm { font-size: 10px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .nt { font-size: 10.5px; color: var(--ink-3); }
+  .nr { display: block; color: var(--ok); }
   .node.seen .dot { border-color: var(--ink); background: var(--ink); }
   .node.seen .nl { color: var(--ink); }
   .node.active .dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); }

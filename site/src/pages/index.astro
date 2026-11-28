@@ -22,7 +22,7 @@ const stats = [
   { k: 'B-rep faces analyzed', v: sum('face_count'), src: 'mfgr.geometry' },
   { k: 'Features recognized', v: sum('feature_count'), src: 'mfgr.geometry' },
   { k: 'Tests collected', v: P.tests?.total ?? null, src: 'pytest, main' },
-  { k: 'Carbon mock soak', v: P.soak ? P.soak.passed : null, of: P.soak ? P.soak.total : null, src: P.soak ? 'test_carbon_http_soak' : 'not recorded yet' },
+  { k: 'Releases to Carbon', v: P.carbon ? P.carbon.passed : null, of: P.carbon ? P.carbon.total : null, src: P.carbon ? `self-hosted Carbon, ${P.carbon.date}` : 'not run yet' },
 ];
 const part: any = hero.find((p: any) => p.id === story.part) ?? hero[0];
 const inspection: any[] = story.inspection_from === 'meta'
@@ -33,6 +33,8 @@ const featureKinds = Object.entries(part?.geometry?.features_by_kind ?? {}) as [
 const featureRows = story.features.length ? story.features : geoFeatures.filter((f) => f.kind !== 'fillet' && f.kind !== 'planar_face').slice(0, 9);
 const fmt = (v: number | null | undefined, d = 1) => (v === null || v === undefined ? '—' : v.toFixed(d));
 const release: any = (story as any).release;
+// real release of this part to the self-hosted Carbon test instance, when recorded
+const carbon: any = P.carbon && P.carbon.hero?.part_number === part?.part_number ? P.carbon : null;
 const showcase = [
   { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.' },
   { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.' },
@@ -76,7 +78,7 @@ const showcase = [
     <div class="wrap">
       <Dim n="02">One part, start to finish</Dim>
       {story.placeholder && (
-        <p class="note banner"><span class="stamp">Placeholder</span> The model and its features are real (mfgr.geometry on the STEP). Operation times, the drawing sheet and the release result appear here after the first full pipeline run; until then they show "—".</p>
+        <p class="note banner"><span class="stamp">Placeholder</span> The model, its features and the Carbon release are real. Operation times and the drawing sheet appear here once they pass review; until then they show "—".</p>
       )}
       <div class="pipe-wrap"><Pipeline /></div>
       <div class="story" id="story">
@@ -146,7 +148,24 @@ const showcase = [
           <li class="step" data-step="release">
             <p class="label">Step 6 · Release</p>
             <h3>Written to Carbon, then read back</h3>
-            {release ? (
+            {carbon ? (
+              <>
+                <dl class="release-real mono">
+                  <div><dt>Item</dt><dd>{carbon.hero.part_number} rev {carbon.hero.revision} · {carbon.hero.item_id}</dd></div>
+                  <div><dt>Make method</dt><dd>{carbon.hero.make_method_id}</dd></div>
+                  <div><dt>Inspection plan</dt><dd>{carbon.hero.inspection_plan_id}</dd></div>
+                  <div><dt>Read-back diff</dt><dd class={carbon.hero.readback_diff === 0 ? 'ok' : 'bad'}>{carbon.hero.readback_diff === 0 ? 'empty' : `${carbon.hero.readback_diff} differences`}</dd></div>
+                  <div><dt>Release suite</dt><dd>{carbon.passed}/{carbon.total} releases · median {Math.round(carbon.ms_median)} ms · p95 {Math.round(carbon.ms_p95)} ms</dd></div>
+                </dl>
+                <figure class="carbon-shot">
+                  <picture>
+                    <source srcset={`${base}media/carbon-ot1001-bill-of-process.webp`} type="image/webp" />
+                    <img src={`${base}media/carbon-ot1001-bill-of-process.jpg`} alt={`${carbon.hero.part_number} bill of process in Carbon's own interface after release`} width="1375" height="718" loading="lazy" decoding="async" />
+                  </picture>
+                  <figcaption class="note">{carbon.hero.part_number}'s bill of process in Carbon's own interface, on a self-hosted Carbon test instance ({carbon.date}). The routing shown is that run's draft; routing times are still being calibrated.</figcaption>
+                </figure>
+              </>
+            ) : release ? (
               <p class="release mono">Released to Carbon · item {release.item_id} · {release.operations} operations · read-back diff {release.readback_diff_empty ? 'empty' : 'NOT empty'}</p>
             ) : (
               <p class="release mono pending">Release not run yet. The result line from a test run appears here: item id, operation count and whether the read-back diff is empty.</p>
@@ -251,6 +270,16 @@ const showcase = [
   .step.seen :global(.animate .draw) { stroke-dashoffset: 0; }
   .step :global(.animate text) { opacity: 0; transition: opacity 0.6s ease 1.4s; }
   .step.seen :global(.animate text) { opacity: 1; }
+  .release-real { margin: 0 0 14px; border: 1.5px solid var(--ink); font-size: 12px; }
+  .release-real div { display: grid; grid-template-columns: 130px minmax(0, 1fr); border-top: 1px solid var(--rule); }
+  .release-real div:first-child { border-top: 0; }
+  .release-real dt { padding: 5px 8px; color: var(--ink-3); border-right: 1px solid var(--rule); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
+  .release-real dd { margin: 0; padding: 5px 8px; overflow-wrap: anywhere; }
+  .release-real .ok { color: var(--ok); }
+  .release-real .bad { color: var(--fail); }
+  .carbon-shot { margin: 0; border: 1px solid var(--rule); background: var(--paper-2); }
+  .carbon-shot img { width: 100%; height: auto; display: block; }
+  .carbon-shot figcaption { padding: 6px 8px 8px; margin: 0; }
   .release { border: 1.5px solid var(--ink); padding: 12px 14px; font-size: 13px; }
   .release.pending { border-style: dashed; color: var(--ink-2); }
   .showcase { grid-template-columns: repeat(3, minmax(0, 1fr)); }

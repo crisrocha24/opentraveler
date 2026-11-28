@@ -1,55 +1,57 @@
 # OpenTraveler
 
-OpenTraveler reads a STEP file and drafts a routing with setup and run times, an inspection plan and a 2D drawing. An engineer reviews and approves the draft, and Release writes it into [Carbon ERP](https://carbon.ms).
-
-<!--
-  DEMO GIF SLOT: docs/media/demo.gif
-  This will be recorded from a real run (STEP upload -> draft -> review -> release to a
-  Carbon test company). Until that recording exists this slot stays empty on purpose.
-  Do not replace it with a mock-up.
--->
+OpenTraveler reads a STEP file and drafts a routing with setup and run times, an inspection plan and a 2D drawing. An engineer reviews and approves the draft, and Release writes it into [Carbon ERP](https://carbon.ms) and reads it back.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![CI](https://github.com/jeranaias/opentraveler/actions/workflows/ci.yml/badge.svg)](https://github.com/jeranaias/opentraveler/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![Testbench](https://img.shields.io/endpoint?url=https%3A%2F%2Fjeranaias.github.io%2Fopentraveler%2Fstatus%2Ftestbench.json)](https://jeranaias.github.io/opentraveler/results/)
 
-> Work in progress. Most modules are still being built; see [Status](#status).
-
-## What you get
-
-<table>
-<tr>
-<th>Drawing</th><th>Routing</th><th>Inspection plan</th>
-</tr>
-<tr>
-<td>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="examples/hero/img/robot_elbow_bracket_dark.png">
-  <img alt="Placeholder: render of the robot elbow bracket example part" src="examples/hero/img/robot_elbow_bracket.png" width="280">
+  <img alt="OT-1001, a robot arm elbow link bracket in 6061-T6, one of the eight example parts" src="examples/hero/img/robot_elbow_bracket.png" width="720">
 </picture>
-</td>
-<td>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="examples/hero/img/gearbox_housing_dark.png">
-  <img alt="Placeholder: render of the gearbox housing example part" src="examples/hero/img/gearbox_housing.png" width="280">
-</picture>
-</td>
-<td>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="examples/hero/img/spindle_shaft_dark.png">
-  <img alt="Placeholder: render of the spindle shaft example part" src="examples/hero/img/spindle_shaft.png" width="280">
-</picture>
-</td>
-</tr>
-<tr>
-<td>Sheet with views, dimensions and balloons (SVG, PDF, DXF)</td>
-<td>Operations, work centers, setup and run minutes per part</td>
-<td>Characteristics with nominal, tolerance, gauge and sampling</td>
-</tr>
-</table>
 
-These images are placeholders: they show the [example parts](examples/hero/) until the pipeline produces real drawings, routings and inspection plans for them.
+<!--
+  DEMO GIF SLOT: docs/media/demo.gif
+  Recorded from a real run (STEP upload -> draft -> review -> release to the Carbon test
+  instance). Until that recording exists this slot stays empty on purpose. No mock-up.
+-->
+
+> Work in progress, built in public. What works today and what does not is listed under [Status](#status).
+
+## Measured so far
+
+| What | Result | Source |
+|---|---|---|
+| Releases into a self-hosted Carbon test instance | **100 / 100** passed, empty read-back diff; median 111 ms, p95 270 ms per release | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
+| Carbon, API and MCP test files run against that instance | **43 / 43** passed | same file |
+| Example part OT-1001 released end to end | item, make method and inspection plan written to Carbon, read-back diff empty | same file; screenshot below |
+| Example parts analyzed by the geometry module | 8 parts, 651 B-rep faces, 293 features | `examples/hero/site_assets.py` |
+
+The release mix is 25 parts, each released new, re-released unchanged, re-released with a routing change and re-released unchanged again. Release writes, then reads everything back and compares it with the approved draft; any difference fails the release.
+
+<img alt="OT-1001 bill of process in Carbon's own interface after release, on a self-hosted Carbon test instance" src="docs/media/carbon-ot1001-bill-of-process.jpg" width="720">
+
+<sub>OT-1001 in Carbon's own interface, self-hosted Carbon test instance, 2026-11-27. The routing is that run's draft; routing times are still being calibrated.</sub>
+
+## Quickstart
+
+```sh
+git clone https://github.com/jeranaias/opentraveler && cd opentraveler
+docker compose up --build              # API + review UI on http://localhost:8000, mock Carbon
+python examples/hero/make_all.py       # 8 example STEP files in examples/hero/out/
+```
+
+Open http://localhost:8000, upload a STEP file from `examples/hero/out/`, answer the draft's questions, review the flagged lines, approve and release. Releases go to an in-process mock Carbon unless you set a backend. The first `--build` takes a few minutes; later starts take seconds.
+
+To release into a real Carbon:
+
+```sh
+CARBON_BACKEND=http CARBON_API_URL=https://carbon.example.com CARBON_API_KEY=crbn_xxx docker compose up
+```
+
+More in [docs/QUICKSTART.md](docs/QUICKSTART.md): the HTTP flow step by step, every endpoint, local development without Docker, and the MCP server (`docker compose --profile mcp up`).
 
 ## Pipeline
 
@@ -61,47 +63,24 @@ flowchart LR
   C --> D
   D --> E[Drawing<br/>views, dimensions, balloons]
   C & D & E --> F{Engineer review}
-  F -- edit / flag --> F
+  F -- edit / answer / flag --> F
   F -- approve --> G[Release]
   G --> H[(Carbon ERP)]
-  H -- read back --> I[Diff = empty?]
+  H -- read back --> I[Diff empty?]
 ```
-
-Every operation, characteristic and drawing has a `ready` flag. A line is `ready` only if it passed every check and its confidence score is above a threshold measured on the testbench. Anything else is shown to the reviewer with a reason.
-
-## Quickstart
-
-```sh
-git clone https://github.com/jeranaias/opentraveler && cd opentraveler
-docker compose up                      # API, review UI and a mock Carbon backend
-python examples/hero/make_all.py       # writes 8 sample STEP files to examples/hero/out/
-```
-
-Open the review UI at http://localhost:5173, upload a part from `examples/hero/out/`, review and approve it, then release it to the mock Carbon backend. The compose file and the UI are still in progress; see [Status](#status).
-
-<details>
-<summary>Run without Docker</summary>
-
-```sh
-uv sync --python 3.12
-uv run uvicorn mfgr.api.app:app --port 8000
-cd web && npm install && npm run dev
-```
-
-The Python package is named `mfgr` for now and will be renamed.
-</details>
 
 ## How it stays right
 
-The rule is that no error passes silently: a line marked `ready` has been checked, and everything else carries a reason.
+No error passes silently: a line marked `ready` has passed every check, and everything else carries a reason the engineer can act on.
 
 - **Numbers come from code.** Times, dimensions and tolerances are calculated from geometry, shop data and fitted models. A language model never writes a number.
 - **Every line has a reason or a pass.** If a 47 H7 bearing bore has no tolerance in the STEP file, the characteristic is flagged `tolerance from default, confirm` and not marked ready.
-- **Calibrated confidence.** Run times carry a conformal prediction interval. If the interval is wider than the shop allows (for example a 12 min op with a ±6 min interval), the operation is flagged.
-- **Cross-checks.** Every hole on the drawing has a characteristic, every characteristic has an operation, every operation fits its work center envelope. A missing link blocks `ready`.
-- **Missing inputs become questions.** No material or lot size means the draft asks for it instead of guessing.
-- **Release is read back.** After writing to Carbon, the item, make method, operations and inspection plan are read back and compared with the draft. A non-empty diff fails the release.
-- **Testbench.** Synthetic parts with known answers run end to end. Escaped errors (a wrong value marked `ready`) are counted and published on the [results page](https://jeranaias.github.io/opentraveler/results/).
+- **Calibrated confidence.** Run times carry a prediction interval. If the interval is wider than the shop allows, the operation is flagged.
+- **Cross-checks.** Every hole on the drawing has a characteristic, every characteristic has an operation, every operation fits its work center. A missing link blocks `ready`.
+- **Missing inputs become questions.** No material or lot size means the draft asks instead of guessing.
+- **Nothing is released without a named approval**, and approval is refused while a line is flagged unless the engineer accepts it by name.
+- **Release is read back.** Item, make method, operations and inspection plan are read back from Carbon and compared with the draft. A non-empty diff fails the release.
+- **Testbench.** Parts with known answers run end to end; escaped errors (a wrong value marked `ready`) are counted and published on the [results page](https://jeranaias.github.io/opentraveler/results/).
 
 <details>
 <summary>What a reviewer sees for a flagged line</summary>
@@ -120,23 +99,23 @@ C014   Bore dia 47.000 +0.025/-0.000  bore gauge     every part   FLAGGED
 |---|---|
 | Canonical data model and module contracts | Works |
 | Example parts (8 STEP models with metadata) | Works |
-| Geometry analysis (features, stock, setups) | In progress |
-| Routing with setup and run times | In progress |
-| Inspection plan | In progress |
-| 2D drawing (SVG, PDF, DXF) | In progress |
-| Carbon release with read-back diff | In progress |
-| API and MCP server | In progress |
+| Geometry: features, stock, setups, per-face GLB | Works on the example parts; testbench scoring in progress |
+| Routing with setup and run times | Drafts routings; times being calibrated against shop history |
+| Inspection plan | Drafts plans; characteristic counts being reviewed |
+| 2D drawing (SVG, PDF, DXF) | In progress; sheets are published after they pass the drawing checker |
+| Release to Carbon with read-back diff | Works against a self-hosted Carbon test instance (100/100); official API backend tested against a mock |
+| API and MCP server | Works (part of the 43/43 above) |
 | Review web UI | In progress |
-| Testbench with published results | In progress |
-| Docker compose quickstart | Planned |
+| Docker compose | Works (`docker compose up --build`) |
+| Testbench with published results | In progress; first results being scored |
 | Sheet metal flat patterns, weldments | Planned |
 | Learning from reviewer edits | Planned |
 
 ## Carbon ERP
 
-- Release uses the Carbon API, which requires a Carbon **Business plan** API key.
-- Release respects Carbon's API rate limits: calls are batched and retried with backoff, and `ReleaseResult.calls` reports how many were made.
-- Without a key you can use the mock backend, which the tests and the demo use.
+- Three backends: `http` (the official Carbon API; needs an API key, which Carbon includes on its **Business plan**), `db` (direct Postgres, for a self-hosted test instance only) and `mock` (default; used by the tests and the demo).
+- The API backend batches calls, retries throttled calls with backoff and reports the number of calls in `ReleaseResult.calls`, so it stays inside Carbon's rate limits.
+- Release is idempotent: releasing the same draft twice creates no duplicates.
 
 Works with Carbon ERP; not affiliated with Carbon Manufacturing Systems. No Carbon code is used; Carbon is AGPL and this project only uses its public interface (table, column and route names).
 

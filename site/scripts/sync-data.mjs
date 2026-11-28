@@ -67,13 +67,24 @@ writeFileSync(join(data, 'hero.json'), JSON.stringify(parts, null, 2));
 // pipeline: test counts per module (site_assets.py) and the Carbon mock soak result, when recorded
 const siteJson = join(heroDir, 'out', 'site.json');
 const soakFile = join(repo, 'docs', 'status', 'soak.json');
+// release suite against the self-hosted Carbon test instance (written on main by the DB release tests)
+const carbonFile = join(repo, 'docs', 'status', 'carbon_db.json');
 const pipeline = {
   placeholder: !existsSync(siteJson),
   tests: existsSync(siteJson) ? readJson(siteJson).tests : null,
   source_commit: existsSync(siteJson) ? readJson(siteJson).source_commit ?? null : null,
   date: existsSync(siteJson) ? readJson(siteJson).date ?? null : null,
   soak: existsSync(soakFile) ? readJson(soakFile) : null,
+  carbon: existsSync(carbonFile) ? readJson(carbonFile) : null,
 };
+// screenshots from real runs (docs/media) for the site
+const media = join(repo, 'docs', 'media');
+if (existsSync(media)) {
+  for (const f of readdirSync(media).filter((f) => /\.(jpe?g|png)$/i.test(f))) {
+    copy(join(media, f), join(pub, 'media', f));
+    if (sharp) await sharp(join(media, f)).resize({ width: 1100, withoutEnlargement: true }).webp({ quality: 80 }).toFile(join(pub, 'media', f.replace(/\.\w+$/, '.webp')));
+  }
+}
 writeFileSync(join(data, 'pipeline.json'), JSON.stringify(pipeline, null, 2));
 
 // testbench: badge file and results gallery
@@ -88,4 +99,4 @@ const storyFile = join(pub, 'results', 'story.json');
 const story = existsSync(storyFile) ? readJson(storyFile) : readJson(join(data, 'story.placeholder.json'));
 writeFileSync(join(data, 'story.json'), JSON.stringify(story, null, 2));
 
-console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, results ${results.placeholder ? 'placeholder' : 'real'}, story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);
+console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, carbon ${pipeline.carbon ? `${pipeline.carbon.passed}/${pipeline.carbon.total}` : 'none'}, results ${results.placeholder ? 'placeholder' : 'real'}, story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);
