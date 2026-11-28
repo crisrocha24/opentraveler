@@ -24,11 +24,16 @@ export default defineConfig({
         {
           label: 'Docs',
           items: [
+            // generated from docs/*.md by scripts/sync-docs.mjs
             { label: 'Quickstart', slug: 'docs/quickstart' },
+            { label: 'Shop setup', slug: 'docs/shop-setup' },
+            { label: 'Exports', slug: 'docs/exports' },
             { label: 'Carbon setup', slug: 'docs/carbon' },
+            { label: 'On-prem and ITAR', slug: 'docs/on-prem-itar' },
             { label: 'MCP setup', slug: 'docs/mcp' },
             { label: 'Testbench', slug: 'docs/testbench' },
             { label: 'Architecture', slug: 'docs/architecture' },
+            { label: 'Roadmap', slug: 'docs/roadmap' },
             { label: 'Licensing', slug: 'docs/licensing' },
           ],
         },

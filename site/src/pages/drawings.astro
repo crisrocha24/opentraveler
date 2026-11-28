@@ -4,6 +4,7 @@ import Dim from '../components/Dim.astro';
 import DrawingSheet from '../components/DrawingSheet.astro';
 import Zoom from '../components/Zoom.astro';
 import InProgress from '../components/InProgress.astro';
+import OnshapeNext from '../components/OnshapeNext.astro';
 import hero from '../data/hero.json';
 import pipeline from '../data/pipeline.json';
 import { src } from '../lib/parts';
@@ -66,6 +67,12 @@ const pending = parts.filter((p) => !p.drawing);
       </div>
     </section>
   )}
+
+  <section class="section">
+    <div class="wrap">
+      <OnshapeNext />
+    </div>
+  </section>
 </Sheet>
 <style>
   .gate { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--ink); margin-top: 16px; }

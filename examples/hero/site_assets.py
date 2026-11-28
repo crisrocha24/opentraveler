@@ -9,6 +9,9 @@ For each part it writes, under examples/hero/out/<name>/:
   geometry.json  face count, feature counts by kind, stock, bounding box
   outline.json   hidden-line projection along the part's thinnest axis: visible and
                  hidden edges as 2D polylines in mm, plus the view's true overall size
+  pipeline.json  the routing and inspection stages (mfgr.pipeline, the configured shop,
+                 demo shop by default, no shop history): operations with their times,
+                 setups, characteristics, questions
 and examples/hero/out/site.json with test counts per module (pytest --collect-only).
 Nothing here is drawn by hand: every line and number comes from the STEP file or the
 test suite.
@@ -98,6 +101,62 @@ def outline(step: Path) -> dict:
     }
 
 
+def _r(x: float) -> float:
+    return round(float(x), 2)
+
+
+def pipeline_summary(name: str, step: Path, geo) -> dict:
+    """Routing + inspection for one hero part, as ``mfgr.pipeline`` drafts them."""
+    from mfgr import pipeline
+
+    meta = json.loads((HERE / f"{name}.meta.json").read_text(encoding="utf-8"))
+    part = pipeline.part_from_meta(meta, str(step))
+    shop = pipeline.load_shop()
+    history = pipeline.load_history()
+    routing = pipeline._draft_routing(part, geo, shop, history)
+    plan = pipeline._draft_plan(part, geo, routing)
+    ops = routing.operations
+    chosen = next((a for a in routing.alternatives if a.chosen), None)
+    chars = plan.characteristics
+    return {
+        "part_number": part.part_number,
+        "revision": part.revision,
+        "quantity": part.quantity,
+        "shop": shop.name if hasattr(shop, "name") else None,
+        "history_rows": len(history) if history else 0,
+        "operations": [{
+            "seq": o.seq, "work_center": o.work_center_id, "process": o.process_id,
+            "description": o.description, "setup_min": _r(o.setup_min),
+            "run_min": _r(o.run_min_per_part), "machine_min": _r(o.machine_min_per_part),
+            "feature_ids": o.feature_ids, "characteristic_ids": o.inspection_characteristic_ids,
+            "ready": o.confidence.ready, "reason": (o.confidence.reasons or [None])[0],
+            "estimates": {k: _r(v) for k, v in o.confidence.estimates.items()},
+        } for o in ops],
+        "setups": chosen.setups if chosen else None,
+        "setup_plan": chosen.label if chosen else None,
+        "alternatives": [{"label": a.label, "setups": a.setups, "machine_min": _r(a.machine_min_per_part),
+                          "cost_per_part": _r(a.cost_per_part), "lot": a.lot_quantity, "chosen": a.chosen}
+                         for a in routing.alternatives],
+        "setup_min_total": _r(sum(o.setup_min for o in ops)),
+        "run_min_total": _r(sum(o.run_min_per_part for o in ops)),
+        "machine_min_total": _r(sum(o.machine_min_per_part for o in ops)),
+        "ops_flagged": sum(not o.confidence.ready for o in ops),
+        "characteristics": len(chars),
+        "characteristics_critical": sum(c.critical for c in chars),
+        "characteristics_flagged": sum(not c.confidence.ready for c in chars),
+        "characteristics_from_print": sum(c.source in ("drawing", "pmi") for c in chars),
+        "inspection": [{
+            "id": c.id, "description": c.description, "nominal": c.nominal, "plus": c.plus,
+            "minus": c.minus, "unit": c.unit, "gauge": c.gauge, "critical": c.critical,
+            "sampling": c.sampling.kind + (f" {c.sampling.n}" if c.sampling.n else ""),
+            "source": c.source, "ready": c.confidence.ready, "count": c.count,
+            "requirement": c.requirement, "feature_ids": c.feature_ids or ([c.feature_id] if c.feature_id else []),
+        } for c in chars],
+        "datums": len(plan.datums),
+        "questions": routing.questions,
+    }
+
+
 def test_counts() -> dict:
     r = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
                        cwd=ROOT, capture_output=True, text=True, timeout=900)
@@ -144,6 +203,11 @@ def main() -> int:
         (d / "outline.json").write_text(json.dumps(o, separators=(",", ":")))
         print(f"{name}: {g.face_count} faces, {len(g.features)} features, "
               f"outline {len(o['visible'])}+{len(o['hidden'])} edges {o['width_mm']}x{o['height_mm']} {o['view']}")
+        ps = pipeline_summary(name, step, g)
+        (d / "pipeline.json").write_text(json.dumps(ps, indent=1, default=str), encoding="utf-8")
+        print(f"  {len(ps['operations'])} ops ({ps['ops_flagged']} flagged), {ps['setups']} setups, "
+              f"{ps['characteristics']} characteristics, setup {ps['setup_min_total']} min, "
+              f"machine {ps['machine_min_total']} min/part, {len(ps['questions'])} questions")
     tc = test_counts()
     (OUT / "site.json").write_text(json.dumps({
         "source_commit": os.environ.get("MAIN_COMMIT"),  # commit of the pipeline code that was run

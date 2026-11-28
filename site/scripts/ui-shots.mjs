@@ -1,6 +1,6 @@
 // README screenshots (docs/media/ui-*.png) and demo-GIF frames from the review UI
 // mock build (web/, served by web/scripts/jwinserve.sh on :5180).
-// Run with Playwright installed (e.g. jeranaias WSL ~/mfgr-web-shots):
+// Run with Playwright installed (e.g. on the build server):
 //   node ui-shots.mjs http://<host>:5180 out shots   -> out/{light,dark}-*.png at 2x
 //   node ui-shots.mjs http://<host>:5180 out gif     -> out/frames/f*.png + frames.json (screencast timestamps, step marks)
 // GIF: build an ffconcat list from frames.json (per-frame durations, sped up per step so

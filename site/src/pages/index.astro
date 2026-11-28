@@ -9,9 +9,11 @@ import Pipeline from '../components/Pipeline.astro';
 import Marquee from '../components/Marquee.astro';
 import InProgress from '../components/InProgress.astro';
 import ShopDocs from '../components/ShopDocs.astro';
+import OnshapeNext from '../components/OnshapeNext.astro';
 import heroData from '../data/hero.json';
 import pipeline from '../data/pipeline.json';
 import story from '../data/story.json';
+import { frame, tolText } from '../lib/gdt';
 import results from '../data/results.json';
 import changelog from '../data/changelog.json';
 
@@ -27,9 +29,17 @@ const stats = [
   { k: 'Releases to Carbon', v: P.carbon ? P.carbon.passed : null, of: P.carbon ? P.carbon.total : null, src: P.carbon ? `DB test backend, ${P.carbon.date}` : 'docs/status/carbon_db.json' },
 ];
 const part: any = hero.find((p: any) => p.id === story.part) ?? hero[0];
-const inspection: any[] = story.inspection_from === 'meta'
+const S: any = story;
+// pipeline plan: print requirements and critical rows first, then the rest, 10 shown
+const planRows: any[] = S.inspection_from === 'pipeline'
+  ? [...S.inspection].sort((a: any, b: any) => Number(!!b.critical) - Number(!!a.critical) || Number(!!b.requirement) - Number(!!a.requirement))
+  : [];
+const inspection: any[] = S.inspection_from === 'meta'
   ? (part?.tolerances ?? []).map((t: any, i: number) => ({ id: `C${String(i + 1).padStart(3, '0')}`, ...t }))
-  : (story as any).inspection ?? [];
+  : planRows.slice(0, 10).map((c: any) => ({ ...c, feature: c.description, note: c.count > 1 ? `${c.count}X` : null }));
+const fmtTol = (c: any) => tolText(c);
+// geometric tolerances read as a feature control frame, not as nominal ± tolerance
+const rowOf = (c: any) => { const f = frame(c); return { ...c, gdt: f, feature: f && c.requirement ? c.requirement : c.feature }; };
 const geoFeatures: any[] = part?.geometry?.features ?? [];
 const featureKinds = Object.entries(part?.geometry?.features_by_kind ?? {}) as [string, number][];
 const featureRows = story.features.length ? story.features : geoFeatures.filter((f) => f.kind !== 'fillet' && f.kind !== 'planar_face').slice(0, 9);
@@ -42,8 +52,8 @@ const carbon: any = P.carbon && P.carbon.hero?.part_number === part?.part_number
 const nDrawn = hero.filter((p: any) => p.drawing).length;
 const showcase = [
   { key: 'Drawing', id: 'robot_elbow_bracket', text: 'Sheet with views, dimensions and balloons. SVG, PDF and DXF.', state: nDrawn ? `${nDrawn} of ${hero.length} sheets published` : 'in progress (checker review)' },
-  { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.', state: timesReady ? 'drafted' : 'in progress: times in calibration' },
-  { key: 'Inspection plan', id: 'spindle_shaft', text: 'Characteristics with nominal, tolerance, gauge and sampling.', state: 'drafted; counts under review' },
+  { key: 'Routing', id: 'gearbox_housing', text: 'Operations, work centers, setup and run minutes per part.', state: (() => { const r = hero.find((p: any) => p.id === 'gearbox_housing')?.route; return r ? `drafted: ${r.ops} operations, ${r.setups ?? '?'} setups` : 'in progress: times in calibration'; })() },
+  { key: 'Inspection plan', id: 'spindle_shaft', text: 'Characteristics with nominal, tolerance, gauge and sampling.', state: (() => { const r = hero.find((p: any) => p.id === 'spindle_shaft')?.route; return r ? `drafted: ${r.chars} characteristics, ${r.chars_critical} critical` : 'drafted'; })() },
 ].map((s) => ({ ...s, part: hero.find((p: any) => p.id === s.id) }));
 ---
 <Sheet title="OpenTraveler" description="STEP file in; routing with setup and run times, inspection plan and 2D drawing out; engineer review; release to Carbon ERP." sheet={1} og="index">
@@ -128,17 +138,22 @@ const showcase = [
             <p class="label">Step 3 · Routing</p>
             <h3>Operations with setup and run times</h3>
             {timesReady ? (
+              <>
               <table class="data ops">
                 <thead><tr><th>Op</th><th>Work center</th><th>Description</th><th>Setup min</th><th>Run min</th></tr></thead>
                 <tbody>
                   {story.operations.map((o: any) => (
-                    <tr class="op" data-faces={JSON.stringify(o.face_ids ?? [])}>
-                      <td class="num">{o.seq}</td><td>{o.work_center}</td><td>{o.description}</td>
+                    <tr class={`op${o.ready === false ? ' flag' : ''}`} data-faces={JSON.stringify(o.face_ids ?? [])} title={o.ready === false && o.reason ? `Flagged: ${o.reason}` : undefined}>
+                      <td class="num">{o.seq}</td><td>{o.work_center}</td><td>{o.description}{o.ready === false && <span class="fl"> flagged</span>}</td>
                       <td class="num">{fmt(o.setup_min)}</td><td class="num">{fmt(o.run_min, 2)}</td>
                     </tr>
                   ))}
                 </tbody>
+                {S.totals && <tfoot><tr><td></td><td colspan="2">{story.operations.length} operations{S.setups != null ? `, ${S.setups} setups` : ''}{S.totals.ops_flagged ? `, ${S.totals.ops_flagged} flagged` : ''}</td><td class="num">{fmt(S.totals.setup_min)}</td><td class="num">{fmt(S.totals.run_min, 2)}</td></tr></tfoot>}
               </table>
+              {S.source && <p class="note">Draft from <code>mfgr.pipeline</code> at {S.source_commit ?? 'main'} ({S.date}), {S.shop ? `rates from the built-in demo shop (${S.shop})` : 'rates from the built-in demo shop'}{S.history_rows ? `, ${S.history_rows} history rows` : ', no shop history'}, lot of {S.quantity}. Times are estimates until a shop's own history calibrates them.</p>}
+              {S.totals?.ops_flagged > 0 && <p class="note">Flagged for the engineer: {[...new Set(story.operations.filter((o: any) => o.ready === false && o.reason).map((o: any) => o.reason))].slice(0, 3).join('; ')}.</p>}
+              </>
             ) : (
               <InProgress title={`Routing times for ${part.part_number}`} text="Setup and run minutes are being calibrated against shop history, with a prediction interval per operation. The operation list and its times appear here once they pass the accuracy check." source="site/public/results/story.json" />
             )}
@@ -154,11 +169,12 @@ const showcase = [
             <table class="data insp">
               <thead><tr><th>ID</th><th>Characteristic</th><th>Nominal</th><th>Tol</th></tr></thead>
               <tbody>
-                {inspection.map((c: any) => (
-                  <tr><td class="mono">{c.id}</td><td>{c.feature}{c.note ? ` (${c.note})` : ''}</td><td class="num">{c.nominal}</td><td class="num">+{c.plus} / -{c.minus}</td></tr>
+                {inspection.map(rowOf).map((c: any) => (
+                  <tr data-faces={c.face_ids ? JSON.stringify(c.face_ids) : undefined}><td class="mono">{c.id}</td><td>{c.feature}{c.note ? ` (${c.note})` : ''}{c.critical && <span class="crit"> critical</span>}</td>{c.gdt ? <td colspan="2" class="num"><span class="fcf mono"><b>{c.gdt.symbol}</b><span>{c.gdt.zone}</span>{c.gdt.datums.map((d: string) => <span>{d}</span>)}</span></td> : <><td class="num">{c.nominal}</td><td class="num">{fmtTol(c)}</td></>}</tr>
                 ))}
               </tbody>
             </table>
+            {S.inspection_totals && <p class="note">{inspection.length} of {S.inspection_totals.total} characteristics shown ({S.inspection_totals.critical} critical, {S.inspection_totals.from_print} from the print, {S.inspection_totals.flagged} flagged{S.inspection_totals.datums ? `, ${S.inspection_totals.datums} datums` : ''}). The full plan is in the review UI and the AS9102 Form 3 export.</p>}
             {story.inspection_from === 'meta' && <p class="note">Rows come from the part's metadata file until the inspection module has run.</p>}
           </li>
           <li class="step" data-step="release">
@@ -179,7 +195,7 @@ const showcase = [
                     <source srcset={`${base}media/carbon-ot1001-bill-of-process.webp`} type="image/webp" />
                     <img src={`${base}media/carbon-ot1001-bill-of-process.jpg`} alt={`${carbon.hero.part_number} bill of process in Carbon's own interface after release`} width="1375" height="718" loading="lazy" decoding="async" />
                   </picture>
-                  <figcaption class="note">{carbon.hero.part_number}'s bill of process in Carbon's own interface: a real self-hosted Carbon instance, released through the DB test backend ({carbon.date}). The routing shown is that run's draft; routing times are still being calibrated.</figcaption>
+                  <figcaption class="note">{carbon.hero.part_number}'s bill of process in Carbon's own interface: a real self-hosted Carbon instance, released through the DB test backend ({carbon.date}). That release used an earlier draft ({carbon.hero.operations} operations, {carbon.hero.characteristics} characteristics){S.totals ? `; the current draft above has ${story.operations.length} and ${S.inspection_totals?.total}` : ''}. A re-release of the current draft is pending.</figcaption>
                 </figure>
               </>
             ) : release ? (
@@ -206,6 +222,7 @@ const showcase = [
           </div>
         ))}
       </div>
+      <OnshapeNext />
     </div>
   </section>
 
@@ -254,7 +271,7 @@ const showcase = [
   .stats > div { border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 8px 10px 9px; min-width: 0; }
   .stats dt { font-size: 9.5px; }
   .stats dd { margin: 2px 0 0; font-size: 24px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  .stats dd.src { font-size: 10px; color: var(--ink-3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stats dd.src { font-size: 10px; color: var(--ink-3); margin-top: 3px; overflow-wrap: anywhere; }
   .stats .na { color: var(--ink-3); }
   .kinds { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0 0 10px; font-size: 11px; }
   .kinds span { border: 1px solid var(--rule); padding: 1px 6px; color: var(--ink-2); }
@@ -282,6 +299,13 @@ const showcase = [
   .step:last-child { min-height: min(50vh, 420px); }
   .tick li { opacity: 0; transform: translateX(-6px); transition: all 0.3s ease; }
   .step.seen .tick li { opacity: 1; transform: none; }
+  .ops .fl, .insp .crit { font: 500 0.68rem/1 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--warn); white-space: nowrap; }
+  .insp .crit { color: var(--accent); }
+  .fcf { display: inline-flex; border: 1px solid currentColor; line-height: 1; }
+  .fcf > * { padding: 2px 5px; font-weight: 400; }
+  .fcf > * + * { border-left: 1px solid currentColor; }
+  .fcf b { font-family: 'Segoe UI Symbol', 'DejaVu Sans', 'Noto Sans Symbols 2', 'Noto Sans Math', sans-serif; }
+  .ops tfoot td { border-top: 1px solid var(--rule); font-weight: 500; }
   .ops tbody tr { opacity: 0; transition: opacity 0.35s ease; }
   .step.seen .ops tbody tr { opacity: 1; }
   .ops tbody tr:nth-child(2) { transition-delay: 0.25s; }

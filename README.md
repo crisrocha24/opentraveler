@@ -14,7 +14,7 @@ OpenTraveler reads a STEP file and drafts a routing with setup and run times, an
 
 <img alt="Review UI: open OT-1001, step through its machining setups, select a flagged line, approve and release to a mock Carbon backend" src="docs/media/demo.gif" width="720">
 
-<sub>The review UI in mock mode with sample data, recorded from the mock build (`web/`). Open a part, step through its setups, select a flagged line, approve, release.</sub>
+<sub>The review UI in mock mode, recorded from the mock build (`web/`) before the routing accuracy fixes; its operation and check counts are from that earlier draft, not the current one below. Open a part, step through its setups, select a flagged line, approve, release.</sub>
 
 > Work in progress, built in public. What works today and what does not is listed under [Status](#status).
 
@@ -25,8 +25,9 @@ OpenTraveler reads a STEP file and drafts a routing with setup and run times, an
 | Releases through the DB test backend (self-hosted Carbon, direct database) | **100 / 100** passed, empty read-back diff; median 83 ms, p95 107 ms per release | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
 | Releases through the HTTP backend against a mock validated request-by-request against Carbon's live OpenAPI spec | **31 / 31** passed | [`docs/status/carbon_http.json`](docs/status/carbon_http.json) |
 | Carbon, API and MCP tests in the DB run (9 test files) | **76 / 76** passed | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
-| Example part OT-1001 released end to end (DB test backend) | item, make method and inspection plan written to self-hosted Carbon, read-back diff empty; 2 lines left flagged for the engineer (outside-processing supplier, stock material mapping) | [`docs/status/carbon_db.json`](docs/status/carbon_db.json); screenshot below |
-| Example parts analyzed by the geometry module | 8 parts, 651 B-rep faces, 293 features | `examples/hero/site_assets.py` |
+| Example part OT-1001 released end to end (DB test backend, 2026-11-27) | item, make method and inspection plan written to self-hosted Carbon, read-back diff empty. That release used the earlier draft (11 operations, 95 characteristics) and recorded 2 open flags: no supplier process mapped for the outside-processing op, and the stock material not mapped to a Carbon material item. A re-release of the current draft is pending | [`docs/status/carbon_db.json`](docs/status/carbon_db.json); screenshot below |
+| Example parts drafted by the pipeline at a16fcec | 8 of 8 drafted: 651 B-rep faces, 314 features, routing and inspection plan for each (table below) | `examples/hero/site_assets.py` |
+| Tests collected on main at a16fcec | 393 | `pytest --collect-only` |
 
 In the DB run, the release mix is 25 parts, each released new, re-released unchanged, re-released with a routing change and re-released unchanged again. Each release also writes a stock line, outside-processing terms and the approval record. Release writes, then reads everything back and compares it with the approved draft; any difference fails the release.
 
@@ -34,11 +35,26 @@ In the DB run, the release mix is 25 parts, each released new, re-released uncha
 
 <sub>OT-1001 in Carbon's own interface: a real self-hosted Carbon instance, released through the DB test backend, 2026-11-27. The routing is that run's draft; routing times are still being calibrated.</sub>
 
+### Example part drafts
+
+Routing and inspection plan for each example part, drafted by `mfgr.pipeline` at a16fcec (2026-11-28) with the demo shop's rates and no shop history. Times are physics and standard-data estimates, so every operation is flagged "no shop history supplied" until a shop's own job actuals calibrate it. Questions are the inputs the draft asks for, such as a material the demo shop does not stock.
+
+| Part | Ops | Setups | Characteristics | Setup min (lot) | Run min / part | Machine min / part | Questions |
+|---|---|---|---|---|---|---|---|
+| OT-1001 | 8 | 2 | 31 (4 critical) | 210 | 14.0 | 27.2 | 0 |
+| OT-1002 | 8 | 3 | 65 (7 critical) | 278 | 20.9 | 135.8 | 3 |
+| OT-1003 | 10 | 4 | 35 (6 critical) | 316 | 11.4 | 16.6 | 0 |
+| OT-1004 | 7 | 2 | 34 (6 critical) | 164 | 9.9 | 16.8 | 3 |
+| OT-1005 | 6 | none (laser, brake) | 54 (6 critical) | 113 | 20.2 | 21.7 | 3 |
+| OT-1006 | 8 | 2 | 33 (4 critical) | 192 | 15.3 | 195.6 | 1 |
+| OT-1007 | 9 | 4 | 24 (7 critical) | 282 | 13.6 | 27.6 | 2 |
+| OT-1008 | 10 | 5 | 33 (3 critical) | 340 | 15.0 | 40.1 | 3 |
+
 <sub>No live HTTP run exists yet: live API keys need Carbon's API_KEYS entitlement, which the community edition lacks. HTTP numbers above come from a mock that validates each request against Carbon's live OpenAPI spec.</sub>
 
 ## The review UI
 
-Screenshots of the review UI in mock mode with sample data (mock Carbon backend). Light versions are in [`docs/media/`](docs/media/).
+Screenshots of the review UI in mock mode (mock Carbon backend), taken before the routing accuracy fixes: the operation and check counts shown are from the earlier draft. Light versions are in [`docs/media/`](docs/media/).
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/media/ui-parts-light.png">
@@ -66,15 +82,17 @@ Screenshots of the review UI in mock mode with sample data (mock Carbon backend)
 ```sh
 git clone https://github.com/jeranaias/opentraveler && cd opentraveler
 docker compose up --build              # API + review UI on http://localhost:8000, mock Carbon
-python examples/hero/make_all.py       # 8 example STEP files in examples/hero/out/
+uv run python examples/hero/make_all.py   # 8 example STEP files in examples/hero/out/
 ```
+
+The second command needs [uv](https://docs.astral.sh/uv/) (it installs the Python dependencies on first run); the first needs only Docker.
 
 Open http://localhost:8000, upload a STEP file from `examples/hero/out/`, answer the draft's questions, review the flagged lines, approve and release. Releases go to an in-process mock Carbon unless you set a backend. The first `--build` takes a few minutes; later starts take seconds.
 
 To release into a real Carbon:
 
 ```sh
-CARBON_BACKEND=http CARBON_API_URL=https://carbon.example.com CARBON_API_KEY=crbn_xxx docker compose up
+CARBON_BACKEND=http CARBON_API_URL=https://your-carbon-host CARBON_API_KEY=your-api-key docker compose up
 ```
 
 More in [docs/QUICKSTART.md](docs/QUICKSTART.md): the HTTP flow step by step, every endpoint, local development without Docker, and the MCP server (`docker compose --profile mcp up`).
@@ -115,13 +133,13 @@ flowchart LR
 No error passes silently: a line marked `ready` has passed every check, and everything else carries a reason the engineer can act on.
 
 - **Numbers come from code.** Times, dimensions and tolerances are calculated from geometry, shop data and fitted models. A language model never writes a number.
-- **Every line has a reason or a pass.** If a 47 H7 bearing bore has no tolerance in the STEP file, the characteristic is flagged `tolerance from default, confirm` and not marked ready.
-- **Calibrated confidence.** Run times carry a prediction interval. If the interval is wider than the shop allows, the operation is flagged.
+- **Every line has a reason or a pass.** A characteristic whose tolerance comes from shop defaults rather than the print is marked `source: default` and is not ready until the engineer confirms it.
+- **Calibrated confidence.** With shop history, run and setup times carry a P10-P90 prediction interval. If the interval is wider than 60% of the estimate (`MAX_INTERVAL` in `mfgr/routing/draft.py`, not yet configurable per shop), or the estimates disagree, the operation is flagged. Without history every time is flagged.
 - **Cross-checks.** Every hole on the drawing has a characteristic, every characteristic has an operation, every operation fits its work center. A missing link blocks `ready`.
 - **Missing inputs become questions.** No material or lot size means the draft asks instead of guessing.
 - **Nothing is released without a named approval**, and approval is refused while a line is flagged unless the engineer accepts it by name.
 - **Release is read back.** Item, make method, operations and inspection plan are read back from Carbon and compared with the draft. A non-empty diff fails the release.
-- **Testbench.** Parts with known answers run end to end; escaped errors (a wrong value marked `ready`) are counted and published on the [results page](https://jeranaias.github.io/opentraveler/results/).
+- **Testbench.** Parts with known answers run end to end, and escaped errors (a wrong value marked `ready`) are counted. Earlier results were withdrawn after the accuracy fixes; the rerun will be published on the [results page](https://jeranaias.github.io/opentraveler/results/).
 
 <details>
 <summary>What a reviewer sees for a flagged line (format example, not output from a run)</summary>
@@ -141,23 +159,36 @@ C014   Bore dia 47.000 +0.025/-0.000  bore gauge     every part   FLAGGED
 | Canonical data model and module contracts | Works |
 | Example parts (8 STEP models with metadata) | Works |
 | Geometry: features, stock, setups, per-face GLB | Works on the example parts; testbench scoring in progress |
-| Routing with setup and run times | Drafts routings; times being calibrated against shop history |
-| Inspection plan | Drafts plans; characteristic counts being reviewed |
+| Routing with setup and run times | Drafts all 8 example parts (table above). Times are physics estimates until shop history calibrates them |
+| Inspection plan | Drafts all 8 example parts, with print requirements, datums and feature control frames |
 | 2D drawing (SVG, PDF, DXF) | In progress; sheets are published after they pass the drawing checker |
 | Release to Carbon with read-back diff | DB test backend: 100/100 against self-hosted Carbon. HTTP backend: tested against a mock validated against Carbon's OpenAPI spec; no live HTTP run yet |
 | API and MCP server | Works (part of the 76/76 above) |
-| Review web UI | Works in mock mode with sample data (screenshots above) |
+| Review web UI | Works, served by `docker compose up` on :8000; screenshots above are from the mock build |
 | Docker compose | Works (`docker compose up --build`) |
 | Exports: AS9102 Forms 1-3, traveler PDF, QIF 3, quote CSV | Work on any draft; unapproved drafts are marked. QIF has characteristics only |
 | Inch units | In exports today; full inch mode planned |
 | Testbench with published results | Rerun in progress after the accuracy fixes; earlier results withdrawn |
-| Sheet metal flat patterns, weldments | Planned |
-| Learning from reviewer edits | Planned |
+| Sheet metal | Bends and flat pattern detected; routes laser cut and brake forming |
+| Weldments | Weld beads, gussets and weld callouts detected; such parts are flagged "possible weldment, route needs engineer" instead of routed as one machined body. Multi-member models get a fit-up, tack and weld op with sizes estimated from member contacts, flagged until taken from the weld symbols |
+| Learning from job actuals and reviewer edits | Job actuals become history rows (`python -m mfgr.shopio history`). Review edits to times feed calibration only when `MFGR_HISTORY_EDITS=1` ([docs/calibration-from-review.md](docs/calibration-from-review.md)) |
+
+### Next: drawings inside Onshape
+
+Planned, after v0.1. OpenTraveler plans the drawing as it does today (views, dimensions, tolerances, datums, GD&T, notes), then builds it as a native Onshape Drawing from the shop's own drawing template:
+
+- Views: base, projected, section, detail, isometric.
+- Associative dimensions tied to model edges, with every tolerance type: limits, basic, deviation, fits.
+- Datum symbols and targets, feature control frames, surface finish, hole callouts, centerlines and centermarks, notes, BOM and revision tables. Title block filled from part properties.
+- Every placed item is checked against the plan, nothing is left dangling, and a PDF is exported.
+- The engineer reviews it against the company drafting standard, adds what the API cannot place (hole tables) and releases in Onshape as usual.
+
+It uses Onshape's public REST API; no Onshape code is used.
 
 ## Carbon ERP
 
-- Three backends: `http` (the official Carbon API; needs an API key, which Carbon includes on its **Business plan**), `db` (direct Postgres, for a self-hosted test instance only) and `mock` (default; used by the tests and the demo).
-- The API backend batches calls, retries throttled calls with backoff and reports the number of calls in `ReleaseResult.calls`, so it stays inside Carbon's rate limits.
+- Three backends: `http` (the official Carbon API v1; needs an API key, which needs Carbon's API_KEYS entitlement, not included in the community edition), `db` (direct Postgres, for a self-hosted test instance only) and `mock` (default; used by the tests and the demo).
+- The HTTP backend sends releases through a durable queue and retries throttled (429) and failed (5xx, dropped) calls with backoff. The 31/31 HTTP run above injected those faults.
 - Release is idempotent: releasing the same draft twice creates no duplicates.
 
 Works with Carbon ERP; not affiliated with Carbon Manufacturing Systems. No Carbon code is used; Carbon is AGPL and this project only uses its public interface (table, column and route names).

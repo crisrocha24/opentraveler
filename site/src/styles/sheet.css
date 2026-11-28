@@ -110,7 +110,7 @@ main { flex: 1; }
 .titleblock > div { padding: 6px 10px 8px; border-left: var(--hair) solid var(--ink); min-width: 0; }
 .titleblock > div:first-child { border-left: 0; }
 .titleblock .k { display: block; font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); }
-.titleblock .v { display: block; font-size: 12.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.titleblock .v { display: block; font-size: 12.5px; color: var(--ink); overflow-wrap: anywhere; }
 .titleblock .wide { grid-column: span 6; border-left: 0; border-top: var(--hair) solid var(--rule); font-size: 11px; color: var(--ink-3); }
 
 /* ---------- placeholder stamp ---------- */

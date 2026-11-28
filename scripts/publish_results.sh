@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish a testbench run to the project site.
 #
-# Run this on the build server (jeranaias) after a testbench run. It:
+# Run this on the build server after a testbench run. It:
 #   1. copies the run's results gallery into site/public/results/ (index.json, thumbnails,
 #      drawings, story.json),
 #   2. writes docs/status/testbench.json (shields.io endpoint format, read by the README badge),

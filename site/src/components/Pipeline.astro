@@ -39,7 +39,7 @@ const src = P.tests ? `pytest --collect-only on main${P.source_commit ? ` @ ${P.
   .node { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 1px; padding: 0 4px; min-width: 0; }
   .dot { width: 13px; height: 13px; border: 1.5px solid var(--ink-3); background: var(--paper); border-radius: 50%; margin-bottom: 6px; transition: all 0.35s ease; }
   .nl { font-size: 13px; font-weight: 500; color: var(--ink-2); transition: color 0.3s; }
-  .nm { font-size: 10px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .nm { font-size: 10px; color: var(--ink-3); overflow-wrap: anywhere; max-width: 100%; }
   .nt { font-size: 10.5px; color: var(--ink-3); }
   .nr { display: block; color: var(--ok); }
   .node.seen .dot { border-color: var(--ink); background: var(--ink); }

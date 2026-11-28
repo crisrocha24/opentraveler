@@ -58,6 +58,24 @@ if (existsSync(heroDir)) {
     item.geometry = existsSync(join(out, 'geometry.json')) ? readJson(join(out, 'geometry.json')) : null;
     if (existsSync(join(out, 'outline.json'))) { copy(join(out, 'outline.json'), join(pub, 'hero', `${id}.outline.json`)); item.outline = `hero/${id}.outline.json`; }
     else item.outline = null;
+    // examples/hero/site_assets.py: routing + inspection drafted by mfgr.pipeline (demo shop, no history)
+    const pj = join(out, 'pipeline.json');
+    if (existsSync(pj)) {
+      const r = readJson(pj);
+      // setups: the chosen setup plan when routing priced alternatives, else one per machining op
+      const machOps = r.operations.filter((o) => /^(VMC|HMC|LATHE|MILL|5AX)/i.test(o.work_center)).length;
+      r.setups = r.setups ?? (machOps || null);
+      // print requirements carried into the plan (Characteristic.requirement)
+      r.characteristics_from_print = r.inspection.filter((c) => c.requirement).length;
+      item.route = {
+        ops: r.operations.length, ops_flagged: r.ops_flagged, setups: r.setups, setup_plan: r.setup_plan,
+        setup_min: r.setup_min_total, run_min: r.run_min_total, machine_min: r.machine_min_total,
+        chars: r.characteristics, chars_critical: r.characteristics_critical, chars_flagged: r.characteristics_flagged,
+        chars_print: r.characteristics_from_print, questions: r.questions.length, quantity: r.quantity, shop: r.shop,
+        history_rows: r.history_rows,
+      };
+      item.pipelineFull = r;
+    } else item.route = null;
     // a drawing sheet is published only when docs/status/drawings.json lists it as passed
     // nothing is published while the status is on hold (a checker round failed the sheets)
     const pass = drawingStatus?.hold ? null : drawingStatus?.passed?.find((d) => d.sheet === id || d.part_number === meta.part_number);
@@ -73,6 +91,8 @@ for (const [src, stem] of thumbs) {
     await sharp(src).resize({ width: w }).webp({ quality: 82, alphaQuality: 90 }).toFile(join(pub, 'hero', `w${w}`, `${stem}.webp`));
   }
 }
+const fullRuns = Object.fromEntries(parts.filter((p) => p.pipelineFull).map((p) => [p.id, p.pipelineFull]));
+for (const p of parts) delete p.pipelineFull;
 writeFileSync(join(data, 'hero.json'), JSON.stringify(parts, null, 2));
 
 // pipeline: test counts per module (site_assets.py) and the Carbon mock soak result, when recorded
@@ -89,7 +109,8 @@ const pipeline = {
   date: existsSync(siteJson) ? readJson(siteJson).date ?? null : null,
   soak: existsSync(soakFile) ? readJson(soakFile) : null,
   carbon: existsSync(carbonFile) ? readJson(carbonFile) : null,
-  carbon_http: existsSync(carbonHttpFile) ? readJson(carbonHttpFile) : null,
+  // the HTTP suite writes passed + releases (no total key); total = releases attempted
+  carbon_http: existsSync(carbonHttpFile) ? (({ total, releases, ...h }) => ({ ...h, releases, total: total ?? releases ?? null }))(readJson(carbonHttpFile)) : null,
   drawings: drawingStatus ? { hold: !!drawingStatus.hold, status: drawingStatus.status ?? null, round: drawingStatus.round, date: drawingStatus.date ?? null, source: drawingStatus.source ?? null, checklist: drawingStatus.checklist ?? 'docs/drawing-checklist.md', rule: drawingStatus.rule, checked: drawingStatus.checked, passed: drawingStatus.hold ? 0 : drawingStatus.passed.length } : null,
 };
 // screenshots from real runs (docs/media) for the site
@@ -133,7 +154,25 @@ writeFileSync(join(data, 'results.json'), JSON.stringify(results, null, 2));
 
 // landing-page story: a real run writes public/results/story.json
 const storyFile = join(pub, 'results', 'story.json');
-const story = existsSync(storyFile) ? readJson(storyFile) : readJson(join(data, 'story.placeholder.json'));
+let story = existsSync(storyFile) ? readJson(storyFile) : readJson(join(data, 'story.placeholder.json'));
+// no published story: build it from the hero pipeline run of the story part (site_assets.py)
+const run = !existsSync(storyFile) && fullRuns[story.part];
+if (run) {
+  const geo = parts.find((p) => p.id === story.part)?.geometry;
+  const faces = (ids) => [...new Set((ids ?? []).flatMap((id) => geo?.features?.find((f) => f.id === id)?.face_ids ?? []))];
+  story = {
+    placeholder: false, part: story.part, source: 'examples/hero/site_assets.py (mfgr.pipeline)',
+    source_commit: pipeline.source_commit, date: pipeline.date, shop: run.shop, history_rows: run.history_rows,
+    quantity: run.quantity, setups: run.setups, setup_plan: run.setup_plan, questions: run.questions,
+    features: [],
+    operations: run.operations.map((o) => ({ seq: o.seq, work_center: o.work_center, description: o.description, setup_min: o.setup_min, run_min: o.run_min, machine_min: o.machine_min, ready: o.ready, reason: o.reason, face_ids: faces(o.feature_ids) })),
+    totals: { setup_min: run.setup_min_total, run_min: run.run_min_total, machine_min: run.machine_min_total, ops_flagged: run.ops_flagged },
+    inspection_from: 'pipeline',
+    inspection: run.inspection.map((c) => ({ ...c, face_ids: faces(c.feature_ids) })),
+    inspection_totals: { total: run.characteristics, critical: run.characteristics_critical, flagged: run.characteristics_flagged, from_print: run.characteristics_from_print, datums: run.datums },
+    drawing: null, release: null,
+  };
+}
 writeFileSync(join(data, 'story.json'), JSON.stringify(story, null, 2));
 
 console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, carbon ${pipeline.carbon ? `${pipeline.carbon.passed}/${pipeline.carbon.total}` : 'none'}, drawings ${pipeline.drawings ? `${pipeline.drawings.passed}/${pipeline.drawings.checked} passed (round ${pipeline.drawings.round})` : 'none'}, results ${results.held ? 'held (rerun in progress)' : results.placeholder ? 'placeholder' : 'real'}, badge "${badgeJson.message}", story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);

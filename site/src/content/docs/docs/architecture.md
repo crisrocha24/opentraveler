@@ -12,7 +12,7 @@ STEP -> geometry -> routing -> inspection -> drawing -> review -> release -> Car
 | Module | Entry point | Output |
 |---|---|---|
 | geometry | `mfgr.geometry.analyze(step_path, out_dir)` | `PartGeometry`, `model.glb` |
-| routing | `mfgr.routing.draft_routing(part, geo, shop)` | `Routing` |
+| routing | `mfgr.routing.draft_routing(part, geo, shop, history)` | `Routing` |
 | inspection | `mfgr.inspection.draft_plan(part, geo, routing)` | `InspectionPlan` |
 | drawing | `mfgr.drawing.draft_drawing(part, step, geo, plan, out_dir)` | `Drawing` (SVG, PDF, DXF) |
 | carbon | `mfgr.carbon.release(draft, backend)` | `ReleaseResult` |

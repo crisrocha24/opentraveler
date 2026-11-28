@@ -5,8 +5,13 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import shop from '../data/shop.json';
+import { PAGES } from '../../scripts/doc-pages.mjs';
 const repo = resolve(process.cwd(), '..');
 const gh = 'https://github.com/jeranaias/opentraveler/blob/main/';
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+// docs generated into the site (scripts/sync-docs.mjs) link on-site; everything else to GitHub
+const onSite = Object.fromEntries((PAGES as [string, string][]).map(([f, slug]) => [`docs/${f}.md`, `${base}docs/${slug}/`]));
+const href = (it: any) => `${onSite[it.path] ?? `${gh}${it.path}`}${it.anchor ? `#${it.anchor}` : ''}`;
 const groups = (shop as any).groups.map((g: any) => ({
   ...g,
   items: g.items.filter((it: any) => existsSync(join(repo, it.path))),
@@ -20,7 +25,7 @@ const groups = (shop as any).groups.map((g: any) => ({
         <ul>
           {g.items.map((it: any) => (
             <li>
-              <a href={`${gh}${it.path}${it.anchor ? `#${it.anchor}` : ''}`}>{it.label}</a>
+              <a href={href(it)}>{it.label}</a>
               <span class="f">{it.fact}</span>
               <code class="p">{it.path}</code>
             </li>
