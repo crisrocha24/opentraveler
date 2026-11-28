@@ -22,9 +22,17 @@ link=$(curl -s -X POST "$API/auth/v1/admin/generate_link" \
 token=$(printf '%s' "$link" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("hashed_token") or d.get("properties",{}).get("hashed_token",""))')
 [ -n "$token" ] || { echo "FAIL generate_link: $(printf '%s' "$link" | head -c 300)"; exit 1; }
 
+# What the "Let's Build" button and /callback page do in a browser: GoTrue verifies the
+# token and returns a session; Carbon's /callback action turns the refresh token into
+# its own session cookie.
+sess=$(curl -s -X POST "$API/auth/v1/verify" -H "apikey: $SVC" -H 'Content-Type: application/json' \
+  -d "{\"type\":\"magiclink\",\"token_hash\":\"$token\"}")
+read -r refresh uid < <(printf '%s' "$sess" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("refresh_token",""), (d.get("user") or {}).get("id",""))')
+[ -n "$refresh" ] || { echo "FAIL verify: $(printf '%s' "$sess" | head -c 300)"; exit 1; }
 code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -c "$jar" -b "$jar" \
-  "$ERP/magic-link?token=$token&redirect_to=$ERP")
-echo "magic-link -> $code"
+  -X POST "$ERP/callback" --data-urlencode "refreshToken=$refresh" --data-urlencode "userId=$uid" \
+  --data-urlencode "redirectTo=/")
+echo "callback -> $code"
 
 check() {  # check <path> : must be 200, not a redirect to /login or /
   local out

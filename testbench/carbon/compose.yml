@@ -215,6 +215,9 @@ services:
     profiles: [full]
     entrypoint: ["/usr/local/bin/carbon-secrets-entrypoint.sh"]
     command: [inngest, start, --sqlite-dir, /data, --sdk-url, "http://erp:3000/api/inngest"]
+    extra_hosts:
+      # The ERP registers its functions under ERP_URL (the tailnet name); Inngest calls back there.
+      - "${MFGR_CARBON_HOST:-jeranaias}:host-gateway"
     secrets: [inngest_signing_key, inngest_event_key]
     environment:
       INNGEST_EVENT_KEY: __INNGEST_EVENT_KEY__
