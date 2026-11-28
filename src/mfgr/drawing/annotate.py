@@ -28,6 +28,14 @@ CSINK = "⌵"
 DEPTH = "↧"
 
 
+def _odd_step(ft: Feature) -> bool:
+    """A step face that is not a rectangle (its area short of length x width)."""
+    if ft.kind != FeatureKind.step:
+        return False
+    L, W, A = (ft.params.get(k) or 0 for k in ("length", "width", "area"))
+    return L > 0 and W > 0 and 0 < A < 0.97 * L * W
+
+
 @dataclass
 class Val:
     nominal: float
@@ -53,7 +61,16 @@ class Val:
                 # depth +a/-b from the surface is -a/+b on the remaining size
                 t += tol_suffix(self.remain - self.nominal, c.minus, c.plus, self.unit, "explicit")
             return t
-        t = self.prefix + value_text(self.nominal, self.unit)
+        if (not self.chars and not self.ref and self.unit == "mm"
+                and abs(self.nominal * 100 - round(self.nominal * 100)) > 1e-6):
+            # a size the model gives to more decimals than any design value has (a
+            # bounding size of an odd-shaped pocket, a computed coordinate) and the plan
+            # does not check: shown for reference, rounded, never as a requirement
+            return f"({self.prefix}{value_text(round(self.nominal, 1), self.unit)})"
+        shown = self.nominal
+        if self.chars and abs(self.chars[0].nominal - self.nominal) < 0.006:
+            shown = self.chars[0].nominal  # the plan's design value, not the model's float
+        t = self.prefix + value_text(shown, self.unit)
         if self.chars and not self.no_tol and not self.ref:
             c = self.chars[0]
             fit = fit_of(c)
@@ -838,18 +855,22 @@ class Builder:
                     self.centermarks.append((view.name, cx, cy, r))
                     pts.append((cx, cy, r))
                 else:
-                    if not on_axis and not (P(ft.params, "boss") or P(ft.params, "flat")):
+                    if not on_axis and not (P(ft.params, "boss") or P(ft.params, "flat")) and not _odd_step(ft):
                         self.centermarks.append((view.name, cx, cy, 0.0))
                     pts.append((cx, cy, 0.0))
                 coaxial = on_axis or (self.o.family == "rotational" and
                                       abs(abs(float(_vec(ft.axis) @ self.o.A)) - 1.0) < 1e-3)
                 self.hole_pts.setdefault(view.name, []).append((cx, cy, pts[-1][2], ft.id))
                 located_by_pattern = pat is not None and (pat.kind == "circular" or ft is not g[0])
-                if P(ft.params, "boss") or P(ft.params, "flat"):
-                    located_by_pattern = True  # a lug is the outline; a flat is located along the axis
+                if P(ft.params, "boss") or P(ft.params, "flat") or _odd_step(ft):
+                    # a lug is the outline; a flat is located along the axis; a step that is
+                    # not a rectangle is bounded by the part's own edges (its centroid is no
+                    # design point to dimension to)
+                    located_by_pattern = True
                 if not coaxial and not located_by_pattern:
                     pos_pts.append((cx, cy, pts[-1][2], (ft.id,), self._lug_axes_of(view, ft)))
-                self._side_centerline(ft)
+                if g0.kind in HOLE_KINDS or g0.kind == FeatureKind.slot:
+                    self._side_centerline(ft)  # an axis of a round feature; a pocket or step has none
             # callout on the member nearest the upper-right
             tgt = max(pts, key=lambda q: q[0] + q[1])
             special = self._special_slot_lines(g0) if g0.kind == FeatureKind.slot else None
