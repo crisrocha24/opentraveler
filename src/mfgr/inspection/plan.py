@@ -152,6 +152,13 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
         d.append(_Draft(f, "chamfer", "chamfer", _p(f, "size", "width"), primary=True, default_kind="edge"))
     elif k == K.fillet:
         d.append(_Draft(f, "radius", "radius", _p(f, "radius"), primary=True, default_kind="edge"))
+    elif k == K.gusset:
+        d.append(_Draft(f, "outside_size", f"gusset thickness {_p(f, 'thickness') or 0:g}",
+                        _p(f, "thickness"), primary=True))
+        for key in sorted(x for x in f.params if x.startswith("leg_")):
+            d.append(_Draft(f, "outside_size", f"gusset leg {key[-1].upper()} {f.params[key]:g}", f.params[key]))
+        for x in d:
+            x.reasons.append("gusset of a weldment: sizes are the plate's; fit-up and weld per the weld symbols")
     elif k == K.bend:
         ang = _p(f, "angle")
         d.append(_Draft(f, "angle", f"bend angle {ang:g} deg" if ang else "bend angle", ang,
@@ -180,7 +187,61 @@ def _countersink_drafts(f: Feature) -> list[_Draft]:
 
 # ---------------------------------------------------------------- locations
 
-def _circle(pts: list[tuple[float, float]]) -> tuple[tuple[float, float], float] | None:
+def _pattern_fit(pts: list[tuple[float, float]]):
+    """(grid, circle) with at most one set: the design intent of a hole field. When
+    both fit (a square's corners are on a circle too) the one with the rounder values
+    wins: 2X 32 x 2X 32 over PCD 45.25, PCD 38 over 2X 26.87 x 2X 26.87; ties go to the grid."""
+    grid = _grid(pts)
+    circ = _circle(pts, allow_grid=True) if len(pts) >= 3 else None
+    if grid is not None and circ is not None:
+        cols, rows = grid
+        pitches = [(a[-1] - a[0]) / (len(a) - 1) for a in (cols, rows) if len(a) > 1]
+        if _roundness([2 * circ[1]]) < _roundness(pitches):
+            grid = None
+        else:
+            circ = None
+    return grid, circ
+
+
+def _split_on_bores(fs: list[Feature], geo: PartGeometry, ai: int):
+    """Same-size holes that are several bolt circles (cap screws round two bearing
+    bores): each hole goes to the nearest larger parallel bore; every group must be a
+    circle centred on its bore, else no split."""
+    plane = [i for i in range(3) if i != ai]
+    d0 = _p(fs[0], "diameter") or 0.0
+    ids = {f.id for f in fs}
+    bores = [b for b in geo.features if b.kind in HOLE_KINDS and b.id not in ids and b.location is not None
+             and _axis_index(b) == ai and (_p(b, "diameter") or 0.0) > 2 * d0]
+    if len(bores) < 2:
+        return None
+
+    def xy(f):
+        loc = _xyz(f.location)
+        return (loc[plane[0]], loc[plane[1]])
+
+    groups: dict[str, list[Feature]] = {}
+    for f in fs:
+        b = min(bores, key=lambda b: math.dist(xy(b), xy(f)))
+        groups.setdefault(b.id, []).append(f)
+    if len(groups) < 2:
+        return None
+    by_id = {b.id: b for b in bores}
+    out = []
+    for bid, g in groups.items():
+        c = _circle([xy(f) for f in g], allow_grid=True) if len(g) >= 3 else None
+        if c is None or math.dist(c[0], xy(by_id[bid])) > SAME_MM:
+            return None
+        out.append((by_id[bid], g))
+    return sorted(out, key=lambda t: _fnum(t[0]))
+
+
+def _roundness(vals: list[float]) -> float:
+    """How far values sit from design numbers (multiples of 0.5 mm): 0 for 32 or 38.5,
+    about 0.37 for 26.87 (38 / sqrt 2). The simpler intent has the rounder values."""
+    return max((abs(v * 2 - round(v * 2)) / 2 for v in vals), default=1.0)
+
+
+def _circle(pts: list[tuple[float, float]], allow_grid: bool = False) -> tuple[tuple[float, float], float] | None:
     """Bolt circle: three or more points equidistant from their centroid."""
     if len(pts) < 3:
         return None
@@ -189,7 +250,7 @@ def _circle(pts: list[tuple[float, float]]) -> tuple[tuple[float, float], float]
     r = [math.hypot(p[0] - cx, p[1] - cy) for p in pts]
     if min(r) < 0.5 or max(r) - min(r) > SAME_MM:
         return None
-    if _grid(pts) is not None:
+    if not allow_grid and _grid(pts) is not None:
         return None  # an axis-aligned grid: the simpler intent (a square's corners are on a circle too)
     return (cx, cy), sum(r) / len(r)
 
@@ -451,6 +512,8 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
     refs = [L for L in drf.letters if L not in own and not (own and L > own[0])]
     if geo.is_rotational and all(_on_axis(geo, f) for f in fs):
         return []
+    if f0.kind == K.gusset:
+        return []  # located by the weld fixture, not a machined position
     dist = max(math.dist(_xyz(f.location), drf.origin) for f in fs)
     zone = "diameter" if f0.kind in HOLE_KINDS else None
     sym = "dia " if zone else ""
@@ -463,8 +526,15 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
     if ai is not None and len(fs) >= 2:
         plane = [i for i in range(3) if i != ai]
         pts = [tuple(_xyz(f.location)[i] for i in plane) for f in fs]
-        grid = _grid(pts)  # type: ignore[arg-type]
-        circ = _circle(pts) if grid is None and len(fs) >= 3 else None  # type: ignore[arg-type]
+        grid, circ = _pattern_fit(pts)  # type: ignore[arg-type]
+        if grid is None and circ is None and len(fs) >= 6:
+            split = _split_on_bores(fs, geo, ai)
+            if split:
+                out: list[_Draft] = []
+                for bore, g in split:
+                    sub = f"{g[0].id}..{g[-1].id} {len(g)}X {_label(f0)} around {bore.id}"
+                    out += _position_drafts(g, geo, sub, drf)
+                return out
         ax_n = "XYZ"
         if grid is not None:  # the simplest intent first: n x pitch along each axis
             cols, rows = grid
@@ -478,7 +548,7 @@ def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF)
             c2 = ((cols[0] + cols[-1]) / 2, (rows[0] + rows[-1]) / 2)
         elif circ is not None:
             (cx, cy), r = circ
-            angs = sorted(math.degrees(math.atan2(p[1] - cy, p[0] - cx)) % 360.0 for p in pts)
+            angs = sorted(round(math.degrees(math.atan2(p[1] - cy, p[0] - cx)), 6) % 360.0 for p in pts)
             steps = [b - a for a, b in zip(angs, angs[1:])] + [angs[0] + 360.0 - angs[-1]]
             even = max(steps) - min(steps) < 0.05
             pattern = {"pcd": round(2 * r, 2), "start_angle_deg": round(angs[0], 2),
@@ -521,7 +591,7 @@ def _candidates(geo: PartGeometry, units: list[list[Feature]]) -> list[_Draft]:
         if f0.kind in HOLE_KINDS and len(fs) >= 3 and ai is not None:
             plane = [i for i in range(3) if i != ai]
             pts = [tuple(_xyz(f.location)[i] for i in plane) for f in fs if f.location is not None]
-            circ = _circle(pts) if len(pts) == len(fs) else None  # type: ignore[arg-type]
+            circ = _pattern_fit(pts)[1] if len(pts) == len(fs) else None  # type: ignore[arg-type]
             if circ is not None:
                 dia = 2 * circ[1]
                 out.append(_Draft(f0, "position", f"{f0.id}..{fs[-1].id} {len(fs)}X {_label(f0)} PCD {dia:.2f}",
@@ -991,7 +1061,8 @@ def coverage_gaps(geo: PartGeometry, plan: InspectionPlan, part: PartInput | Non
     for c in plan.characteristics:
         for fid in _covers(c):
             by_feat.setdefault(fid, []).append(c)
-    dimensional = HOLE_KINDS | {K.pocket, K.slot, K.step, K.turned_diameter, K.chamfer, K.fillet, K.bend}
+    dimensional = HOLE_KINDS | {K.pocket, K.slot, K.step, K.turned_diameter, K.chamfer, K.fillet, K.bend,
+                                K.gusset}
     for f in geo.features:
         cs = by_feat.get(f.id, [])
         if (f.tolerance is not None or f.kind in dimensional) and not cs:

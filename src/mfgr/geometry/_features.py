@@ -379,6 +379,53 @@ def _boss_top(ctx: Ctx, F: FaceRec, ws: list[int], u, length: float, width: floa
     return float(np.dot(F.point, F.normal)) - lo
 
 
+def _axis_aligned(n: np.ndarray) -> bool:
+    return float(np.max(np.abs(unit(n)))) > 1 - 1e-6
+
+
+def find_gussets(ctx: Ctx) -> None:
+    """Gusset plates in a fused weldment model: a slanted face (square to no principal
+    axis) between two parallel, opposed, outward side faces a plate thickness apart.
+    Reported with its thickness and the leg lengths along the two plates it braces (the
+    weld joint lengths), located at the centre of its envelope, never as a step at the
+    slanted face's centroid."""
+    for F in ctx.recs:
+        if F.stype != "plane" or F.idx in ctx.used or _axis_aligned(F.normal):
+            continue
+        sides = [ctx.recs[j] for j in ctx.nb[F.idx] if ctx.recs[j].stype == "plane" and j not in ctx.used
+                 and perpendicular(ctx.recs[j].normal, F.normal, 1e-3) and _axis_aligned(ctx.recs[j].normal)]
+        pair = None  # the opposed side pair with the most area: the plate faces, not a cope's
+        for i, a in enumerate(sides):
+            for b in sides[i + 1:]:
+                if float(np.dot(a.normal, b.normal)) < -1 + 1e-6 and (
+                        pair is None or a.area + b.area > pair[0].area + pair[1].area):
+                    pair = (a, b)
+        if pair is None:
+            continue
+        a, b = pair
+        t = abs(float(np.dot(b.point - a.point, a.normal)))
+        if t <= LIN_TOL or ray_blocked(ctx.shape, F.point, F.normal):
+            continue  # the slanted edge of a gusset faces open air (its sides may face a twin gusset)
+        k = int(np.argmax(np.abs(a.normal)))
+        # the plate's envelope: its sides, the slanted edge and the small end faces at the
+        # toe and heel (weld beads on the sides do not shorten a leg)
+        ends = [ctx.recs[j] for j in ctx.nb[F.idx] if ctx.recs[j].stype == "plane" and j not in (a.idx, b.idx)
+                and _axis_aligned(ctx.recs[j].normal) and ctx.recs[j].area < 0.25 * F.area]
+        pts = np.array([v for r in (a, b, F, *ends) for v in r.vertices] or [a.centroid])
+        others = [i for i in range(3) if i != k]
+        legs = [float(pts[:, i].max() - pts[:, i].min()) for i in others]
+        if min(legs) < 3 * t:
+            continue  # a chamfered rib or a bevel, not a plate between two plates
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        centre = (lo + hi) / 2
+        centre[k] = (float(a.point[k]) + float(b.point[k])) / 2
+        params = {"thickness": _r(t), "leg_" + "xyz"[others[0]]: _r(legs[0]), "leg_" + "xyz"[others[1]]: _r(legs[1]),
+                  "slant_angle": _r(math.degrees(math.acos(min(1.0, abs(float(unit(F.normal)[others[0]]))))))}
+        n = np.zeros(3)
+        n[k] = 1.0
+        ctx.add(RawFeature(FeatureKind.gusset, sorted({F.idx, a.idx, b.idx}), params, n, centre))
+
+
 def find_depressions(ctx: Ctx, radial_to: np.ndarray | None = None) -> None:
     """Pockets, slots and steps: a planar floor with walls rising from it. With
     `radial_to` (a turning axis) only floors facing away from that axis are tried:
@@ -689,22 +736,29 @@ def find_outer_profile(ctx: Ctx) -> None:
 
 
 def _body_flats(ctx: Ctx, ids: list[int], ax: np.ndarray) -> dict[str, float]:
-    """The largest flat side face facing each in-plane direction (-X, +X, -Y, ...): its
-    position along that axis and its area. Datums and ordinates start from these body
-    faces, not from a lug tip at the envelope extreme."""
+    """The main flat side of the body facing each in-plane direction (-X, +X, -Y, ...):
+    the coplanar outward faces with the most area together (fin ends and the base end are
+    one body face), its position along that axis and that area. Datums and ordinates start
+    from these body faces, not from a lug tip at the envelope extreme. Faces that look into
+    the part (pocket walls) are left out."""
     out: dict[str, float] = {}
-    best: dict[str, tuple[float, float]] = {}
-    for i in ids:
-        F = ctx.recs[i]
+    tot: dict[tuple[str, float], float] = {}
+    for F in ctx.recs:
         if F.stype != "plane":
             continue
         n = unit(F.normal)
         k = int(np.argmax(np.abs(n)))
         if abs(n[k]) < 1 - 1e-6 or abs(ax[k]) > 0.5:
             continue
+        if ray_blocked(ctx.shape, F.point, n):
+            continue  # an inside wall
         key = ("min" if n[k] < 0 else "max") + "xyz"[k]
-        if key not in best or F.area > best[key][1]:
-            best[key] = (float(F.point[k]), float(F.area))
+        pk = (key, round(float(F.point[k]), 3))
+        tot[pk] = tot.get(pk, 0.0) + float(F.area)
+    best: dict[str, tuple[float, float]] = {}
+    for (key, pos), area in tot.items():
+        if key not in best or area > best[key][1] + 1e-9:
+            best[key] = (pos, area)
     for key, (pos, area) in best.items():
         out[f"flat_{key}"] = _r(pos)
         out[f"flat_{key}_area"] = _r(area)

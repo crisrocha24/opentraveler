@@ -374,6 +374,38 @@ def test_lug_holes_are_located_from_the_body_face():
     assert [(b.x, b.y) for b in tp.basic] == [(40.0, 30.0)]
 
 
+def test_a_square_on_a_round_pcd_stays_a_bolt_circle():
+    """4 holes on PCD 38 at 45 deg sit on a 26.87 square: the PCD is the design value."""
+    part, geo = bracket()
+    import math as m
+    r = 19.0 / m.sqrt(2)
+    holes = [Feature(id=f"F8{i}", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 4.2},
+                     location=v(60 + sx * r, 30 + sy * r, 20)) for i, (sx, sy) in enumerate([(1, 1), (-1, 1), (-1, -1),
+                                                                                          (1, -1)])]
+    plan = _plan(part, _with(geo, *holes))
+    tp = next(c for c in plan.characteristics if "4X through hole true position" in c.description)
+    assert tp.pattern == {"pcd": 38.0, "start_angle_deg": 45.0, "pitch_angle_deg": 90.0}
+
+
+def test_same_size_holes_round_two_bores_are_two_bolt_circles():
+    part, geo = bracket()
+    import math as m
+    bores = [Feature(id="F90", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 30.0},
+                     location=v(40, 30, 20)),
+             Feature(id="F91", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 40.0},
+                     location=v(120, 30, 20))]
+    caps = [Feature(id=f"F9{i + 2}", kind=FeatureKind.blind_hole, axis=v(0, 0, 1), params={"diameter": 5.0, "depth": 8},
+                    location=v(cx + rr * m.cos(m.radians(a)), 30 + rr * m.sin(m.radians(a)), 20))
+            for i, (cx, rr, a) in enumerate([(40, 21, 45), (40, 21, 135), (40, 21, 225), (40, 21, 315),
+                                             (120, 26, 0), (120, 26, 60), (120, 26, 120), (120, 26, 180),
+                                             (120, 26, 240), (120, 26, 300)])]
+    feats = [f for f in geo.features if f.id not in ("F002", "F003")] + bores + caps
+    plan = _plan(part, geo.model_copy(update={"features": feats}))
+    tps = [c for c in plan.characteristics if "around F9" in c.description]
+    assert sorted((c.count, c.pattern["pcd"], c.pattern["start_angle_deg"]) for c in tps) == [(4, 42.0, 45.0),
+                                                                                             (6, 52.0, 0.0)]
+
+
 def test_four_holes_on_a_square_are_a_grid_not_a_bolt_circle():
     """4 holes on a 32 square are dimensioned 2X 32 x 2X 32, never PCD 45.25 (32 x sqrt 2)."""
     part, geo = bracket()

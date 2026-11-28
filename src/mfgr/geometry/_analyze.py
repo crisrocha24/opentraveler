@@ -27,6 +27,7 @@ KIND_ORDER = [
     FeatureKind.step,
     FeatureKind.turned_diameter,
     FeatureKind.bend,
+    FeatureKind.gusset,
     FeatureKind.chamfer,
     FeatureKind.fillet,
     FeatureKind.outer_profile,
@@ -257,6 +258,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         fx.find_sheet_openings(ctx, sheet)
         fx.find_sheet_profile(ctx, sheet)
     else:
+        fx.find_gussets(ctx)
         fx.find_depressions(ctx)
         gv.find_full_radius_slots(ctx)  # after: an end-milled slot's round ends are not full-radius slots
         fx.find_through_cutouts(ctx)

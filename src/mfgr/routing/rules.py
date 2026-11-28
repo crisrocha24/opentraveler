@@ -238,6 +238,10 @@ def single_body_doubts(part: PartInput, geo: PartGeometry) -> list[str]:
                      *(a.name for a in geo.pmi)]).lower()
     if any(w in text for w in WELD_WORDS):
         out.append(f"{tag} (weld called out on the part or its notes)")
+    gus = [f.id for f in geo.features if f.kind == K.gusset]
+    if gus:
+        out.append(f"{tag} (gusset plate(s) {', '.join(gus)} in the model: weld joints are the gusset legs; "
+                   "take weld sizes from the weld symbols)")
     if not geo.is_sheet_metal and geo.stock.value in ("plate", "bar_rect", "bar_round") and fab_bodies(geo) <= 1:
         s = stock_dims(geo)
         stock_vol = s[0] * s[1] * s[2] * (math.pi / 4 if geo.stock.value == "bar_round" else 1.0)
@@ -655,7 +659,7 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
             used |= {f.id for f in tf}
 
     # ---- milling: the fewest setups a shop would use ----------------------
-    mill_feats = [f for f in feats if f.id not in used and f.kind != K.bend
+    mill_feats = [f for f in feats if f.id not in used and f.kind not in (K.bend, K.gusset)
                   and not (geo.is_sheet_metal and f.kind == K.chamfer)
                   and not (fab_bodies(geo) > 1 and f.kind in (K.planar_face, K.outer_profile, K.chamfer,
                                                               K.fillet))]

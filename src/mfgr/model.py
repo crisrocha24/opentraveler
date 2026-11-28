@@ -42,6 +42,7 @@ class FeatureKind(str, Enum):
     chamfer = "chamfer"
     fillet = "fillet"
     bend = "bend"
+    gusset = "gusset"  # a thin plate with a slanted edge between two plates (weldment), not a machined step
 
 
 class Tolerance(BaseModel):
