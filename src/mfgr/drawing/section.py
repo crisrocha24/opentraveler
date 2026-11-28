@@ -228,6 +228,7 @@ def apply_section(shape, views: dict, orient, plan) -> bool:
     if sec is None or not sec.hatch:
         return False
     v.visible, v.hidden, v.hatch, v.section = sec.visible, [], sec.hatch, "A"
+    v.circles = list(sec.circles)  # the unsectioned view's circles are gone with the cut half
     v.lines_v = sec.lines_v + [ln for ln in v.lines_v if ln not in sec.lines_v]
     w = views[cut]
     p0 = np.asarray(v.zdir, dtype=float) * depth

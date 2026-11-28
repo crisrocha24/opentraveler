@@ -862,8 +862,20 @@ class Builder:
                     lines.append(second)
             if pat is not None:
                 lines = lines + self._pattern_lines(view, pat, g, pos_pts)
-            self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2],
-                         edge_snap=g0.kind not in HOLE_KINDS))
+            ann = Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2],
+                      edge_snap=g0.kind not in HOLE_KINDS and not P(g0.params, "keyway"))
+            if P(g0.params, "keyed"):
+                # the leader meets the bore's arc, not the gap its keyway cuts
+                kw = next((x for x in self.geo.features if x.kind == FeatureKind.slot and P(x.params, "keyway")
+                           and P(x.params, "internal") and x.location is not None), None)
+                if kw is not None and tgt[2] > 0:
+                    kx, ky = view.project(_vec(kw.location))
+                    gx, gy = kx - tgt[0], ky - tgt[1]
+                    gn = math.hypot(gx, gy)
+                    if gn > 1e-6:
+                        half = math.degrees(math.asin(min(1.0, (P(kw.params, "width") or 0) / 2 / tgt[2]))) + 8.0
+                        ann.gap = (gx / gn, gy / gn, half)
+            self.add(ann)
         # positions from the datum corner
         self._positions(view, [q for q in pos_pts if "x" not in (q[4] if len(q) > 4 else ())], "x", x0)
         self._positions(view, [q for q in pos_pts if "y" not in (q[4] if len(q) > 4 else ())], "y", y0)
@@ -907,6 +919,11 @@ class Builder:
     def _special_slot_lines(self, ft: Feature) -> list[list] | None:
         p = ft.params
         fid = (ft.id,)
+        if P(p, "groove") and getattr(self, "groove_detail", None) == ft.id and self._groove_detail_dims(ft):
+            # width and depth where they can be read: in the enlarged detail
+            return [["FACE GROOVE ID ", Val(P(p, "inner_diameter"), feature_ids=fid, prefix=DIA),
+                     " OD (", Val(P(p, "outer_diameter"), feature_ids=fid, prefix=DIA, ref=True), ")"],
+                    ["SEE DETAIL"]]
         if P(p, "groove"):
             # ID, width and depth define it; the OD is their sum: a reference
             return [["FACE GROOVE ID ", Val(P(p, "inner_diameter"), feature_ids=fid, prefix=DIA),
@@ -927,6 +944,49 @@ class Builder:
         if P(p, "full_radius"):
             return None
         return None
+
+    def _groove_geom(self, ft: Feature):
+        """(face x, floor x, inner y, outer y) of a face groove in the front view."""
+        f = self.views["front"]
+        b = f.bbox
+        ya = (b[1] + b[3]) / 2
+        yi = ya + (P(ft.params, "inner_diameter") or 0) / 2
+        yo = ya + (P(ft.params, "outer_diameter") or 0) / 2
+        dep = P(ft.params, "depth") or 0
+        px, _ = f.project(_vec(ft.location))
+        segs = list(f.lines_v) + [(a[0], a[1], c[0], c[1]) for pl in f.hidden for a, c in zip(pl, pl[1:])]
+        # the groove's circular edges seen edge-on: lines reaching yi and yo at the face
+        # and at the floor, a depth apart; the face also carries the face line beyond yo
+        def reach(x, y):
+            return any(abs(x1 - x2) < 1e-6 and abs(x1 - x) < 0.02 and abs(max(y1, y2) - y) < 0.05
+                       for x1, y1, x2, y2 in segs)
+
+        def beyond(x):
+            return any(abs(x1 - x2) < 1e-6 and abs(x1 - x) < 0.02 and max(y1, y2) > yo + 0.5
+                       for x1, y1, x2, y2 in segs)
+
+        xs = sorted({round(x1, 3) for x1, y1, x2, y2 in segs if abs(x1 - x2) < 1e-6 and abs(x1 - px) <= dep + 0.5})
+        for a in xs:
+            for c in xs:
+                if abs(abs(a - c) - dep) < 0.02 and reach(a, yi) and reach(a, yo) and reach(c, yi)                         and reach(c, yo) and beyond(a) and not beyond(c):
+                    return (a, c, yi, yo)
+        return None
+
+    def _groove_detail_dims(self, ft: Feature) -> bool:
+        if getattr(self, "groove_geom", None) is not None:
+            return True  # already dimensioned
+        g = self._groove_geom(ft)
+        if g is None:
+            return False
+        fx, fl, yi, yo = g
+        self.groove_geom = g
+        fid = (ft.id,)
+        out = -1.0 if fl > fx else 1.0  # away from the material, outside the face
+        self.add(Ann(self.nid("D"), "linear", "detail", [[Val(P(ft.params, "width"), feature_ids=fid)]],
+                     orient="v", side="left" if out < 0 else "right", p1=(fx, yi), p2=(fx, yo), rank=1))
+        self.add(Ann(self.nid("D"), "linear", "detail", [[Val(P(ft.params, "depth"), feature_ids=fid)]],
+                     orient="h", side="top", p1=(fx, yo + 0.6), p2=(fl, yo), rank=1))
+        return True
 
     def _groove_in_section(self, ft: Feature) -> bool:
         """A face groove is called out where the section shows it: a leader to its floor."""
@@ -1072,12 +1132,19 @@ class Builder:
                      p1=(x_from, y_edge), p2=(px, py), rank=1))
 
     def _side_centerline(self, ft: Feature) -> None:
+        if ft.kind == FeatureKind.slot and P(ft.params, "keyway"):
+            return  # a keyway runs along its shaft or bore: no centre line of its own
         ax = _vec(ft.axis)
         loc = _vec(ft.location)
         for name in ("front", "top", "right"):
             v = self.views.get(name)
             if v is None or v.looks_along(ax) or abs(float(ax @ v.zdir)) > 1e-3:
                 continue
+            dep_sec = getattr(self, "section_depth", None)
+            if name == getattr(self, "section_view", None) and dep_sec is not None:
+                d = P(ft.params, "diameter", "dia", "drill_diameter", "thread_diameter", "major_diameter") or 0
+                if abs(float(loc @ np.asarray(v.zdir, dtype=float)) - dep_sec) > d / 2:
+                    continue  # the plane misses this hole: nothing of it is in the section
             p = v.project(loc)
             u = v.project_dir(ax)
             n = math.hypot(*u)
@@ -1255,6 +1322,8 @@ class Builder:
                     for _, q in items:
                         if not any(math.hypot(q[0] - u[0], q[1] - u[1]) < 0.05 for u in uniq):
                             uniq.append(q)
+                    if any(math.hypot(q[0] - uniq[0][0], q[1] - uniq[0][1]) > 15.0 for q in uniq[1:]):
+                        uniq = uniq[:1]  # far apart: one leader and the count, not a fan across the view
                     ln = [f"{len(items)}X " if len(uniq) < len(items) else "",
                           Val(key[1], feature_ids=ids, kind="edge"), " X ",
                           Val(key[2], unit="deg", feature_ids=ids, no_tol=True)]

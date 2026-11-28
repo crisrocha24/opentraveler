@@ -45,6 +45,10 @@ class Surface:
                         self._leader((s[1] + 0.25 * (s[2] - s[1]), self.g._axis_y() + s[3]), ra)
                         done = True
             return done
+        if "groove" in w and getattr(self.b, "groove_geom", None) is not None:
+            fx, fl, yi, yo = self.b.groove_geom
+            self._leader((fl, (yi + yo) / 2), ra, view="detail")
+            return True
         if "groove" in w:
             for a in self.b.anns:
                 if a.kind == "callout" and any("GROOVE" in str(p) for ln in a.lines for p in ln):
@@ -52,7 +56,7 @@ class Surface:
                     return True
             return False
         if any(k in w for k in ("device face", "pad", "underside", "bottom face", "base face", "mounting face")):
-            pt = self.g._face_point(True, frac=0.7)  # clear of the flatness frame's leader
+            pt = self.g._face_point(True, rank=1)  # the other stretch of the face: clear of the flatness leader
             if pt is None:
                 return False
             self._leader(pt, ra)

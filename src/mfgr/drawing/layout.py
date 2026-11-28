@@ -69,6 +69,48 @@ class Placed:
     balloons: list[tuple[int, float, float]] = field(default_factory=list)  # number, cx, cy
 
 
+def clip_circle(pts, c, R):
+    """Runs of a polyline inside the circle (c, R)."""
+    out, cur = [], []
+
+    def inside(p):
+        return math.hypot(p[0] - c[0], p[1] - c[1]) <= R
+
+    def cross(a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        fx, fy = a[0] - c[0], a[1] - c[1]
+        A = dx * dx + dy * dy
+        B = 2 * (fx * dx + fy * dy)
+        C = fx * fx + fy * fy - R * R
+        disc = B * B - 4 * A * C
+        if A < 1e-18 or disc < 0:
+            return []
+        sq = math.sqrt(disc)
+        return sorted(t for t in ((-B - sq) / (2 * A), (-B + sq) / (2 * A)) if 0.0 <= t <= 1.0)
+
+    for a, b in zip(pts, pts[1:]):
+        ia, ib = inside(a), inside(b)
+        ts = cross(a, b)
+        P = [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) for t in ts]
+        if ia and ib:
+            if not cur:
+                cur = [a]
+            cur.append(b)
+        elif ia and not ib:
+            if not cur:
+                cur = [a]
+            cur.append(P[-1] if P else b)
+            out.append(cur)
+            cur = []
+        elif ib and not ia:
+            cur = [P[0] if P else a, b]
+        elif len(P) == 2:
+            out.append([P[0], P[1]])
+    if len(cur) >= 2:
+        out.append(cur)
+    return [r for r in out if len(r) >= 2]
+
+
 class Layout:
     def __init__(self, sheet: Sheet, frame: Rect, keepouts: list[Rect], balloon_no: dict[str, int]):
         self.sheet = sheet
@@ -147,6 +189,17 @@ class Layout:
     # ---------- views ----------
     def draw_view(self, v: View, hidden: bool = True) -> None:
         own = f"view:{v.name}"
+        clip = getattr(v, "clip", None)
+        if clip is not None:
+            # an enlarged detail: the parent's lines inside the detail circle, and the circle
+            c = v.s(clip[0], clip[1])
+            R = clip[2] * v.scale
+            for pl in v.visible:
+                for run in clip_circle([v.s(*p) for p in pl], c, R):
+                    self.sheet.add(Poly(run, layer=VISIBLE, style="visible", owner=own))
+            self.sheet.add(Circle(c[0], c[1], R, layer=VISIBLE, style="thin", owner=own))
+            self.rects.append((v.sheet_rect(), own))
+            return
         for pl in v.visible:
             self.sheet.add(Poly([v.s(*p) for p in pl], layer=VISIBLE, style="visible", owner=own))
         if hidden:
@@ -159,9 +212,15 @@ class Layout:
         from .section import hatch_lines
 
         own = f"view:{v.name}"
+        clip = getattr(v, "clip", None)
         for loops in v.hatch:
             sl = [[v.s(*p) for p in lp] for lp in loops]
             for x1, y1, x2, y2 in hatch_lines(sl, pitch):
+                if clip is not None:
+                    for run in clip_circle([(x1, y1), (x2, y2)], v.s(clip[0], clip[1]), clip[2] * v.scale):
+                        self.sheet.add(Line(run[0][0], run[0][1], run[-1][0], run[-1][1], layer=VISIBLE,
+                                            style="thin", owner=own))
+                    continue
                 self.sheet.add(Line(x1, y1, x2, y2, layer=VISIBLE, style="thin", owner=own))
 
     def cutting_plane(self, v: View) -> None:
@@ -196,9 +255,9 @@ class Layout:
                     spots.append((ax + dx * back + tx * sgn * k, ay + dy * back + ty * sgn * k))
             # close to the arrow first (it must read as the arrow's letter), tighter
             # clearance before going further out
-            tries = [(p, 0.8) for p in spots[:13]] + [(p, 0.2) for p in spots[:13]] + [(p, 0.8) for p in spots[13:]]
-            for (lx, ly), pad in tries:
-                t = Text(lx, ly, letter, 5.0, anchor="middle", owner=own, kind="label")
+            tries = [(p, 0.8, 5.0) for p in spots[:13]] + [(p, 0.2, 5.0) for p in spots[:13]] +                 [(p, 0.2, 3.5) for p in spots[:13]] + [(p, 0.8, 5.0) for p in spots[13:]]
+            for (lx, ly), pad, sz in tries:
+                t = Text(lx, ly, letter, sz, anchor="middle", owner=own, kind="label")
                 if self.free(t.bbox(), pad=pad):
                     break
             self.text(t)
@@ -206,7 +265,7 @@ class Layout:
     def section_label(self, v: View, below: float) -> None:
         """'SECTION A-A' centred under the view, at the first clear height."""
         x0, y0, x1, y1 = v.sheet_rect()
-        s = f"SECTION {v.section}-{v.section}"
+        s = getattr(v, "label", None) or f"SECTION {v.section}-{v.section}"
         w = text_width(s, 3.5)
         cx = (x0 + x1) / 2
         y = y0 - below
@@ -598,8 +657,11 @@ class Layout:
         passes = [(True, self.ANGLES), (True, self.FINE_ANGLES), (False, self.ANGLES), (False, self.FINE_ANGLES)]
         for strict, angles in passes:
             for d in [4 + 3 * k for k in range(45)]:
+                gap = getattr(a, "gap", None)
                 for ang in angles:
                     ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+                    if gap is not None and ux * gap[0] + uy * gap[1] > math.cos(math.radians(gap[2])):
+                        continue  # into the keyway's gap in the circle
                     tip = (cx + r * ux, cy + r * uy)
                     el = (cx + (r + d) * ux, cy + (r + d) * uy)
                     if vr[0] - 2 < el[0] < vr[2] + 2 and vr[1] - 2 < el[1] < vr[3] + 2:

@@ -18,7 +18,7 @@ from .engineer import engineer_dims
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
 from .fmt import general_block_lines, num, tol_suffix
 from .layout import BALLOON_R, Layout, notes_height
-from .sheet import SYMBOLS, Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
+from .sheet import SYMBOLS, Circle, Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
 from .gdt import apply_gdt
 from .surface import apply_surface
@@ -88,6 +88,38 @@ class Attempt:
         self.iso_scale = scale
 
 
+def _add_detail(views, names, b, part_notes, sp) -> None:
+    """DETAIL x of the face groove: the sectioned front view inside a circle, enlarged."""
+    import copy
+
+    fx, fl, yi, yo = b.groove_geom
+    f = views["front"]
+    d = copy.copy(f)
+    d.name = "detail"
+    cx, cy = (fx + fl) / 2, (yi + yo) / 2
+    R = max(abs(fl - fx), yo - yi) / 2 + 1.8
+    d.clip = (cx, cy, R)
+    d.bbox = (cx - R, cy - R, cx + R, cy + R)
+    d.visible, d.hatch, d.lines_v, d.circles = list(f.visible), list(f.hatch), list(f.lines_v), []
+    d.hidden, d.cut_plane, d.section = [], None, None
+    d.extra_cuts = []
+    taken = set("IOQ")
+    if sp is not None:
+        taken.add("A")
+    for n in part_notes:
+        m = re.match(r"^\s*datums?\s+([A-Z](?:\s*(?:,|and)\s*[A-Z])*)\s*=", n, re.I)
+        if m:
+            taken |= set(re.findall(r"[A-Z]", m.group(1)))
+    taken |= {views[n].section for n in names if views[n].section}
+    d.letter = next(ch for ch in "ABCDEFGHJKLMNPRSTUVWXYZ" if ch not in taken)
+    d.parent = "front"
+    d.own_scale_for = lambda s: max([c for c in SCALES if c * 2 * R <= 80.0 and c >= 2 * s] or [2 * s])
+    views["detail"] = d
+    names.append("detail")
+    for a in b.anns:  # the callout names its detail
+        a.lines = [[f"SEE DETAIL {d.letter}" if p == "SEE DETAIL" else p for p in ln] for ln in a.lines]
+
+
 def _place_removed(views, secs: list[str], env: dict, frame, tb, s: float, at) -> None:
     """Removed sections in a row under the principal views (room for a dimension above
     each and the label below), else beside the end view."""
@@ -97,29 +129,38 @@ def _place_removed(views, secs: list[str], env: dict, frame, tb, s: float, at) -
         return rects_overlap(r, rect_inflate(tb, 3.0)) or r[0] < frame[0] + 4 or r[1] < frame[1] + 4 \
             or r[2] > frame[2] - 4 or r[3] > frame[3] - 4 or any(rects_overlap(r, e) for e in env.values())
     gap = 45.0
+    for n in secs:
+        f = getattr(views[n], "own_scale_for", None)
+        views[n].own_scale = f(s) if f else s
+        if f:
+            views[n].label = f"DETAIL {views[n].letter}  SCALE {scale_text(views[n].own_scale)}"
     tops = min(e[1] for e in env.values()) - VIEW_GAP - 14.0
     x = env["front"][0] + 20.0
     rows = [(x, tops, "below")]
+    hmax = max(views[n].size[1] * views[n].own_scale for n in secs)
+    # beside the end view: low first (above the title block), leaving the top to the pictorial
+    rows.append((env["right"][2] + VIEW_GAP + 20.0, tb[3] + 8.0 + hmax + 14.0, "beside-low"))
     rows.append((env["right"][2] + VIEW_GAP + 20.0, env["front"][3] - 14.0, "beside"))
     for x, top, _ in rows:
         ok, xs = True, []
         for n in secs:
             w, h = views[n].size
-            r = (x - 6, top - h * s - 14, x + w * s + 6, top + 14)
+            sc = views[n].own_scale
+            r = (x - 6, top - h * sc - 14, x + w * sc + 6, top + 14)
             if hits(r):
                 ok = False
                 break
-            xs.append((n, x, top - h * s))
-            x += w * s + gap
+            xs.append((n, x, top - h * sc))
+            x += w * sc + gap
         if ok:
             for n, ox, oy in xs:
-                views[n].scale, views[n].ox, views[n].oy = s, ox, oy
+                views[n].scale, views[n].ox, views[n].oy = views[n].own_scale, ox, oy
             return
     at.problems.append("no room for the removed sections")
     x = frame[0] + 10
     for n in secs:
-        views[n].scale, views[n].ox, views[n].oy = s, x, frame[1] + 20
-        x += views[n].size[0] * s + gap
+        views[n].scale, views[n].ox, views[n].oy = views[n].own_scale, x, frame[1] + 20
+        x += views[n].size[0] * views[n].own_scale + gap
 
 
 def _group(anns: list[Ann], view: str, kind: str, side: str | None = None) -> list[Ann]:
@@ -244,6 +285,14 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     # (full scale only on a sheet that would otherwise be mostly empty)
     for cand in [c for c in SCALES if c <= s * iso_max + 1e-9]:
         for rg in regions:
+            # clear of removed sections and details already placed
+            secs_r = [rect_inflate(views[n].sheet_rect(), 12.0) for n in names
+                      if n not in pos and rects_overlap(views[n].sheet_rect(), rg)]
+            if secs_r:
+                y_above = max(r[3] for r in secs_r)
+                if y_above >= rg[3] - 10:
+                    continue
+                rg = (rg[0], max(rg[1], y_above), rg[2], rg[3])  # above the detail
             if iw * cand <= rg[2] - rg[0] and ih * cand <= rg[3] - rg[1]:
                 iso_s, reg = cand, rg
                 break
@@ -291,6 +340,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             if c is not None:
                 b.centermarks.append((vname, cx, cy, c.r))
     for vname, cx, cy, rr in b.centermarks:
+        v = views.get(vname)
+        if v is not None and v.hatch and not any(math.hypot(k.cx - cx, k.cy - cy) < 0.05 for k in v.circles):
+            continue  # marked on the unsectioned view; the cut took that feature away
         if vname in names:
             lay.centermark(views[vname], cx, cy, rr)
     for vname, p, q in b.centerlines:
@@ -316,8 +368,21 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
             lay.cutting_plane(views[vname])
             views[vname].cut_plane = keep
     for vname in names:
-        if views[vname].section:
+        if views[vname].section or getattr(views[vname], "label", None):
             lay.section_label(views[vname], 6.0)
+        if getattr(views[vname], "parent", None) in views:
+            # the detail's circle and letter on the parent view
+            dv, pv = views[vname], views[views[vname].parent]
+            cx, cy, R = dv.clip
+            c = pv.s(cx, cy)
+            lay.sheet.add(Circle(c[0], c[1], R * pv.scale, layer="DIMS", style="thin", owner=f"det:{vname}"))
+            for ang in (135, 45, 225, 315, 90, 180):
+                lx = c[0] + (R * pv.scale + 4.0) * math.cos(math.radians(ang))
+                ly = c[1] + (R * pv.scale + 4.0) * math.sin(math.radians(ang))
+                t = Text(lx, ly - 1.75, dv.letter, 5.0, anchor="middle", owner=f"det:{vname}", kind="label")
+                if lay.free(t.bbox(), pad=0.6):
+                    break
+            lay.text(t)
     # notes block: first free spot
     nsz = 3.5  # cap height 2.5 mm
     placed = None
@@ -582,6 +647,11 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     sp = plan_section(shape, geo, views, orient, names)
     if sp is not None and sp[2] in names:
         b.section_view = sp[0]  # its hidden internal edges will be visible cut edges
+        b.section_depth = sp[1]
+        if orient.family == "rotational":
+            g = next((x for x in geo.features if x.kind == FeatureKind.slot and x.params.get("groove")), None)
+            if g is not None:
+                b.groove_detail = g.id  # a face groove is dimensioned in an enlarged detail
     # removed sections across a turned part (keyseat depth, across flats)
     # section letters never repeat a datum letter (or I, O, Q: Y14.3)
     taken = set("IOQ")
@@ -641,6 +711,9 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
             apply_section(shape, views, orient, sp)
         except Exception as e:  # pragma: no cover - reported, never silent
             reasons.append(f"section view failed: {e}")
+
+    if getattr(b, "groove_geom", None) is not None:
+        _add_detail(views, names, b, part_notes, sp)
 
     # over-dimensioning: a full chain plus the overall -> drop one unbound chain link,
     # or show the overall as reference.
@@ -741,6 +814,17 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
             fits = _check_fits(at.sheet, fr)
             score = len(ov) + len(fits) + len(at.problems)
             at.overlaps, at.fits = ov, fits
+            if score and any("notes" in p or "isometric" in p for p in at.problems):
+                # a crowded sheet: a smaller pictorial (it is only a reference) may free the room
+                for im in (0.2, 0.1):
+                    at3 = _render(part, size, views, b, notes, balloon_no, s, names, iso_max=im)
+                    ov3, fits3 = _check_overlaps(at3.sheet, fr, tbr), _check_fits(at3.sheet, fr)
+                    sc3 = len(ov3) + len(fits3) + len(at3.problems)
+                    if sc3 < score:
+                        at, ov, fits, score = at3, ov3, fits3, sc3
+                        at.overlaps, at.fits = ov, fits
+                    if score == 0:
+                        break
             fill = sheet_fill(at.sheet, fr, tbr) if score == 0 else None
             attempts.append({"sheet": size, "scale": s, "problems": at.problems, "overlaps": ov[:10],
                              "fits": fits[:10], "fill": fill})

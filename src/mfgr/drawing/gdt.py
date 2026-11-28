@@ -173,21 +173,51 @@ class Gdt:
                 y = (max(best[2], ya + go) + best[3]) / 2
         return (best[1], y)
 
-    def _face_point(self, low: bool, frac: float = 0.25):
-        """A point on the longest visible horizontal edge at the top (or bottom) of the
-        front view: the face the tolerance controls, seen edge-on."""
+    def _face_point(self, low: bool, frac: float = 0.5, rank: int = 0):
+        """A point on the face the tolerance controls, seen edge-on in the front view: the
+        middle of the `rank`-th longest visible stretch of the top (or bottom) line, so a
+        leader never ends at a pocket or step edge."""
         f = self._front()
         bb = f.bbox
         y = bb[1] if low else bb[3]
-        best = None
-        for x1, y1, x2, y2 in f.lines_v:
-            if abs(y1 - y) < 1e-3 and abs(y2 - y) < 1e-3:
-                L = abs(x2 - x1)
-                if best is None or L > best[0]:
-                    best = (L, min(x1, x2), max(x1, x2))
-        if best is None:
+        ivs = sorted((min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in f.lines_v
+                     if abs(y1 - y) < 1e-3 and abs(y2 - y) < 1e-3 and abs(x2 - x1) > 1e-3)
+        merged = []
+        for a, c in ivs:
+            if merged and a <= merged[-1][1] + 1e-3:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], c))
+            else:
+                merged.append((a, c))
+        if not merged:
             return None
-        return (best[1] + frac * (best[2] - best[1]), y)
+        # a recess in the face (a pocket seen edge-on, hidden) breaks the stretch: the
+        # face is only where the material is
+        hs = [(a, c) for pl in f.hidden for a, c in zip(pl, pl[1:])]
+        cuts = sorted({round(a[0], 3) for a, c in hs if abs(a[0] - c[0]) < 1e-6
+                       and min(abs(a[1] - y), abs(c[1] - y)) < 1e-3})
+        recess = [(min(a[0], c[0]), max(a[0], c[0])) for a, c in hs if abs(a[1] - c[1]) < 1e-6
+                  and 1e-3 < abs(a[1] - y) < 3.0]
+        pieces = []
+        for a, c in merged:
+            xs = [a] + [x for x in cuts if a + 1e-3 < x < c - 1e-3] + [c]
+            for p0, p1 in zip(xs, xs[1:]):
+                m = (p0 + p1) / 2
+                if not any(r0 - 1e-3 <= m <= r1 + 1e-3 for r0, r1 in recess):
+                    pieces.append((p0, p1))
+        merged = pieces or merged
+        # the body's face, not a lug standing out of it
+        try:
+            from mfgr.inspection.plan import body_datums
+            lo, hi = body_datums(self.geo)
+            j = int(np.argmax(np.abs(f.xdir)))
+            b0, b1 = sorted((lo[j] * f.xdir[j], hi[j] * f.xdir[j]))
+            body = [(max(a, b0), min(c, b1)) for a, c in merged if min(c, b1) - max(a, b0) > 1.0]
+            merged = body or merged
+        except Exception:
+            pass
+        merged.sort(key=lambda iv: -(iv[1] - iv[0]))
+        a, c = merged[min(rank, len(merged) - 1)]
+        return (a + frac * (c - a), y)
 
     def _journal_size_callout(self, ft):
         """The diameter callout of journal `ft` (its size characteristic is bound to it)."""
@@ -474,7 +504,20 @@ class Gdt:
             if not segs:
                 continue
             s = max(segs, key=lambda q: abs(q[3 - k] - q[1 - k]))
-            pt = ((s[0] + s[2]) / 2, (s[1] + s[3]) / 2)
+            # along the face, clear of the other axis' ordinate extension lines (the
+            # triangle on one of them would name the plane at that ordinate instead)
+            j2 = 1 - k
+            lo2, hi2 = sorted((s[j2], s[j2 + 2]))
+            taken = [q.p1[j2] for q in self.b.anns if q.kind == "ordinate" and q.view == o.view
+                     and q.axis != o.axis and q.p1 is not None]
+            best_t, best_d = 0.5, -1.0
+            for t in (0.5, 0.4, 0.6, 0.3, 0.7, 0.25, 0.75):
+                c2 = lo2 + t * (hi2 - lo2)
+                dmin = min((abs(c2 - y) for y in taken), default=1e9)
+                if dmin > best_d + 1e-6:
+                    best_t, best_d = t, dmin
+            c2 = lo2 + best_t * (hi2 - lo2)
+            pt = (o.datum, c2) if k == 0 else (c2, o.datum)
             a = Ann(self.b.nid("G"), "callout", o.view, [[DatumBox(0.0, unit="gdt", letter=next(free))]],
                     target=pt, target_r=0.0, edge_snap=False)
             a.notes.append("datum-tip")
