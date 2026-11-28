@@ -40,7 +40,9 @@ log() { printf '[mfgr-carbon %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { log "ERROR: $*"; exit 1; }
 
 # ---- preflight: shared machine, so check headroom before anything heavy ----
-need_gb=6; [ "$TIER" = full ] && need_gb=20
+need_gb=6
+# Building the ERP image is what needs the room; with it already built, the DB-tier margin is enough.
+if [ "$TIER" = full ] && ! docker image inspect "$CARBON_IMAGE_ERP" >/dev/null 2>&1; then need_gb=20; fi
 free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
 [ "$free_gb" -ge "$need_gb" ] || die "only ${free_gb} GB free in WSL, tier '$TIER' needs ${need_gb} GB"
 # Docker Desktop's images live on the Windows C: drive; check it too when visible.
