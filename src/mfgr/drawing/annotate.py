@@ -716,6 +716,9 @@ class Builder:
 
     def _pattern_lines(self, view: View, pat, g: list[Feature], pos_pts) -> list[list]:
         ids = tuple(ft.id for ft in g)
+        if pat.kind == "grid":
+            return [[("STAGGERED 60° " if pat.hexagonal else "SQUARE GRID ") + "ON ", Val(pat.pitch, feature_ids=ids),
+                     " PITCH"]]
         if pat.kind == "linear":
             out = [["ON ", Val(pat.pitch, feature_ids=ids), " PITCH"]]
             g0 = g[0]

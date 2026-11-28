@@ -166,8 +166,8 @@ def _pattern_drafts(p: Pattern, geo: PartGeometry) -> list[_Draft]:
     out = []
     for d in _feature_drafts(f, geo):
         if d.char_type == "position":
-            if p.kind == "linear":
-                d.description += " (first of row)"
+            if p.kind in ("linear", "grid"):
+                d.description += " (first of row)" if p.kind == "linear" else " (first of field)"
                 out.append(d)
             continue
         d.description += tag

@@ -8,7 +8,7 @@ edge to a hidden one).
 
 from __future__ import annotations
 
-from .annotate import Ann, Builder, Val, is_note_characteristic
+from .annotate import DIA, Ann, Builder, Val, is_note_characteristic
 from .views import View
 
 TOL = 0.01
@@ -38,6 +38,9 @@ def engineer_dims(b: Builder, chars: list, names: list[str]) -> list:
         a = _find(b, c.nominal, names)
         if a is None:
             continue
+        d = c.description.lower()
+        if any(w in d for w in ("dia", "bore", "journal", "spigot")) and "distance" not in d:
+            a.values()[0].prefix = DIA  # a bore seen side-on: its silhouette edges are a diameter
         a.values()[0].chars.append(c)
         b.add(a)
         placed.append(c)

@@ -181,8 +181,10 @@ class Layout:
             self.segs.append(((ox, oy, ax, ay), own))
             self.sheet.add(arrowhead((ax, ay), (dx, dy), own, length=ARROW, width=1.0))
             # the letter beyond the arrow tip, or beside the arrow when that is taken
-            spots = [(ax + dx * 3.5, ay + dy * 3.5), (ax - dx * 3.0 + tx * sgn * 4.0, ay - dy * 3.0 + ty * sgn * 4.0),
-                     (ax + dx * 3.5 + tx * sgn * 4.0, ay + dy * 3.5 + ty * sgn * 4.0)]
+            spots = [(ax + dx * 3.5, ay + dy * 3.5)]
+            for k in (4.0, 7.0, 10.0, 14.0):
+                for back in (3.5, -3.0, 8.0):
+                    spots.append((ax + dx * back + tx * sgn * k, ay + dy * back + ty * sgn * k))
             for lx, ly in spots:
                 t = Text(lx, ly, letter, 5.0, anchor="middle", owner=own, kind="label")
                 if self.free(t.bbox(), pad=0.8):

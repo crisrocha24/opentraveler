@@ -23,7 +23,7 @@ ANG_TOL = 0.2  # deg
 
 @dataclass
 class Pattern:
-    kind: str  # "circular" | "linear"
+    kind: str  # "circular" | "linear" | "grid"
     members: list[Feature]  # in pattern order (by angle, or along the pitch)
     axis: np.ndarray  # member axis (unit)
     center: np.ndarray | None = None  # circular: the circle centre (3D)
@@ -32,6 +32,7 @@ class Pattern:
     start_deg: float = 0.0  # circular: angle of the first member in the plane frame
     pitch: float = 0.0  # linear: spacing
     direction: np.ndarray | None = None  # linear: unit direction of the row
+    hexagonal: bool = False  # grid: staggered (60 deg) rather than square
 
     @property
     def ids(self) -> list[str]:
@@ -86,6 +87,10 @@ def find_patterns(features: list[Feature], min_linear: int = 3) -> list[Pattern]
         u, v = _frame(ax)
         pts = np.array([[_vec(f.location) @ u, _vec(f.location) @ v] for f in fs])
         level = float(np.mean([_vec(f.location) @ ax for f in fs]))
+        grid = _grid(fs, pts, ax)
+        if grid is not None:
+            out.append(grid)  # a vent or hole field: one size, one pitch
+            continue
         bores = [np.array([loc @ u, loc @ v]) for loc, cax in centres if abs(abs(float(cax @ ax)) - 1.0) < 1e-3]
         bores = [c for c in bores if np.min(np.hypot(*(pts - c).T)) > 1.0]  # not a member itself
         for p in _circular(fs, pts, ax, u, v, level, bores):
@@ -181,3 +186,32 @@ def _linear(fs, pts, ax, u, v, min_n) -> Pattern | None:
         return None
     direction = u if k == 0 else v
     return Pattern("linear", [fs[i] for i in order], ax, pitch=round(float(steps.mean()), 3), direction=direction)
+
+
+def _grid(fs, pts, ax, min_n: int = 7) -> Pattern | None:
+    """A field of identical features at one nearest-neighbour pitch (a vent grille):
+    square or staggered at 60 degrees."""
+    n = len(fs)
+    if n < min_n or fs[0].kind in (K.slot, K.pocket):
+        return None
+    d = np.hypot(pts[:, None, 0] - pts[None, :, 0], pts[:, None, 1] - pts[None, :, 1])
+    np.fill_diagonal(d, np.inf)
+    nn = d.min(axis=1)
+    pitch = float(np.median(nn))
+    if pitch < 1.0 or np.max(np.abs(nn - pitch)) > TOL:
+        return None
+    # every member has at least two neighbours at the pitch (a field, not a scatter)
+    if np.min(np.sum(np.abs(d - pitch) < TOL, axis=1)) < 2:
+        return None
+    hexa = False
+    for i in range(n):
+        js = np.where(np.abs(d[i] - pitch) < TOL)[0]
+        for a_ in js:
+            for b_ in js:
+                if a_ < b_:
+                    va, vb = pts[a_] - pts[i], pts[b_] - pts[i]
+                    cosang = float(va @ vb) / (pitch * pitch)
+                    if abs(cosang - 0.5) < 0.01:
+                        hexa = True
+    order = np.lexsort((pts[:, 0], pts[:, 1]))
+    return Pattern("grid", [fs[i] for i in order], ax, pitch=round(pitch, 3), hexagonal=hexa)
