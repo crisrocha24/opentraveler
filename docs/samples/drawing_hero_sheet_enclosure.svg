@@ -2590,6 +2590,10 @@
 <line x1="430.840" y1="347.726" x2="430.840" y2="341.226" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="208.840" y1="347.726" x2="208.840" y2="341.226" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="338.840" y1="347.726" x2="338.840" y2="341.226" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
+<polyline points="186.470,210.877 186.461,210.390 186.435,209.904 186.391,209.420 186.331,208.937 186.253,208.456 186.158,207.979 186.046,207.506 185.917,207.036 185.772,206.572 185.610,206.113 185.432,205.661 185.238,205.214 185.028,204.775 184.802,204.344 184.561,203.922 184.306,203.508 184.035,203.103 183.751,202.708 183.452,202.324 183.140,201.951 182.815,201.589 182.477,201.239" stroke-width="0.25"/>
+<polygon points="186.470,210.877 186.916,207.868 185.916,207.886" stroke-width="0.25" fill="#111111"/>
+<polygon points="182.477,201.239 184.201,203.745 184.920,203.050" stroke-width="0.25" fill="#111111"/>
+<line x1="188.841" y1="194.875" x2="181.063" y2="202.653" stroke-width="0.25"/>
 <circle cx="172.840" cy="210.877" r="22.630" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="114.340" y1="345.226" x2="98.953" y2="345.226" stroke-width="0.25"/>
 <line x1="114.340" y1="295.226" x2="98.953" y2="295.226" stroke-width="0.25"/>
@@ -2672,9 +2676,9 @@
 <line x1="190.482" y1="195.316" x2="234.914" y2="207.222" stroke-width="0.25"/>
 <line x1="234.914" y1="207.222" x2="238.914" y2="207.222" stroke-width="0.25"/>
 <polygon points="190.482,195.316 193.250,196.576 193.509,195.610" stroke-width="0.25" fill="#111111"/>
-<line x1="188.861" y1="203.627" x2="236.492" y2="231.127" stroke-width="0.25"/>
-<line x1="236.492" y1="231.127" x2="240.492" y2="231.127" stroke-width="0.25"/>
-<polygon points="188.861,203.627 191.209,205.560 191.709,204.693" stroke-width="0.25" fill="#111111"/>
+<line x1="186.611" y1="204.558" x2="168.494" y2="272.173" stroke-width="0.25"/>
+<line x1="168.494" y1="272.173" x2="164.494" y2="272.173" stroke-width="0.25"/>
+<polygon points="186.611,204.558 185.352,207.327 186.318,207.586" stroke-width="0.25" fill="#111111"/>
 <line x1="227.667" y1="79.822" x2="236.327" y2="74.822" stroke-width="0.25"/>
 <line x1="236.327" y1="74.822" x2="240.327" y2="74.822" stroke-width="0.25"/>
 <polygon points="227.667,79.822 230.515,78.755 230.015,77.888" stroke-width="0.25" fill="#111111"/>
@@ -2733,8 +2737,8 @@
 <g class="balloon" data-balloon="48-49" data-characteristic-id="C030 C031"><polygon points="255.206,204.472 256.189,204.343 257.106,203.963 257.893,203.359 258.497,202.572 258.876,201.656 259.006,200.672 258.876,199.689 258.497,198.772 257.893,197.985 257.106,197.381 256.189,197.002 255.206,196.872 248.156,196.872 247.173,197.002 246.256,197.381 245.469,197.985 244.866,198.772 244.486,199.689 244.356,200.672 244.486,201.656 244.866,202.572 245.469,203.359 246.256,203.963 247.173,204.343 248.156,204.472" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="247.206" y="201.722" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">48-49</text>
 </g>
-<g class="balloon" data-balloon="50-51" data-characteristic-id="C023 C026"><polygon points="256.298,228.377 257.281,228.247 258.198,227.867 258.985,227.264 259.589,226.477 259.968,225.560 260.098,224.577 259.968,223.593 259.589,222.677 258.985,221.889 258.198,221.286 257.281,220.906 256.298,220.776 249.248,220.776 248.265,220.906 247.348,221.286 246.561,221.889 245.957,222.677 245.578,223.593 245.448,224.577 245.578,225.560 245.957,226.477 246.561,227.264 247.348,227.867 248.265,228.247 249.248,228.377" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
-<text x="248.298" y="225.627" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">50-51</text>
+<g class="balloon" data-balloon="50-51" data-characteristic-id="C023 C026"><polygon points="155.738,269.423 156.722,269.294 157.638,268.914 158.425,268.310 159.029,267.523 159.409,266.607 159.538,265.623 159.409,264.640 159.029,263.723 158.425,262.936 157.638,262.332 156.722,261.953 155.738,261.823 148.689,261.823 147.705,261.953 146.789,262.332 146.002,262.936 145.398,263.723 145.018,264.640 144.889,265.623 145.018,266.607 145.398,267.523 146.002,268.310 146.789,268.914 147.705,269.294 148.689,269.423" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
+<text x="147.739" y="266.673" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">50-51</text>
 </g>
 <g class="balloon" data-balloon="40-47" data-characteristic-id="C005 C008 C011 C014 C035 C038 C041 C044"><polygon points="291.404,78.622 292.387,78.492 293.304,78.112 294.091,77.509 294.694,76.721 295.074,75.805 295.204,74.822 295.074,73.838 294.694,72.922 294.091,72.134 293.304,71.531 292.387,71.151 291.404,71.022 284.354,71.022 283.371,71.151 282.454,71.531 281.667,72.134 281.063,72.922 280.684,73.838 280.554,74.822 280.684,75.805 281.063,76.721 281.667,77.509 282.454,78.112 283.371,78.492 284.354,78.622" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="283.404" y="75.872" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">40-47</text>
@@ -2775,6 +2779,7 @@
 <text x="430.000" y="415.940" font-size="1.80" xml:space="preserve">CHECKED</text>
 <text x="490.000" y="415.940" font-size="1.80" xml:space="preserve">APPROVED</text>
 <text x="368.507" y="196.061" font-size="3.50" xml:space="preserve">ISOMETRIC VIEW  SCALE 1:2</text>
+<text x="187.867" y="206.356" font-size="3.50" xml:space="preserve">45°</text>
 <text x="95.066" y="321.276" font-size="3.50" xml:space="preserve">50 ±0.3</text>
 <text x="165.980" y="286.277" font-size="3.50" xml:space="preserve">117 ±0.3</text>
 <text x="169.921" y="356.276" font-size="3.50" xml:space="preserve">120</text>
@@ -2799,9 +2804,8 @@
 <text x="242.821" y="287.851" font-size="3.50" xml:space="preserve">4X 90° BEND R1.5</text>
 <text x="239.914" y="208.272" font-size="3.50" xml:space="preserve">4X Ø3.4 THRU</text>
 <text x="239.914" y="213.697" font-size="3.50" xml:space="preserve">EQ SP ON Ø45.26 PCD</text>
-<text x="239.914" y="219.122" font-size="3.50" xml:space="preserve">45° FROM HORIZ CL</text>
-<text x="241.492" y="232.177" font-size="3.50" xml:space="preserve">37X Ø4 THRU</text>
-<text x="241.492" y="237.602" font-size="3.50" xml:space="preserve">STAGGERED 60° ON 5.5 PITCH</text>
+<text x="140.933" y="273.223" font-size="3.50" xml:space="preserve">37X Ø4 THRU</text>
+<text x="111.718" y="278.648" font-size="3.50" xml:space="preserve">STAGGERED 60° ON 5.5 PITCH</text>
 <text x="241.327" y="75.872" font-size="3.50" xml:space="preserve">8X Ø4.22 +0.08/0 THRU</text>
 <text x="233.426" y="56.340" font-size="3.50" xml:space="preserve">4X Ø5.4 +0.08/0 THRU</text>
 <text x="381.893" y="18.800" font-size="3.50" font-weight="bold" xml:space="preserve">NOTES:</text>

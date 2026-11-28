@@ -326,6 +326,12 @@
 <line x1="98.000" y1="185.500" x2="98.000" y2="161.297" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="184.000" y1="185.500" x2="184.000" y2="161.297" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="52.500" y1="198.800" x2="113.500" y2="198.800" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
+<line x1="94.000" y1="183.000" x2="94.000" y2="163.800" stroke-width="0.25"/>
+<line x1="102.000" y1="183.000" x2="102.000" y2="163.800" stroke-width="0.25"/>
+<polyline points="222.500,198.800 222.473,197.360 222.392,195.923 222.258,194.489 222.070,193.062 221.829,191.642 221.535,190.233 221.188,188.835 220.790,187.452 220.340,186.084 219.839,184.734 219.288,183.404 218.687,182.095 218.038,180.810 217.342,179.550" stroke-width="0.25"/>
+<polygon points="222.500,198.800 222.944,195.791 221.944,195.810" stroke-width="0.25" fill="#111111"/>
+<polygon points="217.342,179.550 218.356,182.418 219.231,181.934" stroke-width="0.25" fill="#111111"/>
+<line x1="225.136" y1="175.050" x2="215.610" y2="180.550" stroke-width="0.25"/>
 <circle cx="184.000" cy="198.800" r="47.500" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <circle cx="184.000" cy="198.800" r="47.500" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5" stroke-linecap="butt"/>
 <line x1="54.000" y1="137.300" x2="54.000" y2="126.800" stroke-width="0.25"/>
@@ -510,6 +516,7 @@
 <text x="430.000" y="415.940" font-size="1.80" xml:space="preserve">CHECKED</text>
 <text x="490.000" y="415.940" font-size="1.80" xml:space="preserve">APPROVED</text>
 <text x="391.193" y="202.172" font-size="3.50" xml:space="preserve">ISOMETRIC VIEW  SCALE 1:1</text>
+<text x="223.855" y="190.212" font-size="3.50" xml:space="preserve">30°</text>
 <text x="74.054" y="129.850" font-size="3.50" xml:space="preserve">44</text>
 <text x="62.500" y="269.850" font-size="3.50" xml:space="preserve">4</text>
 <text x="90.054" y="269.850" font-size="3.50" xml:space="preserve">40</text>
@@ -531,7 +538,6 @@
 <text x="127.000" y="277.862" font-size="3.50" xml:space="preserve">SEE DETAIL B</text>
 <text x="252.594" y="170.082" font-size="3.50" xml:space="preserve">2X M10X1.5-6H THRU</text>
 <text x="252.594" y="175.507" font-size="3.50" xml:space="preserve">ON Ø95 PCD</text>
-<text x="252.594" y="180.932" font-size="3.50" xml:space="preserve">30° FROM HORIZ CL</text>
 <text x="220.644" y="129.253" font-size="3.50" xml:space="preserve">6X Ø11 THRU</text>
 <text x="220.644" y="134.678" font-size="3.50" xml:space="preserve">EQ SP ON Ø95 ±0.1 PCD</text>
 <text x="257.098" y="218.097" font-size="3.50" xml:space="preserve">Ø25 H7 (+0.021/0) THRU</text>

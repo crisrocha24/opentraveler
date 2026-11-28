@@ -3,7 +3,7 @@
  "ready": false,
  "checks": {
   "all_characteristics_dimensioned": true,
-  "no_overlaps": true,
+  "no_overlaps": false,
   "fits_sheet": true,
   "views_present": true,
   "outputs_valid": true,
@@ -11,7 +11,10 @@
  },
  "reasons": [
   "O18: '138.076' has more than 2 decimals; not a design value (construction point or bounding box)",
-  "O34: '139.319' has more than 2 decimals; not a design value (construction point or bounding box)"
+  "O34: '139.319' has more than 2 decimals; not a design value (construction point or bounding box)",
+  "text '45\u00b0' is crossed by a line (cl:bottom)",
+  "text '45\u00b0' is crossed by a line (cl:right)",
+  "text '45\u00b0' is crossed by the right view"
  ],
  "scale": 0.5,
  "characteristics": 90,

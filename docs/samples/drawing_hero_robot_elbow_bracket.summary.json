@@ -3,7 +3,7 @@
  "ready": false,
  "checks": {
   "all_characteristics_dimensioned": true,
-  "no_overlaps": true,
+  "no_overlaps": false,
   "fits_sheet": true,
   "views_present": true,
   "outputs_valid": true,
@@ -18,9 +18,10 @@
   "O15: '144.436' has more than 2 decimals; not a design value (construction point or bounding box)",
   "O18: '18.015' has more than 2 decimals; not a design value (construction point or bounding box)",
   "O19: '23.806' has more than 2 decimals; not a design value (construction point or bounding box)",
-  "O21: '48.194' has more than 2 decimals; not a design value (construction point or bounding box)"
+  "O21: '48.194' has more than 2 decimals; not a design value (construction point or bounding box)",
+  "text '45\u00b0' is crossed by the top view"
  ],
- "scale": 0.5,
+ "scale": 1.0,
  "characteristics": 68,
  "dimensions": 70,
  "features": [
