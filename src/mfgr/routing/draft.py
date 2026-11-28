@@ -1,0 +1,166 @@
+"""draft_routing: rules -> physics times -> calibration -> confidence."""
+
+from __future__ import annotations
+
+import math
+
+from mfgr.model import Confidence, Material, Operation, PartGeometry, PartInput, Routing, ShopConfig
+
+from .calibration import MIN_ROWS_WC, Calibrator, Estimate, as_calibrator
+from .physics import OpTimes, op_times
+from .rules import Plan, PlannedOp, plan_operations
+from .shop import resolve_material
+
+# --- thresholds: a line is ready only inside all of these -------------------
+AGREE_RUN = 0.20  # max spread between the three run estimates, relative to their median
+AGREE_SETUP = 0.25  # setup actuals are noisier
+MAX_INTERVAL = 0.60  # max (P90 - P10) / point estimate
+MAX_NEAREST_DIST = 1.5  # nearest past op further than this (z-units RMS) -> novel part
+WC_RATIO_RANGE = (0.5, 2.0)  # standard data off by more than this at a work center -> review the data
+
+MATERIAL_TAGS = {"stock_saw", "laser", "turn", "mill", "mill5", "brake", "outside", "pack"}
+_NAMES = {"physics_cal": "physics (shop-calibrated)", "model": "history model", "nearest": "nearest past part"}
+
+
+def _material(part: PartInput, shop: ShopConfig) -> tuple[Material | None, str | None]:
+    if part.material is None or not part.material.strip():
+        return None, "Material not given: choose the material (" + ", ".join(m.code for m in shop.materials) + ")."
+    m = resolve_material(part.material, shop)
+    if m is None:
+        return None, (f"Material '{part.material}' is not in the shop material list; choose one of "
+                      + ", ".join(m.code for m in shop.materials) + ".")
+    return m, None
+
+
+def _plan(part: PartInput, geo: PartGeometry, shop: ShopConfig) -> tuple[Plan, list[tuple[PlannedOp, OpTimes, list[str]]]]:
+    mat, note = _material(part, shop)
+    plan = plan_operations(part, geo, shop, mat, note)
+    timed = []
+    for op in plan.ops:
+        t, notes = op_times(op, part, geo, plan.material)  # type: ignore[arg-type]
+        t.features["physics_setup_min"] = t.setup_min
+        t.features["physics_run_min"] = t.run_min
+        timed.append((op, t, notes))
+    return plan, timed
+
+
+def operation_features(part: PartInput, geo: PartGeometry, shop: ShopConfig) -> dict[int, dict]:
+    """The feature dict per routing seq, as stored with a released op and joined to
+    its actuals to make a history row."""
+    _, timed = _plan(part, geo, shop)
+    return {10 * (i + 1): {"work_center_id": op.wc.id, **t.features} for i, (op, t, _) in enumerate(timed)}
+
+
+def _spread(vals: dict[str, float]) -> tuple[float, str]:
+    """Relative spread (max-min)/median and a message naming the extreme pair."""
+    items = [(k, v) for k, v in vals.items() if v is not None and v > 0]
+    if len(items) < 2:
+        return 0.0, ""
+    vs = sorted(v for _, v in items)
+    med = vs[len(vs) // 2] if len(vs) % 2 else (vs[len(vs) // 2 - 1] + vs[len(vs) // 2]) / 2
+    lo = min(items, key=lambda kv: kv[1])
+    hi = max(items, key=lambda kv: kv[1])
+    s = (hi[1] - lo[1]) / med
+    return s, f"{_NAMES.get(hi[0], hi[0])} and {_NAMES.get(lo[0], lo[0])} disagree by {s * 100:.0f}%"
+
+
+def assess(tag: str, est: dict[str, Estimate] | None, blockers: list[str]) -> tuple[Confidence, float, float]:
+    """Confidence for one op, plus the chosen setup and run multipliers on physics."""
+    reasons = list(blockers)
+    estimates: dict[str, float] = {}
+    s_mult = r_mult = 1.0
+    if tag == "outside":
+        reasons.append("outside processing: supplier, price and lead time must be confirmed by purchasing")
+        return Confidence(score=0.0, ready=False, reasons=reasons, estimates=estimates), 1.0, 1.0
+    if est is None:
+        reasons.append("no shop history supplied; times are physics/standard data only")
+        return Confidence(score=0.2 if not blockers else 0.1, ready=False, reasons=reasons,
+                          estimates=estimates), 1.0, 1.0
+
+    ratios: list[float] = []
+    for name, thr in (("run", AGREE_RUN), ("setup", AGREE_SETUP)):
+        e = est[name]
+        estimates[f"physics_{name}"] = round(e.physics, 4)
+        estimates[f"history_rows_{name}"] = float(e.n_wc_rows)
+        if e.physics <= 0:
+            continue
+        if e.n_wc_rows == 0:
+            reasons.append(f"no history for this work center ({name})")
+            ratios.append(math.inf)
+            continue
+        if e.n_wc_rows < MIN_ROWS_WC:
+            reasons.append(f"only {e.n_wc_rows} history rows at this work center ({name}); need {MIN_ROWS_WC}")
+            ratios.append(math.inf)
+        for k in ("physics_cal", "model", "p10", "p90", "nearest", "nearest_dist", "wc_ratio"):
+            v = getattr(e, k)
+            if v is not None:
+                estimates[f"{k}_{name}"] = round(float(v), 4)
+        if e.wc_ratio is not None and not (WC_RATIO_RANGE[0] <= e.wc_ratio <= WC_RATIO_RANGE[1]):
+            reasons.append(f"standard data is off by {e.wc_ratio:.2f}x at this work center ({name}); "
+                           "review the time standards")
+        if e.model is None:
+            if e.n_wc_rows >= MIN_ROWS_WC:
+                reasons.append(f"not enough history overall for the calibrated model ({name})")
+            ratios.append(math.inf)
+        else:
+            width = (e.p90 - e.p10) / e.model if e.p10 is not None and e.p90 is not None else math.inf
+            if width > MAX_INTERVAL:
+                reasons.append(f"P10-P90 interval is {width * 100:.0f}% of the estimate ({name}); too wide")
+            ratios.append(width / MAX_INTERVAL)
+        spread, msg = _spread({"physics_cal": e.physics_cal, "model": e.model, "nearest": e.nearest})
+        if spread > thr:
+            reasons.append(f"{msg} ({name} time)")
+        ratios.append(spread / thr)
+        if e.nearest_dist is not None:
+            if e.nearest_dist > MAX_NEAREST_DIST:
+                reasons.append(f"no similar past part at this work center (distance {e.nearest_dist:.1f}) ({name})")
+            ratios.append(e.nearest_dist / MAX_NEAREST_DIST)
+        best = e.model if e.model is not None else e.physics_cal
+        if best is not None and e.physics > 0:
+            if name == "run":
+                r_mult = best / e.physics
+            else:
+                s_mult = best / e.physics
+    worst = max(ratios) if ratios else math.inf
+    score = 0.0 if not math.isfinite(worst) else max(0.0, min(1.0, 1.0 - 0.5 * worst))
+    if not math.isfinite(worst):
+        score = 0.15
+    if blockers:
+        score = min(score, 0.3)
+    ready = not reasons and score >= 0.5
+    return Confidence(score=round(score, 3), ready=ready, reasons=reasons, estimates=estimates), s_mult, r_mult
+
+
+def draft_routing(part: PartInput, geo: PartGeometry, shop: ShopConfig, history: list[dict] | None = None) -> Routing:
+    """Draft the routing. `history` is a list of history rows (see
+    `mfgr.routing.calibration`) or an already-fitted `Calibrator`."""
+    plan, timed = _plan(part, geo, shop)
+    cal: Calibrator | None = as_calibrator(history)
+    ops: list[Operation] = []
+    for i, (op, t, notes) in enumerate(timed):
+        blockers = list(plan.global_blockers) + list(op.blockers) + list(notes)
+        if plan.material_placeholder and op.tag in MATERIAL_TAGS:
+            blockers.insert(0, "material unknown; times use a 6061-T6 placeholder")
+        est = cal.estimate(op.wc.id, t.features) if cal is not None and op.tag != "outside" else None
+        conf, s_mult, r_mult = assess(op.tag, est, blockers)
+        conf.estimates.update({f"physics_{k}": round(v, 4) for k, v in t.breakdown.items()
+                               if f"physics_{k}" not in conf.estimates})
+        desc = op.description
+        if op.tag == "inspect_inproc" and "after" in op.ctx:
+            prev = next((o for o in ops if o.work_center_id == op.ctx["after"].wc.id
+                         and o.description == op.ctx["after"].description), None)
+            if prev is not None:
+                desc = desc.replace(f"after {op.ctx['after'].wc.id}", f"after seq {prev.seq}")
+        ops.append(Operation(
+            seq=10 * (i + 1),
+            work_center_id=op.wc.id,
+            process_id=op.wc.process_id,
+            description=desc,
+            setup_min=round(t.setup_min * s_mult, 2),
+            run_min_per_part=round(t.labor_min * r_mult, 3),
+            machine_min_per_part=round(t.machine_min * r_mult, 3),
+            feature_ids=list(op.feature_ids),
+            confidence=conf,
+        ))
+    return Routing(part_number=part.part_number, revision=part.revision, operations=ops,
+                   questions=list(plan.questions))
