@@ -28,3 +28,15 @@ The round-6 minors stand: the Ø leaders on the section and the long groove lead
 - New minor: the 2.5 X 45° leader now comes up from below, through the Ø30 journal and across the 22.5 extension line. Bring it in from above or from the right, as before.
 - The minor from round 6 stands: the Ø30 j5 and FLAT leaders cross the collars, the body and the dimensions (LAY-04, 12 crossings).
 - Visual total is 2 minors, so the sheet passes.
+
+## Round 8 re-gate (8887cd7, pump hub only)
+
+The flange-face extension line now runs up past the 44 dimension. The runout frame's leader meets it above the 44 at about 45 degrees, from the upper right, and crosses nothing. The 44 dimension line crosses that extension line, which is normal practice.
+
+| Sheet | Linter C/M/m | Visual C/M/m | Result |
+|---|---|---|---|
+| OT-1007 pump hub | 0/0/1 | 0/0/2 | **PASS** |
+| OT-1004 spindle shaft | 0/0/1 | 0/0/2 (sample byte-identical to 00fd0f9) | **PASS** |
+
+The two minors that stand on the pump hub are the Ø leaders on the section and the long groove leader.
+Passing samples at 8887cd7: docs/samples/drawing_hero_pump_hub.png and docs/samples/drawing_hero_spindle_shaft.png.
