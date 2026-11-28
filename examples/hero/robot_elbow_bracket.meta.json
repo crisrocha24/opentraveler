@@ -1,0 +1,67 @@
+{
+  "part_number": "OT-1001",
+  "revision": "A",
+  "description": "Robot arm elbow link bracket, 6204 bearing seat, reducer pilot",
+  "material": "6061-T6 aluminium",
+  "stock": "plate 190 x 80 x 30",
+  "quantity": 25,
+  "finish": "Clear anodize, MIL-A-8625 Type II Class 1",
+  "tolerances": [
+    {
+      "feature": "Bearing seat dia (6204)",
+      "nominal": 47.0,
+      "plus": 0.025,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H7"
+    },
+    {
+      "feature": "Bearing seat depth",
+      "nominal": 15.0,
+      "plus": 0.05,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Reducer pilot bore dia",
+      "nominal": 32.0,
+      "plus": 0.025,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H7"
+    },
+    {
+      "feature": "Bore-to-pilot centre distance",
+      "nominal": 150.0,
+      "plus": 0.02,
+      "minus": 0.02,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "M5 counterbore bolt circle PCD",
+      "nominal": 46.0,
+      "plus": 0.1,
+      "minus": 0.1,
+      "unit": "mm",
+      "critical": false
+    },
+    {
+      "feature": "Pocket floor thickness",
+      "nominal": 6.0,
+      "plus": 0.1,
+      "minus": 0.1,
+      "unit": "mm",
+      "critical": false
+    }
+  ],
+  "notes": [
+    "Break all sharp edges 0.2 max",
+    "Pocket corner radius R6, 10 mm end mill"
+  ],
+  "step": "out/robot_elbow_bracket.step",
+  "image": "img/robot_elbow_bracket.png"
+}

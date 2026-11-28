@@ -1,0 +1,52 @@
+{
+  "part_number": "OT-1008",
+  "revision": "A",
+  "description": "Welded clevis bracket, base, upright and two gussets",
+  "material": "S355JR / ASTM A572 Gr 50 plate",
+  "stock": "plate 10 mm and 8 mm, laser cut",
+  "quantity": 12,
+  "finish": "Shot blast, zinc-rich primer",
+  "tolerances": [
+    {
+      "feature": "Pin bore dia (after welding)",
+      "nominal": 20.0,
+      "plus": 0.033,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H8"
+    },
+    {
+      "feature": "Pin bore height above base",
+      "nominal": 90.0,
+      "plus": 0.2,
+      "minus": 0.2,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Upright perpendicularity to base",
+      "nominal": 0.0,
+      "plus": 0.3,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "perpendicularity 0.3"
+    },
+    {
+      "feature": "Fillet weld throat",
+      "nominal": 6.0,
+      "plus": 1.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "a6 upright, a5 gussets"
+    }
+  ],
+  "notes": [
+    "Weld per ISO 5817 class C",
+    "Machine pin bore after welding and stress relief"
+  ],
+  "step": "out/welded_bracket.step",
+  "image": "img/welded_bracket.png"
+}

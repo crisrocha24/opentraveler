@@ -1,0 +1,77 @@
+{
+  "part_number": "OT-1007",
+  "revision": "A",
+  "description": "Flanged pump coupling hub with face O-ring groove",
+  "material": "316 stainless steel",
+  "stock": "round bar 125 x 65",
+  "quantity": 20,
+  "finish": "Passivate per ASTM A967",
+  "tolerances": [
+    {
+      "feature": "Shaft bore dia",
+      "nominal": 25.0,
+      "plus": 0.021,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H7"
+    },
+    {
+      "feature": "Keyway width",
+      "nominal": 8.0,
+      "plus": 0.018,
+      "minus": 0.018,
+      "unit": "mm",
+      "critical": true,
+      "note": "JS9"
+    },
+    {
+      "feature": "Spigot dia",
+      "nominal": 60.0,
+      "plus": 0.0,
+      "minus": 0.03,
+      "unit": "mm",
+      "critical": true,
+      "note": "h7"
+    },
+    {
+      "feature": "O-ring groove depth",
+      "nominal": 2.0,
+      "plus": 0.05,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "O-ring groove width",
+      "nominal": 3.6,
+      "plus": 0.1,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Bolt circle PCD",
+      "nominal": 95.0,
+      "plus": 0.1,
+      "minus": 0.1,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Flange face runout to bore",
+      "nominal": 0.0,
+      "plus": 0.02,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "axial runout 0.02 to datum A"
+    }
+  ],
+  "notes": [
+    "Datum A = 25 H7 bore",
+    "Groove surface finish Ra 0.8 for static face seal"
+  ],
+  "step": "out/pump_hub.step",
+  "image": "img/pump_hub.png"
+}

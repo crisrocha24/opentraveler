@@ -1,0 +1,96 @@
+"""Two-stage gearbox housing, lower half (A356-T6 casting, machined).
+
+Input and output bearing bores on two parallel axes (6205: 52 H7, 6207: 72 H7)
+with external cap bosses and M6 cap holes, a cross bore on a third axis through
+the end wall for an idler/sensor (28 H8 with M5 holes), a 12 mm split flange
+with 12 x 9 clearance holes and two 8 H7 dowels. Machined in four setups:
+flange face, bearing face, end wall, cross-bore face.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from build123d import (Align, Axis, BuildPart, BuildSketch, Circle, Cylinder, Hole, Location, Locations, Mode,
+                       PolarLocations, Pos, Rot, RectangleRounded, add, extrude, fillet)
+
+from _common import near, save, try_op
+
+NAME = "gearbox_housing"
+VIEW = (1.0, -1.35, 1.25)
+
+H = 72.0          # flange top
+FLANGE_T = 12.0
+FLOOR = 10.0
+IN_X, OUT_X = -60.0, 55.0
+CROSS_Z = 34.0
+
+
+def build():
+    with BuildPart() as p:
+        with BuildSketch(Pos(0, 0, H - FLANGE_T)):
+            RectangleRounded(290, 200, 16)
+        extrude(amount=FLANGE_T)
+        with BuildSketch():
+            RectangleRounded(240, 150, 14)
+        extrude(amount=H)
+        # external bearing cap bosses
+        with BuildSketch():
+            with Locations((IN_X, 0)):
+                Circle(40)
+            with Locations((OUT_X, 0)):
+                Circle(50)
+        extrude(amount=-8)
+        # cross-bore boss on the +X end wall
+        with Locations(Location((126, 0, CROSS_Z), (0, 90, 0))):
+            Cylinder(24, 12)
+    part = p.part
+
+    def flange_root(s):
+        edges = [e for e in s.edges() if near(e.center().Z, H - FLANGE_T, 0.01)
+                 and abs(e.center().X) < 121 and abs(e.center().Y) < 76]
+        return fillet(edges, 3.0) if edges else None
+    part = try_op(flange_root, part, "flange root fillet")
+
+    with BuildPart() as p:
+        add(part)
+        # gear cavity, R8 corners (16 mm end mill)
+        with BuildSketch(Pos(0, 0, FLOOR)):
+            RectangleRounded(224, 134, 8)
+        extrude(amount=H, mode=Mode.SUBTRACT)
+        # internal bearing bosses rising from the floor
+        with Locations(Pos(IN_X, 0, FLOOR)):
+            Cylinder(38, 14, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        with Locations(Pos(OUT_X, 0, FLOOR)):
+            Cylinder(48, 14, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        # bearing bores, through
+        with Locations(Pos(IN_X, 0, 0)):
+            Cylinder(26, 80, mode=Mode.SUBTRACT)
+        with Locations(Pos(OUT_X, 0, 0)):
+            Cylinder(36, 80, mode=Mode.SUBTRACT)
+        # M6 bearing cap holes from the bearing face (tap drill 5.0 x 14)
+        up = (180, 0, 0)
+        with Locations(Location((IN_X, 0, -8), up)):
+            with PolarLocations(33, 4, start_angle=45):
+                Hole(2.5, depth=14)
+        with Locations(Location((OUT_X, 0, -8), up)):
+            with PolarLocations(43, 6, start_angle=30):
+                Hole(2.5, depth=14)
+        # cross bore 28 H8 and M5 cover holes (tap drill 4.2 x 10)
+        with Locations(Location((132, 0, CROSS_Z), (0, 90, 0))):
+            Hole(14, depth=22)
+        with Locations(Location((132, 0, CROSS_Z), (0, 90, 0))):
+            with PolarLocations(19, 4, start_angle=45):
+                Hole(2.1, depth=10)
+        # flange clearance holes and dowels
+        bolts = [(x, y) for x in (-132.5, -66, 0, 66, 132.5) for y in (-87.5, 87.5)]
+        bolts += [(-132.5, 0), (132.5, 0)]
+        with Locations(*[Pos(x, y, H) for x, y in bolts]):
+            Hole(4.5, depth=FLANGE_T)
+        with Locations(Pos(-132.5, 45, H), Pos(132.5, -45, H)):
+            Hole(4.0, depth=FLANGE_T)
+    return p.part
+
+
+if __name__ == "__main__":
+    print(save(build(), NAME, sys.argv[1] if len(sys.argv) > 1 else "out"))

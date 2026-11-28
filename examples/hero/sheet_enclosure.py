@@ -1,0 +1,103 @@
+"""Bent sheet-metal electronics chassis (5052-H32, 1.5 mm).
+
+Base with four bends: two side walls and two inward top flanges, inside bend
+radius 1.5 (1t). Laser-cut vent slots in both walls, an RJ45 cutout, a 40 mm
+fan grille with M3 fan holes, four 5.4 holes for M3 PEM standoffs (SO-M3) and
+eight 4.22 holes for M3 PEM nuts (CLS-M3) in the top flanges.
+Bend lines run the full length along X, so no bend reliefs are needed.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+
+from build123d import (Box, BuildPart, BuildSketch, Circle, Locations, Mode, Plane, Pos,
+                       RectangleRounded, SlotCenterToCenter, add, extrude, fillet)
+
+from _common import gtype, near, save, try_op
+
+NAME = "sheet_enclosure"
+VIEW = (1.0, -1.4, 1.35)
+
+T = 1.5          # sheet
+RI = 1.5         # inside bend radius
+L, W, H = 200.0, 120.0, 50.0
+FL = 14.0        # top flange width
+
+
+def _bend_edges(s):
+    y_o, y_i = W / 2, W / 2 - T
+    targets = [(y_o, 0.0, RI + T), (y_i, T, RI), (y_o, H, RI + T), (y_i, H - T, RI)]
+    sel = {}
+    for e in s.edges():
+        if gtype(e) != "LINE":
+            continue
+        c = e.center()
+        for y, z, r in targets:
+            if near(abs(c.Y), y) and near(c.Z, z) and abs(c.X) < 1.0:
+                sel.setdefault(r, []).append(e)
+    return sel
+
+
+def build():
+    with BuildPart() as p:
+        with Locations(Pos(0, 0, T / 2)):
+            Box(L, W, T)
+        for sy in (1, -1):
+            with Locations(Pos(0, sy * (W / 2 - T / 2), H / 2)):
+                Box(L, T, H)
+            with Locations(Pos(0, sy * (W / 2 - FL / 2), H - T / 2)):
+                Box(L, FL, T)
+    part = p.part
+
+    def bends_seq(s):
+        for r in (RI + T, RI):
+            edges = _bend_edges(s).get(r, [])
+            s = fillet(edges, r)
+        return s
+    part = try_op(bends_seq, part, "bend radii")
+
+    with BuildPart() as p:
+        add(part)
+        # vent slots, 3 x 20, both walls
+        for sy in (1, -1):
+            with BuildSketch(Plane.XZ.offset(-sy * W / 2)):
+                with Locations(*[(x, 25) for x in range(-66, 67, 12)]):
+                    SlotCenterToCenter(17, 3, rotation=90)
+            extrude(amount=4, both=True, mode=Mode.SUBTRACT)
+        # RJ45 cutout in the -Y wall
+        with BuildSketch(Plane.XZ.offset(W / 2)):
+            with Locations((84, 22)):
+                RectangleRounded(16, 13.5, 1.0)
+        extrude(amount=4, both=True, mode=Mode.SUBTRACT)
+        # 40 mm fan grille (hex pattern of 4.0 holes) and M3 fan holes
+        cx = -60.0
+        pitch = 5.5
+        grille = []
+        for j in range(-4, 5):
+            for i in range(-4, 5):
+                x = (i + 0.5 * (j % 2)) * pitch
+                y = j * pitch * math.sqrt(3) / 2
+                if math.hypot(x, y) <= 16.5:
+                    grille.append((cx + x, y))
+        with BuildSketch(Pos(0, 0, T)):
+            with Locations(*grille):
+                Circle(2.0)
+            with Locations(*[(cx + sx * 16, sy * 16) for sx in (1, -1) for sy in (1, -1)]):
+                Circle(1.7)
+            # SO-M3 standoff holes for a 92 x 72 board pattern
+            with Locations(*[(24 + sx * 46, sy * 36) for sx in (1, -1) for sy in (1, -1)]):
+                Circle(2.7)
+        extrude(amount=-T, mode=Mode.SUBTRACT)
+        # CLS-M3 holes in the top flanges
+        yf = W / 2 - 7.0
+        with BuildSketch(Pos(0, 0, H)):
+            with Locations(*[(x, sy * yf) for x in (-80, -27, 27, 80) for sy in (1, -1)]):
+                Circle(2.11)
+        extrude(amount=-T, mode=Mode.SUBTRACT)
+    return p.part
+
+
+if __name__ == "__main__":
+    print(save(build(), NAME, sys.argv[1] if len(sys.argv) > 1 else "out"))

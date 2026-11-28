@@ -1,0 +1,79 @@
+{
+  "part_number": "OT-1002",
+  "revision": "A",
+  "description": "Two-stage gearbox housing, lower half",
+  "material": "A356-T6 aluminium casting",
+  "stock": "casting, 6 mm machining allowance on machined faces",
+  "quantity": 10,
+  "finish": "Machined faces as machined; cast surfaces primed",
+  "tolerances": [
+    {
+      "feature": "Input bearing bore dia (6205)",
+      "nominal": 52.0,
+      "plus": 0.03,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H7"
+    },
+    {
+      "feature": "Output bearing bore dia (6207)",
+      "nominal": 72.0,
+      "plus": 0.03,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H7"
+    },
+    {
+      "feature": "Input-to-output bore centre distance",
+      "nominal": 115.0,
+      "plus": 0.025,
+      "minus": 0.025,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Dowel hole dia",
+      "nominal": 8.0,
+      "plus": 0.015,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H7, reamed"
+    },
+    {
+      "feature": "Cross bore dia",
+      "nominal": 28.0,
+      "plus": 0.033,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "H8"
+    },
+    {
+      "feature": "Split flange flatness",
+      "nominal": 0.0,
+      "plus": 0.03,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "flatness 0.03"
+    },
+    {
+      "feature": "Bore axis perpendicularity to flange",
+      "nominal": 0.0,
+      "plus": 0.02,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "perpendicularity 0.02 to datum A"
+    }
+  ],
+  "notes": [
+    "Datum A = split flange face",
+    "Machine bores in one setup after the flange face"
+  ],
+  "step": "out/gearbox_housing.step",
+  "image": "img/gearbox_housing.png"
+}

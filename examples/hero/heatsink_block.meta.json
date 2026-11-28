@@ -1,0 +1,58 @@
+{
+  "part_number": "OT-1006",
+  "revision": "A",
+  "description": "Machined finned heatsink, 14 fins, centre fan channel",
+  "material": "6063-T5 aluminium",
+  "stock": "plate 110 x 85 x 45",
+  "quantity": 40,
+  "finish": "Black anodize except the device face (mask)",
+  "tolerances": [
+    {
+      "feature": "Device face flatness",
+      "nominal": 0.0,
+      "plus": 0.05,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "flatness 0.05 over pad"
+    },
+    {
+      "feature": "Fin thickness",
+      "nominal": 2.0,
+      "plus": 0.1,
+      "minus": 0.1,
+      "unit": "mm",
+      "critical": false
+    },
+    {
+      "feature": "Fin pitch",
+      "nominal": 6.0,
+      "plus": 0.05,
+      "minus": 0.05,
+      "unit": "mm",
+      "critical": false
+    },
+    {
+      "feature": "Die pad pocket depth",
+      "nominal": 0.5,
+      "plus": 0.05,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Device hole pattern",
+      "nominal": 54.0,
+      "plus": 0.1,
+      "minus": 0.1,
+      "unit": "mm",
+      "critical": true
+    }
+  ],
+  "notes": [
+    "Fin roots R2 from a 4 mm ball nose",
+    "Keep the device face free of tool marks deeper than Ra 0.8"
+  ],
+  "step": "out/heatsink_block.step",
+  "image": "img/heatsink_block.png"
+}

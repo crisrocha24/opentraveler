@@ -1,0 +1,79 @@
+{
+  "part_number": "OT-1004",
+  "revision": "A",
+  "description": "CNC spindle shaft, angular contact front pair, drive end with key",
+  "material": "42CrMo4 (AISI 4140), Q&T 28-32 HRC, journals induction hardened 52-56 HRC",
+  "stock": "round bar 50 x 320",
+  "quantity": 6,
+  "finish": "Journals ground Ra 0.4; elsewhere Ra 1.6",
+  "tolerances": [
+    {
+      "feature": "Front bearing journal dia",
+      "nominal": 30.0,
+      "plus": 0.005,
+      "minus": 0.004,
+      "unit": "mm",
+      "critical": true,
+      "note": "j5"
+    },
+    {
+      "feature": "Rear bearing journal dia",
+      "nominal": 30.0,
+      "plus": 0.005,
+      "minus": 0.004,
+      "unit": "mm",
+      "critical": true,
+      "note": "j5"
+    },
+    {
+      "feature": "Drive end dia",
+      "nominal": 25.0,
+      "plus": 0.0,
+      "minus": 0.013,
+      "unit": "mm",
+      "critical": true,
+      "note": "h6"
+    },
+    {
+      "feature": "Keyway width",
+      "nominal": 8.0,
+      "plus": 0.018,
+      "minus": 0.018,
+      "unit": "mm",
+      "critical": true,
+      "note": "JS9"
+    },
+    {
+      "feature": "Keyway depth (t1)",
+      "nominal": 4.0,
+      "plus": 0.2,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true
+    },
+    {
+      "feature": "Journal runout to common axis",
+      "nominal": 0.0,
+      "plus": 0.003,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": true,
+      "note": "total runout 0.003 A-B"
+    },
+    {
+      "feature": "Thread M30x1.5-6g",
+      "nominal": 30.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge"
+    }
+  ],
+  "notes": [
+    "Datums A and B = front and rear journals",
+    "Thread undercut and grinding reliefs per DIN 509 form F"
+  ],
+  "step": "out/spindle_shaft.step",
+  "image": "img/spindle_shaft.png"
+}
