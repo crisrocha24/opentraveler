@@ -1,21 +1,30 @@
-"""draft_plan: one characteristic per toleranced dimension, with gauge,
-sampling and the operation that makes it.
+"""draft_plan: the characteristics a shop would balloon, with gauge, sampling and
+the operation that makes it.
 
-Ids are "C001", "C002", ... in a fixed order: overall size first, then the
-features in geometry order, each feature's characteristics in a fixed order.
-The same geometry always gives the same ids.
+What gets a characteristic (the way an inspector reads a drawing):
+* every semantic PMI dimension and geometric tolerance in the model (source "pmi");
+* overall size;
+* each feature's sizes; repeated features (same kind, size and tolerance on the same
+  axis) are one pattern: "4X hole dia 4.50", listing every feature it covers;
+* locations: one characteristic per distinct coordinate from the datum, a pitch for
+  an evenly spaced row, a PCD for a bolt circle;
+* countersinks: diameter and included angle;
+* untoleranced edge breaks (chamfers, fillets) are not ballooned one by one: one
+  "per general note" characteristic per kind covers them all.
+
+Ids are "C001", "C002", ... in a fixed order: PMI first, overall size, then features
+in geometry order. The same geometry always gives the same ids.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mfgr.model import (Characteristic, Confidence, Feature, FeatureKind, InspectionPlan, PartGeometry, PartInput,
                         Routing, SamplingRule, Tolerance)
 
 from . import gauges, tolerances
-from .patterns import Pattern, find_patterns
 
 K = FeatureKind
 
@@ -23,6 +32,8 @@ CRITICAL_HALF_BAND_MM = 0.05  # same threshold the routing uses for in-process i
 AQL_LOT_SIZE = 500  # non-critical characteristics on lots this big go to AQL sampling
 CONFIRMED_SOURCES = ("pmi", "drawing", "engineer")
 HOLE_KINDS = {K.through_hole, K.blind_hole, K.threaded_hole, K.counterbore}
+EDGE_BREAKS = (K.chamfer, K.fillet)
+SAME_MM = 0.01  # two sizes or coordinates within this are the same dimension
 
 
 @dataclass
@@ -33,8 +44,15 @@ class _Draft:
     nominal: float | None
     unit: str = "mm"
     primary: bool = False  # carries the feature's own tolerance
-    tol: Tolerance | None = None  # forced tolerance (thread: attribute)
+    tol: Tolerance | None = None  # forced tolerance (thread: attribute; PMI)
     default_kind: str = "linear"  # linear | edge | angle | sheet_angle | none
+    feature_ids: list[str] = field(default_factory=list)  # every feature covered (pattern)
+    reasons: list[str] = field(default_factory=list)
+
+    def fids(self) -> list[str]:
+        if self.feature_ids:
+            return list(self.feature_ids)
+        return [self.feature.id] if self.feature is not None else []
 
 
 def _p(f: Feature, *names: str) -> float | None:
@@ -56,199 +74,351 @@ def _axis_index(f: Feature) -> int | None:
     return i if a[i] / n >= math.cos(math.radians(1.0)) else None
 
 
-def _positions(f: Feature, geo: PartGeometry) -> list[_Draft]:
-    if f.location is None:
-        return []
-    ai = _axis_index(f)
-    if ai is None:  # compound axis: true position on the CMM
-        return [_Draft(f, "profile", f"{f.id} {_label(f)} true position (compound axis)", 0.0)]
-    loc = (f.location.x, f.location.y, f.location.z)
-    lo = (geo.bbox.min.x, geo.bbox.min.y, geo.bbox.min.z)
-    hi = (geo.bbox.max.x, geo.bbox.max.y, geo.bbox.max.z)
-    out = []
-    for i, name in enumerate("XYZ"):
-        if i == ai:
-            continue
-        c = (lo[i] + hi[i]) / 2
-        if geo.is_rotational and abs(loc[i] - c) < 0.01:
-            continue  # on the turning axis: located by the lathe, no separate check
-        out.append(_Draft(f, "position", f"{f.id} {_label(f)} position {name} {loc[i] - lo[i]:.2f} from datum",
-                          round(loc[i] - lo[i], 4)))
-    return out
-
-
-def _shoulder_length(f: Feature, geo: PartGeometry, L: float | None) -> float | None:
-    """A turned diameter's length as drawn and measured: shoulder to shoulder, through
-    the chamfers on its ends (the geometry gives the cylindrical run only)."""
-    if not L or f.location is None or f.axis is None:
-        return L
-    a = (f.axis.x, f.axis.y, f.axis.z)
-    n = math.sqrt(sum(x * x for x in a)) or 1.0
-    a = tuple(x / n for x in a)
-    c = (f.location.x, f.location.y, f.location.z)
-    tc = sum(p * q for p, q in zip(c, a))
-    dia = _p(f, "diameter")
-    add = 0.0
-    for g in geo.features:
-        if g.kind != K.chamfer or g.location is None or g.axis is None or not _p(g, "radial"):
-            continue
-        gd, gr = _p(g, "diameter") or -1.0, _p(g, "radial") or 0.0
-        if dia is None or min(abs(gd - dia), abs(gd - 2 * gr - dia)) > 0.01:
-            continue  # the chamfer's large or small end sits on this diameter
-        if abs(gd - dia) > 0.01 and any(x.kind == K.turned_diameter and abs((_p(x, "diameter") or 0) - gd) < 0.01
-                                        for x in geo.features):
-            continue  # a transition cone between two diameters belongs to the larger
-        gl = (g.location.x, g.location.y, g.location.z)
-        rad = [p - q for p, q in zip(gl, c)]
-        tg = sum(p * q for p, q in zip(gl, a))
-        off = math.sqrt(max(0.0, sum(x * x for x in rad) - (tg - tc) ** 2))
-        w = _p(g, "width") or 0.0
-        if off < 0.01 and abs(abs(tg - tc) - (L / 2 + w / 2)) < 0.01:
-            add += w
-    return round(L + add, 4)
-
-
 def _label(f: Feature) -> str:
     return f.kind.value.replace("_", " ")
 
 
-def _feature_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
+def _xyz(v) -> tuple[float, float, float]:
+    return (v.x, v.y, v.z)
+
+
+def _on_turning_axis(geo: PartGeometry, i: int, value: float) -> bool:
+    lo, hi = _xyz(geo.bbox.min), _xyz(geo.bbox.max)
+    return geo.is_rotational and abs(value - (lo[i] + hi[i]) / 2) < 0.01
+
+
+# ---------------------------------------------------------------- sizes
+
+def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
+    """The feature's own sizes (no locations)."""
     k = f.kind
     d: list[_Draft] = []
     if k in HOLE_KINDS:
         dia = _p(f, "diameter")
         if k == K.threaded_hole:
             pitch = _p(f, "pitch", "thread_pitch")
-            name = f"M{dia:g}" + (f"x{pitch:g}" if pitch else "") if dia else "thread"
-            d.append(_Draft(f, "thread", f"{f.id} thread {name}", dia, primary=True,
+            nom = _p(f, "thread_nominal") or dia
+            name = f"M{nom:g}" + (f"x{pitch:g}" if pitch else "") if nom else "thread"
+            d.append(_Draft(f, "thread", f"thread {name}", nom, primary=True,
                             tol=Tolerance(plus=0.0, minus=0.0, source=f.tolerance.source if f.tolerance else "default"),
                             default_kind="none"))
             depth = _p(f, "thread_depth", "depth")
-            if depth:
-                d.append(_Draft(f, "depth", f"{f.id} thread depth {depth:g}", depth))
+            if depth and f.kind != K.through_hole:
+                d.append(_Draft(f, "depth", f"thread depth {depth:g}", depth))
         else:
-            d.append(_Draft(f, "hole_diameter", f"{f.id} hole dia {dia:.2f}" if dia else f"{f.id} hole dia",
-                            dia, primary=True))
+            d.append(_Draft(f, "hole_diameter", f"hole dia {dia:.2f}" if dia else "hole dia", dia, primary=True))
             if k == K.counterbore:
                 cd, cdep = _p(f, "cbore_diameter", "counterbore_diameter"), _p(f, "cbore_depth", "counterbore_depth")
-                d.append(_Draft(f, "hole_diameter", f"{f.id} counterbore dia", cd))
-                d.append(_Draft(f, "depth", f"{f.id} counterbore depth", cdep))
+                d.append(_Draft(f, "hole_diameter", "counterbore dia", cd))
+                d.append(_Draft(f, "depth", "counterbore depth", cdep))
             if k == K.blind_hole:
-                depth = _p(f, "depth")
-                d.append(_Draft(f, "depth", f"{f.id} hole depth", depth))
-        d += _positions(f, geo)
-    elif k == K.slot and _p(f, "groove"):
-        # face groove: checked by its diameters, width and depth (no length: it is a ring)
-        d.append(_Draft(f, "inside_size", f"{f.id} groove width", _p(f, "width"), primary=True))
-        d.append(_Draft(f, "depth", f"{f.id} groove depth", _p(f, "depth")))
-        d.append(_Draft(f, "hole_diameter", f"{f.id} groove outer dia", _p(f, "outer_diameter")))
-        d.append(_Draft(f, "outside_diameter", f"{f.id} groove inner dia", _p(f, "inner_diameter")))
-    elif k == K.slot and _p(f, "keyway"):
-        d.append(_Draft(f, "inside_size", f"{f.id} keyway width", _p(f, "width"), primary=True))
-        if _p(f, "internal") and _p(f, "bore_diameter") and _p(f, "depth"):
-            # a hub keyway is gauged across the bore to its floor (DIN 6885-1 t2: +0.2/0)
-            over = round(_p(f, "bore_diameter") + _p(f, "depth"), 4)
-            d.append(_Draft(f, "depth", f"{f.id} keyway depth over bore {over:g}", over,
-                            tol=Tolerance(plus=0.2, minus=0.0, source="default")))
-        else:
-            d.append(_Draft(f, "depth", f"{f.id} keyway depth", _p(f, "depth")))
-        if not _p(f, "internal"):
-            d.append(_Draft(f, "inside_size", f"{f.id} keyway length", _p(f, "length")))
-            d += _positions(f, geo)
+                d.append(_Draft(f, "depth", "hole depth", _p(f, "depth")))
     elif k in (K.pocket, K.slot):
         w, L, D = _p(f, "width"), _p(f, "length"), _p(f, "depth")
-        d.append(_Draft(f, "inside_size", f"{f.id} {_label(f)} width", w, primary=True))
-        d.append(_Draft(f, "inside_size", f"{f.id} {_label(f)} length", L))
-        if not (geo.is_sheet_metal and D and geo.sheet_thickness_mm and abs(D - geo.sheet_thickness_mm) < 1e-6):
-            d.append(_Draft(f, "depth", f"{f.id} {_label(f)} depth", D))
-        d += _positions(f, geo)
-    elif k == K.step and _p(f, "flat"):
-        # wrench flats: across-flats size, length, and where they start along the shaft
-        d.append(_Draft(f, "outside_size", f"{f.id} across flats {_p(f, 'across_flats'):g}", _p(f, "across_flats"),
-                        primary=True))
-        d.append(_Draft(f, "outside_size", f"{f.id} flat length {_p(f, 'length'):g}", _p(f, "length")))
-        if f.location is not None:
-            s = geo.bbox.size
-            i = max(range(3), key=lambda k2: s[k2])
-            turned = [g for g in geo.features if g.kind == K.turned_diameter and g.axis is not None]
-            if turned:
-                a = turned[0].axis
-                i = max(range(3), key=lambda k2: abs((a.x, a.y, a.z)[k2]))
-            loc = (f.location.x, f.location.y, f.location.z)[i]
-            lo = (geo.bbox.min.x, geo.bbox.min.y, geo.bbox.min.z)[i]
-            start = round(loc - (_p(f, "length") or 0) / 2 - lo, 4)
-            d.append(_Draft(f, "position", f"{f.id} flat position {'XYZ'[i]} {start:g} from datum", start))
-    elif k == K.step and _p(f, "boss"):
-        d.append(_Draft(f, "height", f"{f.id} lug thickness {_p(f, 'thickness'):g}", _p(f, "thickness"),
-                        primary=True))
-        d.append(_Draft(f, "outside_size", f"{f.id} lug width {_p(f, 'width'):g}", _p(f, "width")))
+        d.append(_Draft(f, "inside_size", f"{_label(f)} width", w, primary=True))
+        d.append(_Draft(f, "inside_size", f"{_label(f)} length", L))
+        through = (f.params.get("through") or 0) > 0
+        sheet_through = geo.is_sheet_metal and D and geo.sheet_thickness_mm and abs(D - geo.sheet_thickness_mm) < 1e-6
+        if not (through or sheet_through):
+            d.append(_Draft(f, "depth", f"{_label(f)} depth", D))
     elif k == K.step:
         h, w = _p(f, "height", "depth"), _p(f, "width")
-        d.append(_Draft(f, "height", f"{f.id} step height", h, primary=True))
-        d.append(_Draft(f, "height", f"{f.id} step width", w))
+        d.append(_Draft(f, "height", "step height", h, primary=True))
+        d.append(_Draft(f, "height", "step width", w))
     elif k == K.turned_diameter:
         dia, L = _p(f, "diameter"), _p(f, "length")
-        L = _shoulder_length(f, geo, L)
-        d.append(_Draft(f, "outside_diameter", f"{f.id} dia {dia:.3f}" if dia else f"{f.id} dia", dia, primary=True))
+        d.append(_Draft(f, "outside_diameter", f"dia {dia:.3f}" if dia else "dia", dia, primary=True))
         if L:
-            d.append(_Draft(f, "outside_size", f"{f.id} length {L:g}", L))
+            d.append(_Draft(f, "outside_size", f"length {L:g}", L))
     elif k == K.chamfer:
-        # geometry gives the chamfer leg as "width"; older callers use "size"
-        size = _p(f, "width", "size")
-        d.append(_Draft(f, "chamfer", f"{f.id} chamfer {size:g}" if size else f"{f.id} chamfer", size, primary=True,
-                        default_kind="edge"))
+        d.append(_Draft(f, "chamfer", "chamfer", _p(f, "size", "width"), primary=True, default_kind="edge"))
     elif k == K.fillet:
-        d.append(_Draft(f, "radius", f"{f.id} radius", _p(f, "radius"), primary=True, default_kind="edge"))
+        d.append(_Draft(f, "radius", "radius", _p(f, "radius"), primary=True, default_kind="edge"))
     elif k == K.bend:
         ang = _p(f, "angle")
-        d.append(_Draft(f, "angle", f"{f.id} bend angle {ang:g} deg" if ang else f"{f.id} bend angle", ang,
+        d.append(_Draft(f, "angle", f"bend angle {ang:g} deg" if ang else "bend angle", ang,
                         unit="deg", primary=True, default_kind="sheet_angle"))
     elif k == K.planar_face and f.tolerance is not None:
         ai = _axis_index(f)
         if ai is not None and f.location is not None:
-            loc = (f.location.x, f.location.y, f.location.z)[ai]
-            lo = (geo.bbox.min.x, geo.bbox.min.y, geo.bbox.min.z)[ai]
-            d.append(_Draft(f, "height", f"{f.id} face height {'XYZ'[ai]}", round(loc - lo, 4), primary=True))
+            loc = _xyz(f.location)[ai]
+            lo = _xyz(geo.bbox.min)[ai]
+            d.append(_Draft(f, "height", f"face height {'XYZ'[ai]}", round(loc - lo, 4), primary=True))
         else:
-            d.append(_Draft(f, "profile", f"{f.id} face profile", 0.0, primary=True))
+            d.append(_Draft(f, "profile", "face profile", 0.0, primary=True))
     elif k == K.outer_profile and f.tolerance is not None:
-        d.append(_Draft(f, "profile", f"{f.id} outer profile", 0.0, primary=True))
+        d.append(_Draft(f, "profile", "outer profile", 0.0, primary=True))
     return d
 
 
-def _pattern_drafts(p: Pattern, geo: PartGeometry) -> list[_Draft]:
-    """A bolt circle or a row is checked once: the member size, the circle diameter or
-    the pitch, and (for a row) where its first member sits."""
-    f = p.members[0]
-    tag = f" ({p.count}X)"
-    out = []
-    for d in _feature_drafts(f, geo):
-        if d.char_type == "position":
-            if p.kind in ("linear", "grid"):
-                d.description += " (first of row)" if p.kind == "linear" else " (first of field)"
-                out.append(d)
-            continue
-        d.description += tag
-        out.append(d)
-    if p.kind == "circular":
-        out.append(_Draft(f, "position", f"{f.id} {_label(f)} bolt circle PCD {p.diameter:g}{tag}", p.diameter))
-    else:
-        out.append(_Draft(f, "position", f"{f.id} {_label(f)} pitch {p.pitch:g}{tag}", p.pitch))
+def _countersink_drafts(f: Feature) -> list[_Draft]:
+    dia, half = _p(f, "diameter"), _p(f, "angle")
+    out = [_Draft(f, "hole_diameter", f"countersink dia {dia:.2f}" if dia else "countersink dia", dia, primary=True)]
+    if half:
+        inc = round(2 * half, 3)
+        out.append(_Draft(f, "angle", f"countersink angle {inc:g} deg", inc, unit="deg", default_kind="angle"))
     return out
+
+
+# ---------------------------------------------------------------- locations
+
+def _even_pitch(vals: list[float]) -> float | None:
+    if len(vals) < 3:
+        return None
+    steps = [b - a for a, b in zip(vals, vals[1:])]
+    return steps[0] if max(steps) - min(steps) <= SAME_MM else None
+
+
+def _circle(pts: list[tuple[float, float]]) -> tuple[tuple[float, float], float] | None:
+    """Bolt circle: three or more points equidistant from their centroid."""
+    if len(pts) < 3:
+        return None
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+    r = [math.hypot(p[0] - cx, p[1] - cy) for p in pts]
+    if min(r) < 0.5 or max(r) - min(r) > SAME_MM:
+        return None
+    xs = {round(p[0] / SAME_MM) for p in pts}
+    ys = {round(p[1] / SAME_MM) for p in pts}
+    if len(xs) * len(ys) == len(pts):
+        return None  # an axis-aligned grid (a rectangle's corners are on a circle too): dimension X / Y
+    return (cx, cy), sum(r) / len(r)
+
+
+def _location_drafts(fs: list[Feature], geo: PartGeometry, name: str) -> list[_Draft]:
+    """Locations of one feature or a pattern from the datum corner (bbox min): each
+    distinct coordinate once, a pitch for an even row, a PCD for a bolt circle."""
+    f0 = fs[0]
+    if any(f.location is None for f in fs):
+        return []
+    ai = _axis_index(f0)
+    if ai is None:  # compound axis: true position on the CMM
+        return [_Draft(f0, "profile", f"{name} true position (compound axis)", 0.0,
+                       feature_ids=[f.id for f in fs])]
+    lo = _xyz(geo.bbox.min)
+    plane = [i for i in range(3) if i != ai]
+    out: list[_Draft] = []
+    pts = [tuple(_xyz(f.location)[i] - lo[i] for i in plane) for f in fs]
+    circ = _circle(pts)  # type: ignore[arg-type]
+    if circ is not None:
+        (cx, cy), r = circ
+        out.append(_Draft(f0, "position", f"{name} on PCD {2 * r:.2f}", round(2 * r, 4),
+                          feature_ids=[f.id for f in fs]))
+        for i, c in zip(plane, (cx, cy)):
+            if not _on_turning_axis(geo, i, c + lo[i]):
+                out.append(_Draft(f0, "position", f"{name} PCD center {'XYZ'[i]} {c:.2f} from datum", round(c, 4),
+                                  feature_ids=[f.id for f in fs]))
+        return out
+    for k, i in enumerate(plane):
+        coords: list[tuple[float, list[str]]] = []
+        for f, p in zip(fs, pts):
+            v = p[k]
+            if _on_turning_axis(geo, i, v + lo[i]):
+                continue  # on the turning axis: located by the lathe
+            for c in coords:
+                if abs(c[0] - v) <= SAME_MM:
+                    c[1].append(f.id)
+                    break
+            else:
+                coords.append((v, [f.id]))
+        coords.sort(key=lambda c: c[0])
+        vals = [c[0] for c in coords]
+        pitch = _even_pitch(vals)
+        ax = "XYZ"[i]
+        if pitch is not None:
+            out.append(_Draft(f0, "position", f"{name} position {ax} {vals[0]:.2f} from datum", round(vals[0], 4),
+                              feature_ids=coords[0][1]))
+            out.append(_Draft(f0, "position", f"{name} pitch {ax} {len(vals) - 1}X {pitch:.2f}", round(pitch, 4),
+                              feature_ids=[x for c in coords for x in c[1]]))
+            continue
+        for v, ids in coords:
+            out.append(_Draft(f0, "position", f"{name} position {ax} {v:.2f} from datum", round(v, 4),
+                              feature_ids=ids))
+    return out
+
+
+# ---------------------------------------------------------------- grouping
+
+def _tol_key(f: Feature):
+    t = f.tolerance
+    return None if t is None else (round(t.plus, 4), round(t.minus, 4), t.source)
+
+
+def _pattern_key(f: Feature):
+    """Features that are the same dimension: same kind, size, axis direction, tolerance."""
+    if f.kind not in HOLE_KINDS | {K.pocket, K.slot} and f.kind != K.chamfer:
+        return None
+    ai = _axis_index(f)
+    sign = None
+    if ai is not None and f.axis is not None:
+        sign = (ai, _xyz(f.axis)[ai] > 0) if f.kind != K.through_hole else (ai,)
+    keys = ("diameter", "depth", "pitch", "thread_nominal", "cbore_diameter", "cbore_depth", "length", "width",
+            "angle", "through")
+    sizes = tuple(round(float(f.params.get(k) or 0.0), 2) for k in keys)
+    return (f.kind.value, sign, sizes, _tol_key(f))
+
+
+def _line_dist(f: Feature, g: Feature) -> float | None:
+    """Distance from g's location to f's axis line."""
+    if f.axis is None or f.location is None or g.location is None:
+        return None
+    a = _xyz(f.axis)
+    n = math.sqrt(sum(x * x for x in a)) or 1.0
+    a = tuple(x / n for x in a)
+    d = [gx - fx for gx, fx in zip(_xyz(g.location), _xyz(f.location))]
+    t = sum(x * y for x, y in zip(d, a))
+    return math.sqrt(max(sum(x * x for x in d) - t * t, 0.0))
+
+
+def _countersinks(geo: PartGeometry) -> set[str]:
+    """Conical chamfers coaxial with a hole on a prismatic part: functional countersinks."""
+    if geo.is_rotational:
+        return set()
+    holes = [f for f in geo.features if f.kind in HOLE_KINDS]
+    out = set()
+    for f in geo.features:
+        if f.kind != K.chamfer or not _p(f, "diameter") or f.axis is None:
+            continue
+        hole_dias = [(_p(h, "diameter") or 0.0) for h in holes if (dd := _line_dist(h, f)) is not None and dd < 0.05]
+        if any(0 < hd < (_p(f, "diameter") or 0.0) for hd in hole_dias):
+            out.add(f.id)
+    return out
+
+
+def _feature_units(geo: PartGeometry) -> tuple[list[list[Feature]], dict[K, list[Feature]]]:
+    """Groups of features ballooned together (patterns, in first-feature order), and the
+    untoleranced edge breaks left to the general note."""
+    csk = _countersinks(geo)
+    units: list[list[Feature]] = []
+    by_key: dict[object, list[Feature]] = {}
+    general: dict[K, list[Feature]] = {}
+    for f in geo.features:
+        if f.kind in EDGE_BREAKS and f.id not in csk and f.tolerance is None:
+            general.setdefault(f.kind, []).append(f)
+            continue
+        key = _pattern_key(f)
+        if key is not None:
+            key = (key, f.id in csk)
+            if key in by_key:
+                by_key[key].append(f)
+                continue
+            by_key[key] = grp = [f]
+            units.append(grp)
+        else:
+            units.append([f])
+    return units, general
+
+
+def _unit_drafts(fs: list[Feature], geo: PartGeometry, csk: set[str]) -> list[_Draft]:
+    f0 = fs[0]
+    n = len(fs)
+    prefix = f"{n}X " if n > 1 else ""
+    ids = [f.id for f in fs]
+    head = f"{f0.id}{'..' + fs[-1].id if n > 1 else ''}"
+    sizes = _countersink_drafts(f0) if f0.id in csk else _size_drafts(f0, geo)
+    out: list[_Draft] = []
+    for d in sizes:
+        d.description = f"{head} {prefix}{d.description}"
+        d.feature_ids = ids
+        out.append(d)
+    if f0.kind in HOLE_KINDS | {K.pocket, K.slot} and f0.id not in csk:
+        out += _location_drafts(fs, geo, f"{head} {prefix}{_label(f0)}")
+    return out
+
+
+def _general_note_drafts(general: dict[K, list[Feature]]) -> list[_Draft]:
+    out = []
+    for kind in EDGE_BREAKS:
+        fs = general.get(kind, [])
+        if not fs:
+            continue
+        sizes = [s for f in fs if (s := _p(f, "size", "width") if kind == K.chamfer else _p(f, "radius"))]
+        nominal = max(set(round(s, 2) for s in sizes), key=lambda s: sum(1 for x in sizes if round(x, 2) == s)) \
+            if sizes else None
+        what = "chamfers" if kind == K.chamfer else "fillets / radii"
+        d = _Draft(fs[0], "chamfer" if kind == K.chamfer else "radius",
+                   f"{len(fs)}X {what} untoleranced, per general note"
+                   + (f" (typ {nominal:g})" if nominal else ""),
+                   nominal if nominal else 0.0, primary=False, default_kind="edge", feature_ids=[f.id for f in fs])
+        if not nominal:
+            d.reasons.append("edge-break size not read from the geometry; the general note governs")
+        out.append(d)
+    return out
+
+
+# ---------------------------------------------------------------- PMI
+
+_PMI_TYPE = {
+    "Size_Diameter": "hole_diameter", "Size_Radius": "radius", "Size_CurveLength": "outside_size",
+    "Size_Thickness": "outside_size", "Size_Angular": "angle", "Location_Angular": "angle",
+}
+
+
+def _pmi_drafts(geo: PartGeometry) -> list[_Draft]:
+    by_id = {f.id: f for f in geo.features}
+    out: list[_Draft] = []
+    for a in geo.pmi:
+        feat = next((by_id[i] for i in a.feature_ids if i in by_id), None)
+        if a.kind == "dimension":
+            if a.value is None or a.value <= 0:
+                continue
+            ct = "angle" if a.unit == "deg" else _PMI_TYPE.get(a.type, "position" if a.type.startswith("Location")
+                                                              else "outside_size")
+            if ct == "hole_diameter" and feat is not None and feat.kind not in HOLE_KINDS:
+                ct = "outside_diameter"
+            label = a.name or a.type.replace("_", " ")
+            desc = f"PMI {label} {a.value:g}{' deg' if a.unit == 'deg' else ''}"
+            reasons = []
+            if a.plus is not None and a.minus is not None:
+                tol = Tolerance(plus=abs(a.plus), minus=abs(a.minus), source="pmi")
+            else:
+                tol = None
+                reasons.append("PMI dimension carries no tolerance; general tolerance applies")
+            out.append(_Draft(feat, ct, desc, a.value, unit=a.unit, primary=False, tol=tol,
+                              default_kind="angle" if a.unit == "deg" else "linear",
+                              feature_ids=list(a.feature_ids), reasons=reasons))
+        elif a.kind == "geometric_tolerance":
+            if a.value is None or a.value <= 0:
+                out.append(_Draft(feat, "profile", f"PMI {a.type or 'geometric tolerance'} (no zone value)", 0.0,
+                                  feature_ids=list(a.feature_ids),
+                                  reasons=["geometric tolerance without a zone value; enter it"]))
+                continue
+            zone = "dia " if a.zone == "diameter" else ""
+            ref = f" | {' | '.join(a.datums)}" if a.datums else ""
+            out.append(_Draft(feat, "profile", f"PMI {a.type or 'geometric tolerance'} {zone}{a.value:g}{ref}", 0.0,
+                              tol=Tolerance(plus=a.value, minus=0.0, source="pmi"), feature_ids=list(a.feature_ids)))
+    return out
+
+
+def _covered_by_pmi(dr: _Draft, pmi: list[_Draft]) -> bool:
+    """A derived characteristic the model's PMI already states (same feature, same value)."""
+    if dr.nominal is None:
+        return False
+    for p in pmi:
+        if p.nominal is None or p.unit != dr.unit or not set(p.fids()) & set(dr.fids()):
+            continue
+        if abs(p.nominal - dr.nominal) <= SAME_MM or (p.char_type == "radius" and abs(2 * p.nominal - dr.nominal) <= SAME_MM):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- overall
+
+def _turning_axis(geo: PartGeometry) -> int:
+    s = geo.bbox.size
+    for f in geo.features:
+        if f.kind == K.turned_diameter and (i := _axis_index(f)) is not None:
+            return i
+    rad = [i for i in range(3) for j in range(3) if i != j and abs(s[i] - s[j]) < 0.01]
+    if len(rad) == 2:  # two equal extents are the diameter; the third is the axis
+        return next(i for i in range(3) if i not in rad)
+    return max(range(3), key=lambda k: s[k])
 
 
 def _overall(geo: PartGeometry) -> list[_Draft]:
     s = geo.bbox.size
     if geo.is_rotational:
-        # the turning axis: the one whose cross-section is round (a flange can be
-        # wider than the part is long)
-        turned = [f for f in geo.features if f.kind == FeatureKind.turned_diameter and f.axis is not None]
-        if turned:
-            a = turned[0].axis
-            i = max(range(3), key=lambda k: abs((a.x, a.y, a.z)[k]))
-        else:
-            round_ = [k for k in range(3) if abs(s[(k + 1) % 3] - s[(k + 2) % 3]) < 1e-3]
-            i = round_[0] if len(round_) == 1 else max(range(3), key=lambda k: s[k])
+        i = _turning_axis(geo)
         dia = max(s[k] for k in range(3) if k != i)
         return [_Draft(None, "outside_size", f"Overall length {s[i]:.2f}", s[i]),
                 _Draft(None, "outside_diameter", f"Overall dia {dia:.2f}", dia)]
@@ -273,27 +443,22 @@ def _making_ops(routing: Routing) -> tuple[dict[str, int], int | None]:
     return first, last_new
 
 
-def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing,
-               engineer_tolerances: list[dict] | None = None) -> InspectionPlan:
+def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> InspectionPlan:
     """Draft the inspection plan. Also writes each characteristic id onto the routing
-    operations that make or re-check it (`Operation.inspection_characteristic_ids`).
-
-    `engineer_tolerances`: the part's stated tolerances (meta.json "tolerances", or a
-    customer drawing's), applied over the defaults with source "engineer"; see
-    `drawing_tolerances`."""
+    operations that make or re-check it (`Operation.inspection_characteristic_ids`)."""
     made_by, last_op = _making_ops(routing)
-    drafts = _overall(geo)
-    member_of = {f.id: p for p in find_patterns(geo.features) for f in p.members}
-    for f in geo.features:
-        p = member_of.get(f.id)
-        if p is None:
-            drafts += _feature_drafts(f, geo)
-        elif f is p.members[0]:
-            drafts += _pattern_drafts(p, geo)
+    pmi = _pmi_drafts(geo)
+    csk = _countersinks(geo)
+    units, general = _feature_units(geo)
+    derived: list[_Draft] = []
+    for fs in units:
+        derived += _unit_drafts(fs, geo, csk)
+    derived += _general_note_drafts(general)
+    drafts = pmi + _overall(geo) + [d for d in derived if not _covered_by_pmi(d, pmi)]
 
     chars: list[Characteristic] = []
     for i, dr in enumerate(drafts, start=1):
-        reasons: list[str] = []
+        reasons: list[str] = list(dr.reasons)
         f = dr.feature
         nominal = dr.nominal
         if nominal is None:
@@ -335,28 +500,33 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing,
             sampling = SamplingRule(kind="first_last")
         if part.quantity is None:
             reasons.append("lot quantity unknown; sampling not final")
-        # operation link
-        seq = made_by.get(f.id) if f is not None else last_op
+        # operation link: the last op that makes any of the features (a pattern is done then)
+        fids = dr.fids()
+        if fids:
+            seqs = [made_by[x] for x in fids if x in made_by]
+            seq = max(seqs) if seqs else None
+        else:
+            seq = last_op
         if seq is None:
             reasons.append("no routing operation makes this feature")
         ready = not reasons
         score = 0.95 if ready else (0.4 if reasons == ["default general tolerance; engineer must confirm"] else 0.2)
+        fid = f.id if f is not None else (fids[0] if fids else None)
         chars.append(Characteristic(
-            id=f"C{i:03d}", feature_id=f.id if f is not None else None, description=dr.description,
+            id=f"C{i:03d}", feature_id=fid, description=dr.description,
             nominal=round(nominal, 4), plus=round(plus, 4), minus=round(minus, 4), unit=dr.unit,  # type: ignore[arg-type]
             gauge=gauge, sampling=sampling, operation_seq=seq, critical=critical,
             confidence=Confidence(score=score, ready=ready, reasons=reasons,
                                   estimates={"band": round(band, 4)}),
+            feature_ids=fids, source=source,  # type: ignore[arg-type]
         ))
 
-    if engineer_tolerances:
-        from .drawing_tolerances import apply
-        chars = apply(chars, engineer_tolerances, geo, part.quantity, CRITICAL_HALF_BAND_MM)
-        for c in chars:
-            if c.operation_seq is None and c.feature_id is None:
-                c.operation_seq = last_op
     _link_routing(routing, chars)
     return InspectionPlan(part_number=part.part_number, revision=part.revision, characteristics=chars)
+
+
+def _covers(c: Characteristic) -> list[str]:
+    return list(c.feature_ids) or ([c.feature_id] if c.feature_id else [])
 
 
 def _link_routing(routing: Routing, chars: list[Characteristic]) -> None:
@@ -367,9 +537,10 @@ def _link_routing(routing: Routing, chars: list[Characteristic]) -> None:
         targets = set()
         if c.operation_seq is not None:
             targets.add(c.operation_seq)
-        if c.feature_id is not None:  # inspection ops that re-list the feature (in-process, CMM)
+        cov = set(_covers(c))
+        if cov:  # ops that re-list the feature (in-process, CMM)
             for op in routing.operations:
-                if c.feature_id in op.feature_ids:
+                if cov & set(op.feature_ids):
                     targets.add(op.seq)
         for s in sorted(targets):
             if c.id not in by_seq[s].inspection_characteristic_ids:
@@ -382,12 +553,11 @@ def coverage_gaps(geo: PartGeometry, plan: InspectionPlan) -> list[str]:
     gaps = []
     by_feat: dict[str, list[Characteristic]] = {}
     for c in plan.characteristics:
-        if c.feature_id:
-            by_feat.setdefault(c.feature_id, []).append(c)
+        for fid in _covers(c):
+            by_feat.setdefault(fid, []).append(c)
     dimensional = HOLE_KINDS | {K.pocket, K.slot, K.step, K.turned_diameter, K.chamfer, K.fillet, K.bend}
-    first_of = {f.id: p.members[0].id for p in find_patterns(geo.features) for f in p.members}
     for f in geo.features:
-        cs = by_feat.get(first_of.get(f.id, f.id), [])
+        cs = by_feat.get(f.id, [])
         if (f.tolerance is not None or f.kind in dimensional) and not cs:
             gaps.append(f"{f.id} ({f.kind.value}) has no characteristic")
             continue
@@ -395,6 +565,6 @@ def coverage_gaps(geo: PartGeometry, plan: InspectionPlan) -> list[str]:
             t = f.tolerance
             if not any(abs(c.plus - abs(t.plus)) < 1e-9 and abs(c.minus - abs(t.minus)) < 1e-9 for c in cs):
                 gaps.append(f"{f.id} tolerance +{t.plus}/-{t.minus} not carried to any characteristic")
-    if not any(c.feature_id is None for c in plan.characteristics):
+    if not any(c.description.startswith(("Overall", "Sheet thickness")) for c in plan.characteristics):
         gaps.append("no overall-size characteristic")
     return gaps

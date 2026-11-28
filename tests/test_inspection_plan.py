@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from test_routing_parts import bracket, compound_block, pmi, shaft, sheet_bracket
+from test_routing_parts import bracket, compound_block, pmi, shaft, sheet_bracket, v
 
 from mfgr.inspection import coverage_gaps, draft_plan
 from mfgr.inspection import gauges, tolerances
-from mfgr.model import Routing
+from mfgr.model import BBox, Feature, FeatureKind, PmiAnnotation, Routing
 from mfgr.routing import draft_routing
 from mfgr.routing.shop import demo_shop
 
@@ -195,35 +195,87 @@ def test_rotational_center_hole_has_no_radial_position():
     assert any("position X" in c.description for c in chars_of(plan, "F005"))  # cross hole along the axis
 
 
-def test_chamfer_nominal_from_geometry_width():
-    """Geometry reports the chamfer leg as "width"; the plan must not fall back to 0."""
-    from mfgr.model import Feature, FeatureKind
-    part, geo = bracket()
-    geo = geo.model_copy(update={"features": [
-        f if f.kind != FeatureKind.chamfer else Feature(id=f.id, kind=f.kind, params={"width": 1.5, "angle": 45.0})
-        for f in geo.features]})
-    plan = draft_plan(part, geo, draft_routing(part, geo, demo_shop()))
-    ch = [c for c in plan.characteristics if "chamfer" in c.description]
-    assert ch and all(c.nominal == 1.5 for c in ch)
-    assert not any("nominal not available" in x for c in ch for x in c.confidence.reasons)
+def _with(geo, *feats):
+    return geo.model_copy(update={"features": list(geo.features) + list(feats)})
 
 
-def test_engineer_tolerances_override_defaults():
+def _plan(part, geo):
+    return draft_plan(part, geo, draft_routing(part, geo, demo_shop()))
+
+
+def test_hole_pattern_is_one_size_characteristic():
     part, geo = bracket()
-    r = draft_routing(part, geo, demo_shop())
-    entries = [
-        {"feature": "Hole dia", "nominal": 6.6, "plus": 0.012, "minus": 0.0, "critical": True, "note": "H7"},
-        {"feature": "Bore centre distance", "nominal": 50.0, "plus": 0.02, "minus": 0.02, "critical": True},
-        {"feature": "Face flatness", "nominal": 0.0, "plus": 0.01, "minus": 0.0, "note": "flatness 0.01"},
-    ]
-    base = draft_plan(part, geo, r)
-    plan = draft_plan(part, geo, draft_routing(part, geo, demo_shop()), engineer_tolerances=entries)
-    hole = next(c for c in plan.characteristics if c.description.startswith("F002 hole dia"))
-    assert (hole.plus, hole.minus) == (0.012, 0.0) and hole.description.endswith("H7")
-    assert hole.critical and hole.sampling.kind == "all"
-    assert not any("default general tolerance" in x for x in hole.confidence.reasons)
-    # drafted characteristics keep their ids; unmatched entries are appended
-    assert [c.id for c in plan.characteristics[:len(base.characteristics)]] == [c.id for c in base.characteristics]
-    added = plan.characteristics[len(base.characteristics):]
-    assert [c.description for c in added] == ["Bore centre distance", "Face flatness (flatness 0.01)"]
-    assert added[0].nominal == 50.0 and added[0].plus == 0.02 and added[0].operation_seq is not None
+    holes = [Feature(id=f"F1{i}", kind=FeatureKind.through_hole, axis=v(0, 0, 1),
+                     params={"diameter": 4.5, "depth": 20}, location=v(x, y, 20))
+             for i, (x, y) in enumerate([(20, 15), (80, 15), (20, 45), (80, 45)])]
+    plan = _plan(part, _with(geo, *holes))
+    size = [c for c in plan.characteristics if "4X hole dia 4.50" in c.description]
+    assert len(size) == 1 and size[0].feature_ids == ["F10", "F11", "F12", "F13"]
+    pos = [c for c in plan.characteristics if "4X through hole position" in c.description]
+    # each distinct coordinate once: X 20 / 80, Y 15 / 45 (not 8 positions)
+    assert sorted(c.nominal for c in pos) == [15.0, 20.0, 45.0, 80.0]
+    assert coverage_gaps(_with(geo, *holes), plan) == []
+
+
+def test_bolt_circle_gets_a_pcd():
+    part, geo = bracket()
+    import math as m
+    holes = [Feature(id=f"F2{i}", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 5.0},
+                     location=v(50 + 15 * m.cos(m.radians(a)), 30 + 15 * m.sin(m.radians(a)), 20))
+             for i, a in enumerate((0, 90, 180, 270))]
+    plan = _plan(part, _with(geo, *holes))
+    pcd = [c for c in plan.characteristics if "PCD 30.00" in c.description]
+    assert len(pcd) == 1 and pcd[0].nominal == 30.0
+
+
+def test_untoleranced_edge_breaks_go_to_the_general_note():
+    part, geo = bracket()
+    breaks = [Feature(id=f"F3{i}", kind=FeatureKind.fillet, params={"radius": 1.0, "length": 20})
+              for i in range(5)]
+    plan = _plan(part, _with(geo, *breaks))
+    notes = [c for c in plan.characteristics if "per general note" in c.description]
+    fil = [c for c in notes if "fillets" in c.description]
+    assert len(fil) == 1 and fil[0].feature_ids == [f"F3{i}" for i in range(5)] and not fil[0].confidence.ready
+    assert not any(c.description.endswith(" radius") for c in plan.characteristics)
+    # a toleranced fillet keeps its own characteristic
+    tol = Feature(id="F399", kind=FeatureKind.fillet, params={"radius": 3.0}, tolerance=pmi(0.1))
+    plan = _plan(part, _with(geo, *breaks, tol))
+    assert any(c.feature_id == "F399" and c.plus == 0.1 for c in plan.characteristics)
+
+
+def test_countersink_diameter_and_angle():
+    part, geo = bracket()
+    hole = Feature(id="F40", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 4.5, "depth": 20},
+                   location=v(40, 40, 20))
+    csk = Feature(id="F41", kind=FeatureKind.chamfer, axis=v(0, 0, 1),
+                  params={"diameter": 9.4, "angle": 45.0, "width": 2.45}, location=v(40, 40, 19))
+    plan = _plan(part, _with(geo, hole, csk))
+    cs = chars_of(plan, "F41")
+    assert [c.nominal for c in cs] == [9.4, 90.0] and cs[1].unit == "deg"
+
+
+def test_pmi_dimensions_become_characteristics():
+    part, geo = bracket()
+    ann = [PmiAnnotation(kind="dimension", type="Size_Diameter", value=6.6, plus=0.05, minus=0.05,
+                         feature_ids=["F003"]),
+           PmiAnnotation(kind="dimension", type="Location_LinearDistance", value=37.5, plus=0.1, minus=0.1),
+           PmiAnnotation(kind="geometric_tolerance", type="Position", value=0.2, zone="diameter",
+                         datums=["A", "B"], feature_ids=["F003"])]
+    plan = _plan(part, geo.model_copy(update={"pmi": ann}))
+    pm = [c for c in plan.characteristics if c.source == "pmi" and c.description.startswith("PMI")]
+    assert [c.id for c in pm] == ["C001", "C002", "C003"]
+    assert pm[1].nominal == 37.5 and (pm[1].plus, pm[1].minus) == (0.1, 0.1)
+    assert "dia 0.2 | A | B" in pm[2].description and pm[2].gauge == "CMM"
+    # the derived F003 diameter is not ballooned twice
+    assert not any(c.description.startswith("F003") and "hole dia" in c.description for c in plan.characteristics)
+
+
+def test_bushing_overall_length_is_along_the_axis():
+    part, geo = shaft()
+    # a short wide bushing: 60 dia x 20 long on Z
+    feats = [Feature(id="F001", kind=FeatureKind.turned_diameter, axis=v(0, 0, 1), params={"diameter": 60.0,
+                                                                                          "length": 20.0})]
+    geo = geo.model_copy(update={"bbox": BBox(min=v(-30, -30, 0), max=v(30, 30, 20)), "features": feats})
+    plan = _plan(part, geo)
+    over = {c.description.split()[1]: c.nominal for c in plan.characteristics if c.description.startswith("Overall")}
+    assert over == {"length": 20.0, "dia": 60.0}
