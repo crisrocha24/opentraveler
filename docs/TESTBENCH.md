@@ -97,6 +97,10 @@ placeholders.
 | `--history synthetic\|none` | shop history given to routing (the routing module's synthetic demo-shop history by default) |
 | `--carbon-url URL` | adds an "open in Carbon" link per card (`URL/x/part/<item id>`) once a real instance exists |
 | `--limit N` | first N parts only |
+| `--deadline-s S` | kill the workers and fail if the parts are not done in S seconds (also `MFGR_TB_DEADLINE_S` for synth, e2e and the gallery) |
+
+All process pools use the spawn start method (`testbench/pool.py`): forked workers
+under pytest in WSL inherited the Carbon mock's threads and deadlocked.
 
 ## The generator
 
