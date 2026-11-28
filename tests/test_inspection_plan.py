@@ -52,14 +52,16 @@ def test_bracket_characteristics():
     overall = [c for c in plan.characteristics if c.feature_id is None]
     assert [c.nominal for c in overall] == [100.0, 60.0, 20.0]
     assert [c.id for c in overall] == ["C001", "C002", "C003"]
-    # DRF: A = the top face, B = the toleranced bore F003, C = the bore F002 that clocks it
-    assert [(d.letter, d.feature_id) for d in plan.datums] == [("A", "F001"), ("B", "F003"), ("C", "F002")]
+    # DRF: A = the top face, B = the toleranced (functional) bore F003, C = a body face
+    # (F002 carries no requirement, so it is not a datum)
+    assert [(d.letter, d.feature_id) for d in plan.datums][:2] == [("A", "F001"), ("B", "F003")]
+    assert plan.datums[2].letter == "C" and plan.datums[2].kind == "plane"
     assert not any("true position" in c.description for c in chars_of(plan, "F003"))  # B is the origin
-    # hole: diameter + one true position to the DRF (C is located to A | B only)
+    # hole: diameter + one true position to the DRF
     f2 = chars_of(plan, "F002")
     assert [c.nominal for c in f2] == [6.6, 0.0]
     assert "dia" in f2[0].description and "true position" in f2[1].description
-    assert f2[1].datum_refs == ["A", "B"] and f2[1].zone == "diameter" and f2[1].minus == 0
+    assert f2[1].datum_refs == ["A", "B", "C"] and f2[1].zone == "diameter" and f2[1].minus == 0
     assert [(b.x, b.y) for b in f2[1].basic] == [(-80.0, 0.0)]  # basic dims from B's axis
     # side hole (axis X): true position to A | B | C, basic location from the origin
     f6 = chars_of(plan, "F006")
@@ -220,8 +222,9 @@ def test_hole_pattern_is_one_size_characteristic():
     assert len(size) == 1 and size[0].feature_ids == ["F10", "F11", "F12", "F13"]
     assert size[0].count == 4
     pos = [c for c in plan.characteristics if "4X through hole true position" in c.description]
-    # one true position for the pattern, four basic locations (not 8 coordinate checks)
-    assert len(pos) == 1 and len(pos[0].basic) == 4 and pos[0].count == 4
+    # one true position for the pattern, located once at its centre with its pitches (not 8 coordinate checks)
+    assert len(pos) == 1 and len(pos[0].basic) == 1 and pos[0].count == 4
+    assert pos[0].pattern == {"count_x": 2.0, "pitch_x": 60.0, "count_y": 2.0, "pitch_y": 30.0}
     assert coverage_gaps(_with(geo, *holes), plan) == []
 
 
@@ -232,12 +235,18 @@ def test_bolt_circle_gets_a_pcd():
                      location=v(50 + 15 * m.cos(m.radians(a)), 30 + 15 * m.sin(m.radians(a)), 20))
              for i, a in enumerate((0, 90, 180, 270))]
     plan = _plan(part, _with(geo, *holes))
-    assert not any("PCD" in c.description for c in plan.characteristics)  # basic unless the print tolerances it
+    # the PCD is BASIC (on the true position) unless the print tolerances it
+    assert not any("PCD" in c.description and "BASIC" not in c.description for c in plan.characteristics)
     part = part.model_copy(update={"requirements": [Requirement(feature="Bolt circle PCD", nominal=30.0, plus=0.1,
                                                                 minus=0.1)]})
     plan = _plan(part, _with(geo, *holes))
     pcd = [c for c in plan.characteristics if "PCD 30.00" in c.description]
     assert len(pcd) == 1 and pcd[0].nominal == 30.0 and pcd[0].plus == 0.1 and pcd[0].source == "engineer"
+    # the true position carries the design intent: PCD, count and angle as basics
+    tp = next(c for c in plan.characteristics if "4X through hole true position" in c.description)
+    assert tp.pattern == {"pcd": 30.0, "start_angle_deg": 0.0, "pitch_angle_deg": 90.0}
+    assert len(tp.basic) == 1  # located once, at the bolt circle centre
+    assert "PCD 30 BASIC, 4X 90 deg BASIC" in tp.description
 
 
 def test_untoleranced_edge_breaks_go_to_the_general_note():
@@ -319,3 +328,62 @@ def test_print_requirements_drive_the_plan():
         c.model_copy(update={"plus": 0.15, "minus": 0.15}) if c.requirement == "Bore dia" else c
         for c in plan.characteristics]})
     assert any("Bore dia" in g for g in coverage_gaps(geo, worse, part))
+
+
+def test_no_derived_nominal_has_more_than_two_decimals():
+    part, geo = bracket()
+    odd = [Feature(id="F50", kind=FeatureKind.pocket, axis=v(0, 0, 1),
+                   params={"length": 32.5, "width": 5.6699, "depth": 4.0}, location=v(30.123, 20.0, 20)),
+           Feature(id="F51", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 4.0, "depth": 20},
+                   location=v(138.076, 39.319, 20))]
+    part = part.model_copy(update={"requirements": [Requirement(feature="Bore dia", nominal=6.6125, plus=0.01,
+                                                                minus=0.0)]})
+    feats = [f.model_copy(update={"params": {**f.params, "diameter": 6.6125}}) if f.id == "F003" else f
+             for f in geo.features] + odd
+    geo = geo.model_copy(update={"features": feats, "bbox": BBox(min=v(0, 0, 0), max=v(140.004, 60, 20))})
+    plan = _plan(part, geo)
+    for c in plan.characteristics:
+        exact = c.source in ("pmi", "engineer", "drawing") and c.requirement is not None
+        if not exact:
+            assert abs(c.nominal - round(c.nominal, 2)) < 1e-9, (c.id, c.description, c.nominal)
+        for b in c.basic:
+            assert all(abs(x - round(x, 2)) < 1e-9 for x in (b.x, b.y, b.z)), (c.id, b)
+    w = next(c for c in plan.characteristics if c.feature_id == "F50" and "width" in c.description)
+    assert w.nominal == 5.67 and not w.confidence.ready and any("design dimension" in x for x in w.confidence.reasons)
+    fit = next(c for c in plan.characteristics if c.requirement == "Bore dia")
+    assert fit.nominal == 6.6125  # a toleranced fit value from the print stays exact
+
+
+def test_lug_holes_are_located_from_the_body_face():
+    """Lug holes are positioned (true position + basics) from the body's flat side, not a
+    lug tip and not from one of the lug holes made into a datum."""
+    part, geo = bracket()
+    prof = Feature(id="F60", kind=FeatureKind.outer_profile, axis=v(0, 0, 1),
+                   params={"length": 104, "width": 60, "height": 20, "flat_minx": 12.0, "flat_minx_area": 1200.0,
+                           "flat_miny": 0.0, "flat_miny_area": 1600.0, "flat_maxx": 92.0, "flat_maxx_area": 1200.0})
+    lugs = [Feature(id=f"F6{i + 1}", kind=FeatureKind.through_hole, axis=v(0, 0, 1),
+                    params={"diameter": 3.4, "depth": 6}, location=v(x, y, 6))
+            for i, (x, y) in enumerate([(4, 10), (4, 50), (100, 10), (100, 50)])]
+    feats = [f for f in geo.features if f.id not in ("F002", "F003")] + [prof] + lugs
+    plan = _plan(part, geo.model_copy(update={"features": feats}))
+    b, c = plan.datums[1], plan.datums[2]
+    assert b.kind == c.kind == "plane" and "body face" in b.note and "body face" in c.note
+    tp = next(c for c in plan.characteristics if "4X through hole true position" in c.description)
+    assert tp.pattern == {"count_x": 2.0, "pitch_x": 96.0, "count_y": 2.0, "pitch_y": 40.0}
+    # the pattern centre from the -X body face at x = 12 (not the lug tip at 0): 52 - 12
+    assert [(b.x, b.y) for b in tp.basic] == [(40.0, 30.0)]
+
+
+def test_four_holes_on_a_square_are_a_grid_not_a_bolt_circle():
+    """4 holes on a 32 square are dimensioned 2X 32 x 2X 32, never PCD 45.25 (32 x sqrt 2)."""
+    part, geo = bracket()
+    sq = [Feature(id=f"F7{i}", kind=FeatureKind.through_hole, axis=v(0, 0, 1), params={"diameter": 4.5, "depth": 20},
+                  location=v(x, y, 20)) for i, (x, y) in enumerate([(44.0, 14.0), (76.0, 14.0), (44.0, 46.0),
+                                                                    (76.0, 45.98)])]
+    feats = [f for f in geo.features if f.id not in ("F002", "F003")] + sq
+    plan = _plan(part, geo.model_copy(update={"features": feats}))
+    tp = next(c for c in plan.characteristics if "4X through hole true position" in c.description)
+    assert "PCD" not in tp.description and "pcd" not in (tp.pattern or {})
+    assert tp.pattern == {"count_x": 2.0, "pitch_x": 32.0, "count_y": 2.0, "pitch_y": 31.99}
+    assert not any("PCD" in c.description for c in plan.characteristics)
+    assert len(tp.basic) == 1
