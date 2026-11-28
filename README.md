@@ -22,13 +22,13 @@ OpenTraveler reads a STEP file and drafts a routing with setup and run times, an
 
 | What | Result | Source |
 |---|---|---|
-| Releases through the DB test backend (self-hosted Carbon, direct database) | **100 / 100** passed, empty read-back diff; median 111 ms, p95 270 ms per release | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
+| Releases through the DB test backend (self-hosted Carbon, direct database) | **100 / 100** passed, empty read-back diff; median 83 ms, p95 107 ms per release | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
 | Releases through the HTTP backend against a mock validated request-by-request against Carbon's live OpenAPI spec | **31 / 31** passed | [`docs/status/carbon_http.json`](docs/status/carbon_http.json) |
-| Carbon, API and MCP tests in the DB run (6 test files) | **43 / 43** passed | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
-| Example part OT-1001 released end to end (DB test backend) | item, make method and inspection plan written to self-hosted Carbon, read-back diff empty | [`docs/status/carbon_db.json`](docs/status/carbon_db.json); screenshot below |
+| Carbon, API and MCP tests in the DB run (9 test files) | **76 / 76** passed | [`docs/status/carbon_db.json`](docs/status/carbon_db.json) |
+| Example part OT-1001 released end to end (DB test backend) | item, make method and inspection plan written to self-hosted Carbon, read-back diff empty; 2 lines left flagged for the engineer (outside-processing supplier, stock material mapping) | [`docs/status/carbon_db.json`](docs/status/carbon_db.json); screenshot below |
 | Example parts analyzed by the geometry module | 8 parts, 651 B-rep faces, 293 features | `examples/hero/site_assets.py` |
 
-In the DB run, the release mix is 25 parts, each released new, re-released unchanged, re-released with a routing change and re-released unchanged again. Release writes, then reads everything back and compares it with the approved draft; any difference fails the release.
+In the DB run, the release mix is 25 parts, each released new, re-released unchanged, re-released with a routing change and re-released unchanged again. Each release also writes a stock line, outside-processing terms and the approval record. Release writes, then reads everything back and compares it with the approved draft; any difference fails the release.
 
 <img alt="OT-1001 bill of process in Carbon's own interface after release through the DB test backend, on a self-hosted Carbon instance" src="docs/media/carbon-ot1001-bill-of-process.jpg" width="720">
 
@@ -145,7 +145,7 @@ C014   Bore dia 47.000 +0.025/-0.000  bore gauge     every part   FLAGGED
 | Inspection plan | Drafts plans; characteristic counts being reviewed |
 | 2D drawing (SVG, PDF, DXF) | In progress; sheets are published after they pass the drawing checker |
 | Release to Carbon with read-back diff | DB test backend: 100/100 against self-hosted Carbon. HTTP backend: tested against a mock validated against Carbon's OpenAPI spec; no live HTTP run yet |
-| API and MCP server | Works (part of the 43/43 above) |
+| API and MCP server | Works (part of the 76/76 above) |
 | Review web UI | Works in mock mode with sample data (screenshots above) |
 | Docker compose | Works (`docker compose up --build`) |
 | Exports: AS9102 Forms 1-3, traveler PDF, QIF 3, quote CSV | Work on any draft; unapproved drafts are marked. QIF has characteristics only |
