@@ -15,7 +15,7 @@ from .annotate import (HOLE_KINDS, Ann, Builder, Val, _vec, bind, choose_orienta
 from .annotate import P
 from .engineer import engineer_dims
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
-from .fmt import general_block_lines
+from .fmt import general_block_lines, num, tol_suffix
 from .layout import BALLOON_R, Layout, notes_height
 from .sheet import SYMBOLS, Sheet, Text, prim_bbox, rect_inflate, rects_overlap, seg_hits_rect, segments, text_width
 from .titleblock import draw_border, draw_title_block, frame_rect, title_rect
@@ -436,11 +436,12 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         b.section_view = sp[0]  # its hidden internal edges will be visible cut edges
     for c in plan.characteristics:  # tapped holes the engineer named
         m = re.search(r"\bthread (M[\d.]+[xX][\d.]+(?:-\w+)?)(?: depth ([\d.]+))?", c.description)
-        f = next((x for x in geo.features if x.id == c.feature_id), None)
-        if m and f is not None and f.kind in HOLE_KINDS:
-            b.threads[f.id] = m.group(1).upper()
-            if m.group(2):
-                b.thread_depth[f.id] = float(m.group(2))
+        for fid in c.feature_ids or [c.feature_id]:  # every hole of a 4X pattern
+            f = next((x for x in geo.features if x.id == fid), None)
+            if m and f is not None and f.kind in HOLE_KINDS:
+                b.threads[f.id] = m.group(1).upper()
+                if m.group(2):
+                    b.thread_depth[f.id] = float(m.group(2))
     b.build()
 
     unbound, bind_reasons = bind(b.anns, plan.characteristics)
@@ -458,7 +459,8 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     placed = engineer_dims(b, unbound, names)
     unbound = [c for c in unbound if c not in placed]
     # geometric tolerances as feature control frames, datum notes as datum symbols
-    g_placed, used_notes, g_reasons = apply_gdt(b, geo, unbound, part_notes, plan.characteristics)
+    g_placed, used_notes, g_reasons = apply_gdt(b, geo, unbound, part_notes, plan.characteristics,
+                                                plan.datums)
     unbound = [c for c in unbound if c not in g_placed]
     part_notes = [n for n in part_notes if n not in used_notes]
     reasons += g_reasons
@@ -509,8 +511,18 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
     note_anns = []
     for c in unbound:
         desc = c.description.upper()
-        if is_note_characteristic(c) and (c.plus or c.minus):
+        if is_note_characteristic(c) and (c.plus or c.minus) and abs(c.nominal) > 1e-9:
             desc += f" ({c.plus:g}/-{c.minus:g})" if c.plus != c.minus else f" ({c.plus:g})"
+        # a geometric tolerance's zone is in its own words: no plus/minus suffix
+        elif c.nominal > 0 and (c.plus or c.minus):
+            # a size shown as a note still carries its plan limits, next to its value
+            suf = tol_suffix(c.nominal, c.plus, c.minus, c.unit, "explicit" if c.requirement else "linear")
+            if suf:
+                vals = "|".join(re.escape(x) for x in (f"{c.nominal:.2f}", num(c.nominal)))
+                pat = r"(?<![\d.])(" + vals + r")(?![\d.])"
+                desc, n = re.subn(pat, lambda mm: mm.group(1) + suf, desc, count=1)
+                if not n:
+                    desc += f" {num(c.nominal)}{suf}"
         a = Ann(f"NC{c.id}", "note", None, [[desc]])
         a.extra_chars.append(c)
         note_anns.append(a)

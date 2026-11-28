@@ -57,7 +57,7 @@ class Val:
         return t
 
 
-FIT_RE = re.compile(r"\b([A-Za-z]{1,2}\d{1,2})$")
+FIT_RE = re.compile(r"\b([A-Za-z]{1,2}\d{1,2})\]?$")  # "... H7" or "... [Shaft bore dia H7]"
 THREAD_RE = re.compile(r"\bthread (M\d+(?:\.\d+)?(?:\s*[xX]\s*\d+(?:\.\d+)?)?(?:-\w+)?)")
 
 
@@ -104,6 +104,7 @@ class Ann:
     rank: int = 1  # 0 positions, 1 features, 2 overall (outermost)
     omittable: bool = False
     ref: bool = False
+    basic: bool = False  # locates a true-position feature: drawn in a basic-dimension frame
     # ordinate
     axis: str = "x"
     datum: float = 0.0
@@ -111,6 +112,7 @@ class Ann:
     target: tuple[float, float] = (0.0, 0.0)
     target_r: float = 0.0
     edge_snap: bool = False  # leader arrow stops on the first visible edge (pockets, slots)
+    edge_dir: tuple[float, float] | None = None  # datum tip: the edge the triangle stands on (view axes)
     notes: list[str] = field(default_factory=list)  # reasons attached to this annotation
     extra_chars: list = field(default_factory=list)  # characteristics shown by a note line
     extra_targets: list = field(default_factory=list)  # callout: more leaders from the elbow (same view)
@@ -1225,7 +1227,14 @@ def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
             return True
 
         hit = None
-        if c.feature_id:
+        if c.feature_id and (c.kind == "thread" or THREAD_RE.search(c.description)):
+            # a thread is the hole's (or the diameter's) callout, whatever size the model carries
+            fids = set(c.feature_ids or [c.feature_id])
+            hit = next(((a, v) for a, v in vals if v.unit == unit and v.prefix == DIA and fids & set(v.feature_ids)),
+                       None)
+        if hit is not None:
+            pass
+        elif c.feature_id:
             hit = next(((a, v) for a, v in vals if ok(v) and c.feature_id in v.feature_ids), None)
             if hit is None:
                 hit = next(((a, v) for a, v in vals if ok(v) and v.generic), None)

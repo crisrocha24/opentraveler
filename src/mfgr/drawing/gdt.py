@@ -33,9 +33,10 @@ class Fcf(Val):
     sym: str = ""
     tol: float = 0.0
     datums: str = ""
+    dia: bool = False  # cylindrical tolerance zone
 
     def render(self) -> str:
-        cells = [self.sym, num(self.tol)] + ([self.datums] if self.datums else [])
+        cells = [self.sym, (DIA if self.dia else "") + num(self.tol)] + ([self.datums] if self.datums else [])
         return "│ " + " │ ".join(cells) + " │"
 
 
@@ -77,8 +78,10 @@ def _target_words(c) -> str:
 
 
 class Gdt:
-    def __init__(self, b: Builder, geo, chars, part_notes: list[str], all_chars=None):
+    def __init__(self, b: Builder, geo, chars, part_notes: list[str], all_chars=None, datums=None):
         self.b, self.geo, self.chars, self.notes = b, geo, chars, part_notes
+        self.datums = list(datums or [])  # the plan's datum reference frame
+        self.referenced: set[str] = set()  # datum letters the frames placed here refer to
         self.all_chars = list(all_chars) if all_chars is not None else list(chars)
         self.reasons: list[str] = []
         self.placed: list = []
@@ -261,6 +264,110 @@ class Gdt:
                 self.placed.append(c)
                 continue
         self._datums()
+        self._positions()
+        self._plan_datums()
+
+    # ---------- the plan's true positions and datum reference frame ----------
+    def _feature_callout(self, fids: set[str]) -> Ann | None:
+        for a in self.b.anns:
+            if a.kind == "callout" and any(fids & set(v.feature_ids) for v in a.values()):
+                return a
+        return None
+
+    def _positions(self) -> None:
+        """A true-position row of the plan (zone, datum references, basic location)
+        becomes a frame under the size callout of the features it controls."""
+        for c in self.chars:
+            if c in self.placed or c.kind != "position" or abs(c.nominal) > 1e-9 or not c.datum_refs:
+                continue
+            tol = c.plus + c.minus
+            fids = set(c.feature_ids or ([c.feature_id] if c.feature_id else []))
+            a = self._feature_callout(fids) if fids and tol > 0 else None
+            if a is None:
+                continue
+            a.lines.append([Fcf(0.0, unit="gdt", sym=SYM["position"], tol=tol, datums=" │ ".join(c.datum_refs),
+                                dia=c.zone == "diameter", chars=[c])])
+            self.placed.append(c)
+            self.referenced |= set(c.datum_refs)
+            for o in self.b.anns:  # its untoleranced location dimensions are basic
+                if o.kind in ("linear", "ordinate") and not o.char_ids and not o.ref and any(
+                        fids & set(v.feature_ids) for v in o.values()):
+                    o.basic = True
+
+    def _plane_point(self, n, origin):
+        """(view, point) on a visible edge of the datum plane, seen edge-on."""
+        n = np.asarray(n, dtype=float)
+        o = np.asarray(origin, dtype=float)
+        for vn in ("front", "top", "right"):
+            v = self.b.views.get(vn)
+            if v is None or abs(float(n @ v.zdir)) > 1e-3:
+                continue
+            dx, dy = v.project_dir(n)
+            ox, oy = v.project(o)
+            best = None
+            for x1, y1, x2, y2 in v.lines_v:
+                if abs(dx) > 0.99 and abs(x1 - ox) < 1e-3 and abs(x2 - ox) < 1e-3:
+                    L, p = abs(y2 - y1), (ox, min(y1, y2) + 0.25 * abs(y2 - y1))
+                elif abs(dy) > 0.99 and abs(y1 - oy) < 1e-3 and abs(y2 - oy) < 1e-3:
+                    L, p = abs(x2 - x1), (min(x1, x2) + 0.25 * abs(x2 - x1), oy)
+                else:
+                    continue
+                if best is None or L > best[0]:
+                    best = (L, p, (0.0, 1.0) if abs(dx) > 0.99 else (1.0, 0.0))
+            if best is not None:
+                return vn, best[1], best[2]
+        return None
+
+    def _face_frame(self, hit) -> Ann | None:
+        """The frame callout already on the top or bottom face of the front view, when
+        the datum plane is that face."""
+        if hit is None or hit[0] != "front" or hit[2] != (1.0, 0.0):
+            return None
+        bb = self._front().bbox
+        y = hit[1][1]
+        key = "low" if abs(y - bb[1]) < 1e-3 else "high" if abs(y - bb[3]) < 1e-3 else None
+        return self.surface_anns.get(key) if key else None
+
+    def _plan_datums(self) -> None:
+        """A datum feature symbol for every DRF letter a placed frame refers to and the
+        sheet does not show yet; one that cannot be placed is said, never dropped."""
+        shown = {p.letter for a in self.b.anns for ln in a.lines for p in ln if isinstance(p, DatumBox)}
+        for d in self.datums:
+            if d.letter not in self.referenced or d.letter in shown:
+                continue
+            box = DatumBox(0.0, unit="gdt", letter=d.letter)
+            done = False
+            ft = next((x for x in self.geo.features if x.id == d.feature_id), None)
+            if d.kind == "axis" and ft is not None:
+                a = self._feature_callout({ft.id})
+                if a is not None:
+                    a.lines += [[SPACER], [box]]
+                    done = True
+                elif ft.kind == FeatureKind.turned_diameter and self.b.o.family == "rotational":
+                    pt = self._journal_point(ft)
+                    if pt is not None:
+                        a = Ann(self.b.nid("G"), "callout", "front", [[box]], target=pt, target_r=0.0,
+                                edge_dir=(1.0, 0.0))
+                        a.notes.append("datum-tip")
+                        self.b.add(a)
+                        done = True
+            elif d.kind == "plane" and d.direction is not None and d.origin is not None:
+                hit = self._plane_point(_vec(d.direction), _vec(d.origin))
+                fr = self._face_frame(hit)
+                if fr is not None:
+                    fr.lines += [[SPACER], [box]]  # the face already carries a frame: the datum stands on it
+                    done = True
+                elif hit is not None:
+                    a = Ann(self.b.nid("G"), "callout", hit[0], [[box]], target=hit[1], target_r=0.0,
+                            edge_dir=hit[2])
+                    a.notes.append("datum-tip")
+                    self.b.add(a)
+                    done = True
+            if done:
+                shown.add(d.letter)
+            else:
+                self.reasons.append(f"datum {d.letter} ({d.note or d.kind}): its feature is not on a view; add the "
+                                    "datum feature symbol")
 
     def _datums(self) -> None:
         rot = self.b.o.family == "rotational"
@@ -279,7 +386,8 @@ class Gdt:
                         pt = self._journal_point(ft)
                         if pt is None:
                             continue
-                        a = Ann(self.b.nid("G"), "callout", "front", [], target=pt, target_r=0.0)
+                        a = Ann(self.b.nid("G"), "callout", "front", [], target=pt, target_r=0.0,
+                                edge_dir=(1.0, 0.0))
                         a.notes.append("datum-tip")
                         self.b.add(a)
                     else:
@@ -305,7 +413,7 @@ class Gdt:
                     if pt is not None:
                         a = Ann(self.b.nid("G"), "callout", "front", [[DatumBox(0.0, unit="gdt",
                                                                                 letter=letters[0])]],
-                                target=pt, target_r=0.0)
+                                target=pt, target_r=0.0, edge_dir=(1.0, 0.0))
                         a.notes.append("datum-tip")
                         self.b.add(a)
                         done = 1
@@ -315,8 +423,8 @@ class Gdt:
                 self.reasons.append(f"datum note '{note}': the datum feature was not found; kept as a note")
 
 
-def apply_gdt(b: Builder, geo, chars, part_notes: list[str], all_chars=None):
-    g = Gdt(b, geo, chars, part_notes, all_chars)
+def apply_gdt(b: Builder, geo, chars, part_notes: list[str], all_chars=None, datums=None):
+    g = Gdt(b, geo, chars, part_notes, all_chars, datums)
     g.apply()
     return g.placed, g.used_notes, g.reasons
 

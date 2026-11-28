@@ -81,6 +81,15 @@ class Layout:
         self.problems: list[str] = []
 
     # ---------- registry ----------
+    def basic_box(self, a: Ann, t: Text) -> None:
+        """The basic-dimension frame round a placed dimension value."""
+        if not a.basic:
+            return
+        x0, y0, x1, y1 = t.bbox()
+        x0, y0, x1, y1 = x0 - 0.7, y0 - 0.7, x1 + 0.7, y1 + 0.7
+        for q in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)):
+            self.sheet.add(Line(*q, layer=DIMS, style="thin", owner=a.id))
+
     def line(self, x1, y1, x2, y2, owner, layer=DIMS, style="thin", register=True):
         self.sheet.add(Line(x1, y1, x2, y2, layer=layer, style=style, owner=owner))
         if register:
@@ -347,6 +356,7 @@ class Layout:
             self.sheet.add(arrowhead(P(hi, pos), (-1, 0) if horiz else (0, -1), own))
         tx, ty = P(t_mid, pos)
         t = self.text(Text(tx, ty, it["txt"], TS, layer=DIMS, anchor="middle", owner=own, kind="dim"))
+        self.basic_box(a, t)
         pl = self.placed.setdefault(a.id, Placed(a))
         pl.texts.append(t)
         out = (0, sign) if horiz else (sign, 0)
@@ -407,6 +417,7 @@ class Layout:
                 t = Text(xc + sign * 1.0, p, it["txt"], TS, layer=DIMS, anchor="start" if sign > 0 else "end",
                          owner=own)
             self.text(t)
+            self.basic_box(a, t)
             pl = self.placed.setdefault(a.id, Placed(a))
             pl.texts.append(t)
             maxw = max(maxw, it["w"])
@@ -636,8 +647,17 @@ class Layout:
         if "datum-tip" in a.notes:
             # datum feature symbol: a filled triangle standing on the feature
             px, py = -uy, ux
+            nx, ny = ux, uy
+            ed = getattr(a, "edge_dir", None)
+            if ed is not None:
+                # the base lies on the feature edge, the apex on the leader's side of it
+                en = math.hypot(*ed) or 1.0
+                px, py = ed[0] / en, ed[1] / en
+                nx, ny = -py, px
+                if nx * ux + ny * uy < 0:
+                    nx, ny = -nx, -ny
             self.sheet.add(Poly([(tip[0] + px * 1.6, tip[1] + py * 1.6), (tip[0] - px * 1.6, tip[1] - py * 1.6),
-                                 (tip[0] + ux * 2.6, tip[1] + uy * 2.6)], layer=DIMS, style="thin", closed=True,
+                                 (tip[0] + nx * 2.6, tip[1] + ny * 2.6)], layer=DIMS, style="thin", closed=True,
                                 fill=True, owner=own))
         else:
             self.sheet.add(arrowhead(tip, (-ux, -uy), own))

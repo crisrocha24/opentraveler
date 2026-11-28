@@ -8,7 +8,7 @@ edge to a hidden one).
 
 from __future__ import annotations
 
-from .annotate import DIA, HOLE_KINDS, Ann, Builder, Val, is_note_characteristic
+from .annotate import DIA, HOLE_KINDS, Ann, Builder, Val, hole_visible, is_note_characteristic
 from .views import View
 
 TOL = 0.01
@@ -33,12 +33,14 @@ def engineer_dims(b: Builder, chars: list, names: list[str]) -> list:
     """Adds a dimension for each characteristic it can place; returns those."""
     placed = []
     for c in chars:
-        if c.feature_id is not None or c.unit != "mm" or c.nominal <= 0 or is_note_characteristic(c):
-            continue
         d0 = c.description.lower()
+        # a plan centre distance names its two holes: dimension between those
+        between = len(c.feature_ids) == 2 and ("centre distance" in d0 or "center distance" in d0)
+        if (c.feature_id is not None and not between) or c.unit != "mm" or c.nominal <= 0                 or is_note_characteristic(c):
+            continue
         rules = (1,) if any(w in d0 for w in ("pattern", "spacing", "centre distance", "center distance",
                                                "pcd", "bolt circle")) else (1, 2, 3)
-        a = _find(b, c.nominal, names, rules)
+        a = _find(b, c.nominal, names, rules, set(c.feature_ids) if between else None)
         if a is None:
             continue
         d = c.description.lower()
@@ -61,12 +63,17 @@ def _lin(b: Builder, vname: str, nom: float, orient: str, side: str, p1, p2, r1=
                rank=1)
 
 
-def _find(b: Builder, nom: float, names: list[str], rules=(1, 2, 3)) -> Ann | None:
+def _find(b: Builder, nom: float, names: list[str], rules=(1, 2, 3), fids: set | None = None) -> Ann | None:
+    if fids:  # the views that show those holes, not hidden, first
+        fts = [f for f in b.geo.features if f.id in fids]
+        names = sorted(names, key=lambda n: not all(hole_visible(b.views[n], f) for f in fts))
     for vname in names if 1 in rules else ():
         v = b.views[vname]
         bb = v.bbox
         midx, midy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
         pts = _holes(b, vname)
+        if fids:
+            pts = [p for p in pts if p[3] in fids]
         # 1. two hole centres on one line
         for i, p in enumerate(pts):
             for q in pts[i + 1:]:
