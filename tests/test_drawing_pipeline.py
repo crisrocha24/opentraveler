@@ -1,0 +1,88 @@
+"""Drawings driven by the real geometry -> routing -> inspection chain, on the
+test parts and the hero example parts. Outputs land in out/drawing/pipeline/ and
+out/drawing/hero/ for review."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from test_drawing_parts import OUT, check_outputs, make_bracket, make_plate, make_shaft
+
+from mfgr.model import PartInput
+
+ROOT = Path(__file__).resolve().parents[1]
+HERO = ROOT / "examples" / "hero"
+HERO_PARTS = ["robot_elbow_bracket", "gearbox_housing", "quad_motor_mount", "spindle_shaft", "sheet_enclosure",
+              "heatsink_block", "pump_hub", "welded_bracket"]
+
+
+def run_chain(part: PartInput, step: str, out: str):
+    from mfgr.drawing import draft_drawing
+    from mfgr.geometry import analyze
+    from mfgr.inspection import draft_plan
+    from mfgr.routing import draft_routing
+    from mfgr.routing.shop import demo_shop
+
+    geo = analyze(step, out)
+    routing = draft_routing(part, geo, demo_shop())
+    plan = draft_plan(part, geo, routing)
+    dwg = draft_drawing(part, step, geo, plan, out)
+    summary = {
+        "part": part.part_number, "ready": dwg.confidence.ready, "checks": dwg.checks,
+        "reasons": dwg.confidence.reasons, "scale": dwg.confidence.estimates.get("scale"),
+        "characteristics": len(plan.characteristics), "dimensions": len(dwg.dimensions),
+        "features": [f"{f.id} {f.kind.value} {f.params}" for f in geo.features],
+        "plan": [f"{c.id} {c.feature_id} {c.description} {c.nominal} {c.unit}" for c in plan.characteristics],
+    }
+    Path(out, "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    return geo, plan, dwg
+
+
+def assert_complete(dwg, plan):
+    check_outputs(dwg)
+    assert dwg.checks["views_present"], dwg.confidence.reasons
+    assert dwg.checks["outputs_valid"], dwg.confidence.reasons
+    shown = {d.characteristic_id: d.balloon for d in dwg.dimensions if d.characteristic_id}
+    for i, c in enumerate(plan.characteristics, start=1):
+        assert shown.get(c.id) == i, c.id  # every characteristic is on the sheet with its balloon
+    if not dwg.confidence.ready:
+        assert dwg.confidence.reasons  # never not-ready without saying why
+
+
+@pytest.mark.parametrize("maker", [make_plate, make_shaft, make_bracket], ids=["plate", "shaft", "bracket"])
+def test_chain_on_test_parts(tmp_path, maker):
+    part, step, _, _ = maker(str(tmp_path))
+    out = OUT / "pipeline" / part.part_number
+    out.mkdir(parents=True, exist_ok=True)
+    geo, plan, dwg = run_chain(part, step, str(out))
+    assert_complete(dwg, plan)
+
+
+@pytest.mark.parametrize("name", HERO_PARTS)
+def test_hero_parts(tmp_path, name):
+    if not (HERO / f"{name}.py").exists():
+        pytest.skip("hero parts not present")
+    sys.path.insert(0, str(HERO))
+    try:
+        mod = importlib.import_module(name)
+        shape = mod.build()
+    finally:
+        sys.path.remove(str(HERO))
+    from build123d import export_step
+
+    meta = json.loads((HERO / f"{name}.meta.json").read_text(encoding="utf-8"))
+    out = OUT / "hero" / name
+    out.mkdir(parents=True, exist_ok=True)
+    step = str(out / f"{name}.step")
+    export_step(shape, step)
+    part = PartInput(part_number=meta["part_number"], revision=meta.get("revision", "A"),
+                     description=meta.get("description", ""), material=meta.get("material"),
+                     quantity=meta.get("quantity"), finish=meta.get("finish"), step_path=step)
+    geo, plan, dwg = run_chain(part, step, str(out))
+    assert_complete(dwg, plan)

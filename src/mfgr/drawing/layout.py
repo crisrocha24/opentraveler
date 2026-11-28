@@ -36,6 +36,18 @@ def seg_cross(a, b) -> bool:
     return (d1 * d2 < -1e-9) and (d3 * d4 < -1e-9)
 
 
+def _row_clear(a: dict, b: dict) -> bool:
+    """Two dims fit one row when their lines at most share an end point (a chain)
+    and their texts stay 2 mm apart."""
+    if a["ihi"] <= b["ilo"] + 1e-6 or b["ihi"] <= a["ilo"] + 1e-6:
+        def text_iv(d):
+            L = d["w"] if d.get("horiz", True) else TS
+            return d["t_mid"] - L / 2, d["t_mid"] + L / 2
+        (a0, a1), (b0, b1) = text_iv(a), text_iv(b)
+        return a1 + 2.0 <= b0 or b1 + 2.0 <= a0
+    return False
+
+
 def _seg_param(p, q, a, b):
     """Parameter t on p->q where it crosses segment a-b, or None."""
     rx, ry = q[0] - p[0], q[1] - p[1]
@@ -166,7 +178,7 @@ class Layout:
                 inner, outer = TS / 2, TS / 2 + (bw and 2 * BALLOON_R + 1.0)
             else:
                 inner, outer = w / 2, w / 2 + bw
-            items.append(dict(a=a, s1=s1, s2=s2, lo=lo, hi=hi, txt=txt, w=w, inside=inside, t_mid=t_mid,
+            items.append(dict(a=a, s1=s1, s2=s2, lo=lo, hi=hi, txt=txt, w=w, inside=inside, t_mid=t_mid, horiz=horiz,
                               ilo=ilo, ihi=ihi, inner=inner, outer=outer, rank=a.rank))
         items.sort(key=lambda it: (it["rank"] >= 2, it["rank"], it["hi"] - it["lo"]))
         rows: list[list[dict]] = []
@@ -181,7 +193,7 @@ class Layout:
             while True:
                 if r >= len(rows):
                     rows.append([])
-                if all(it["ihi"] + 2.0 < o["ilo"] or o["ihi"] + 2.0 < it["ilo"] for o in rows[r]):
+                if all(_row_clear(it, o) for o in rows[r]):
                     rows[r].append(it)
                     break
                 r += 1
@@ -383,6 +395,9 @@ class Layout:
                     tx0 = sh[0] + 1.0 if right else sh[0] - 1.0 - w - bw
                     top = el[1] + TS / 2
                     block = (tx0, top - TS - (n - 1) * LINE_H, tx0 + w + bw, top)
+                    if nb:  # balloons are taller than the text line they sit on
+                        block = (block[0], min(block[1], el[1] - BALLOON_R - 0.5), block[2],
+                                 max(block[3], el[1] + BALLOON_R + 0.5))
                     if not self.free(block, pad=1.0):
                         continue
                     legs = [(tip[0], tip[1], el[0], el[1]), (el[0], el[1], sh[0], sh[1])]

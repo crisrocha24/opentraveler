@@ -135,10 +135,10 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     # iso: the first free region in the upper right that takes the largest scale
     regions = []
     if has_top:
-        regions.append((env["top"][2] + VIEW_GAP, max(env["right"][3], tb[3]) + VIEW_GAP, frame[2] - 5, frame[3] - 5))
-    regions.append((env["right"][0], max(env["right"][3], env["front"][3], tb[3]) + VIEW_GAP, frame[2] - 5,
-                    frame[3] - 5))
-    regions.append((env["right"][2] + VIEW_GAP, tb[3] + VIEW_GAP, frame[2] - 5, frame[3] - 5))
+        regions.append((env["top"][2] + VIEW_GAP, max(env["right"][3], tb[3]) + VIEW_GAP, frame[2] - 8, frame[3] - 8))
+    regions.append((env["right"][0], max(env["right"][3], env["front"][3], tb[3]) + VIEW_GAP, frame[2] - 8,
+                    frame[3] - 8))
+    regions.append((env["right"][2] + VIEW_GAP, tb[3] + VIEW_GAP, frame[2] - 8, frame[3] - 8))
     iw, ih = iso.size
     iso_s, reg = None, None
     for cand in [c for c in SCALES if c <= s]:
@@ -153,7 +153,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
         iso_s, reg = (iso_s or s / 4), (reg or regions[0])
     iso.scale = iso_s
     iso.ox = (reg[0] + reg[2]) / 2 - iw * iso_s / 2
-    iso.oy = (reg[1] + reg[3]) / 2 - ih * iso_s / 2
+    iso.oy = (reg[1] + reg[3]) / 2 - ih * iso_s / 2 + (3.0 if iso_s != s else 0.0)
     at.iso_scale = iso_s
 
     # pass 2: draw
