@@ -92,6 +92,7 @@ The **MCP server** (`--profile mcp`) lets an assistant act through the API as th
   - Don't paste them into support tickets.
   - `*_FILE` variables for Docker secrets are on the gap list (G038).
 - Give the Carbon API key the smallest scope Carbon allows for items, methods and quality documents, and rotate it on staff changes.
+- Document upload (drawing and STEP into the item's Files) uses Carbon's storage API. On the test instance it runs with the storage **service-role key**, which bypasses row-level security. Never configure that key on a production install. Keep the secrets file outside the repository and the data volume, readable only by the service account.
 - The `db` backend is for a self-hosted **test** instance only. It connects with a role that bypasses Carbon's row-level security; never point it at production.
 
 ## Logs and audit (800-171 3.3)
@@ -113,7 +114,7 @@ That is panel gap G029. Until it is closed, mark printed and exported documents 
 
 - [ ] Image built outside, digest recorded, loaded inside.
 - [ ] API reachable only through the TLS proxy; the proxy authenticates against the IdP.
-- [ ] Authenticator installed; audit trail shows real user names.
+- [ ] Proxy mode on (`MFGR_AUTH_HEADER`, `MFGR_AUTH_PROXY_SECRET`); roles from IdP groups; `/me` shows `mode: proxy`.
 - [ ] Carbon self-hosted inside the boundary (or the mock); no other outbound route.
 - [ ] `mfgr-data` on encrypted storage, backed up, with retention set.
 - [ ] Secrets out of compose files; Carbon key least-privilege.
