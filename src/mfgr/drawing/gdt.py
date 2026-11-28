@@ -292,10 +292,13 @@ class Gdt:
                 if top is not None:
                     # on an extension line of the face, beyond the rim: it reads as the face,
                     # never as the outside diameter at the corner (Y14.5 7.4)
-                    self.b.thread_lines.append(("front", (pt[0], top + 1.0), (pt[0], top + 9.0)))
-                    pt = (pt[0], top + 5.0)
+                    # carried up past the overall-length dimension above the flange, so the
+                    # leader meets it clear of that dimension's extension line
+                    self.b.thread_lines.append(("front", (pt[0], top + 1.0), (pt[0], top + 27.0)))
+                    pt = (pt[0], top + 24.0)
                 a = self._frame_callout("front", pt, [[val]], "face")
-                a.cone = (0.5 * getattr(self, "_face_out", -1.0), 0.87, 50.0)
+                # in at about 45 degrees from the inboard side, never along the line
+                a.cone = (-0.7 * getattr(self, "_face_out", -1.0), 0.7, 20.0)
                 self.placed.append(c)
                 continue
             if kind == "flatness":
