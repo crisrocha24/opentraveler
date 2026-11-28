@@ -209,7 +209,7 @@ class Gdt:
         merged = pieces or merged
         # the body's face, not a lug standing out of it
         try:
-            from mfgr.inspection.plan import body_datums
+            from .bodyfaces import body_datums
             lo, hi = body_datums(self.geo)
             j = int(np.argmax(np.abs(f.xdir)))
             b0, b1 = sorted((lo[j] * f.xdir[j], hi[j] * f.xdir[j]))
@@ -470,8 +470,24 @@ class Gdt:
                     fr.lines += [[SPACER], [box]]  # the face already carries a frame: the datum stands on it
                     done = True
                 elif hit is not None:
-                    a = Ann(self.b.nid("G"), "callout", hit[0], [[box]], target=hit[1], target_r=0.0,
+                    tgt, cone = hit[1], None
+                    v = self.b.views[hit[0]]
+                    bb = v.bbox
+                    if hit[2] == (0.0, 1.0) and min(abs(tgt[0] - bb[0]), abs(tgt[0] - bb[2])) < 1e-3:
+                        # an end face of the outline: the symbol stands on an extension line of
+                        # the face beyond the part, its leader square to it (short, crossing nothing)
+                        on = [(y1, y2) for x1, y1, x2, y2 in v.lines_v
+                              if abs(x1 - tgt[0]) < 1e-3 and abs(x2 - tgt[0]) < 1e-3]
+                        top = max(max(p) for p in on) if on else bb[3]
+                        bot = min(min(p) for p in on) if on else bb[1]
+                        flag_ends = [(tgt[0], top, 1.0), (tgt[0], bot, -1.0)]
+                        cone = (1.0 if abs(tgt[0] - bb[2]) < 1e-3 else -1.0, 0.0, 35.0)
+                    a = Ann(self.b.nid("G"), "callout", hit[0], [[box]], target=tgt, target_r=0.0,
                             edge_dir=hit[2])
+                    if cone is not None:
+                        a.cone = cone
+                        a.flag = cone[0]  # box straight beside an extension line of the face, where it has room
+                        a.flag_ends = flag_ends
                     a.notes.append("datum-tip")
                     self.b.add(a)
                     done = True
