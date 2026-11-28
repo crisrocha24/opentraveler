@@ -147,7 +147,7 @@ C014   Bore dia 47.000 +0.025/-0.000  bore gauge     every part   FLAGGED
 | Docker compose | Works (`docker compose up --build`) |
 | Exports: AS9102 Forms 1-3, traveler PDF, QIF 3, quote CSV | Work on any draft; unapproved drafts are marked. QIF has characteristics only |
 | Inch units | In exports today; full inch mode planned |
-| Testbench with published results | In progress; first results being scored |
+| Testbench with published results | Rerun in progress after the accuracy fixes; earlier results withdrawn |
 | Sheet metal flat patterns, weldments | Planned |
 | Learning from reviewer edits | Planned |
 

@@ -96,17 +96,33 @@ if (existsSync(media)) {
 }
 writeFileSync(join(data, 'pipeline.json'), JSON.stringify(pipeline, null, 2));
 
-// testbench: badge file and results gallery
-const badge = join(repo, 'docs', 'status', 'testbench.json');
-if (existsSync(badge)) copy(badge, join(pub, 'status', 'testbench.json'));
-const resultsIndex = join(pub, 'results', 'index.json');
-let results = existsSync(resultsIndex) ? readJson(resultsIndex) : readJson(join(data, 'results.placeholder.json'));
-// docs/status/testbench.json is the README badge (shields endpoint). If it also carries
-// { run, headline } the headline is used even before a gallery index is published.
-if (results.placeholder && existsSync(badge)) {
-  const tb = readJson(badge);
-  if (tb.headline && tb.headline.total != null) results = { ...results, placeholder: false, run: tb.run ?? results.run, headline: tb.headline };
+// testbench: docs/status/testbench.json on main is the source of truth. While it is absent
+// (held until a rerun), every testbench number renders as "rerun in progress" and any
+// published gallery index is ignored, so nothing stale is shown. The README badge
+// (shields endpoint, public/status/testbench.json) is always written here.
+const tbFile = join(repo, 'docs', 'status', 'testbench.json');
+const tb = existsSync(tbFile) ? readJson(tbFile) : null;
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+let headline = null;
+if (tb?.headline && num(tb.headline.total) !== null) headline = tb.headline;
+else if (tb && num(tb.parts) !== null && num(tb.passed) !== null) {
+  headline = { released: tb.passed, total: tb.parts, escaped_errors: num(tb.escaped_errors), first_pass_yield: num(tb.first_pass_yield), label: 'Passed' };
 }
+let badgeJson;
+if (tb?.schemaVersion) badgeJson = tb;
+else if (headline && headline.escaped_errors !== null) {
+  const ok = headline.escaped_errors === 0 && headline.released === headline.total;
+  badgeJson = { schemaVersion: 1, label: 'testbench', message: `${headline.released}/${headline.total} ${(headline.label ?? 'released').toLowerCase()}, ${headline.escaped_errors} escaped`, color: ok ? 'brightgreen' : headline.escaped_errors === 0 ? 'yellow' : 'red' };
+} else badgeJson = { schemaVersion: 1, label: 'testbench', message: 'rerun in progress', color: 'lightgrey' };
+mkdirSync(join(pub, 'status'), { recursive: true });
+writeFileSync(join(pub, 'status', 'testbench.json'), JSON.stringify(badgeJson, null, 2));
+const resultsIndex = join(pub, 'results', 'index.json');
+let results = readJson(join(data, 'results.placeholder.json'));
+if (tb) {
+  if (existsSync(resultsIndex)) results = readJson(resultsIndex);
+  if (headline) results = { ...results, placeholder: false, run: tb.run && typeof tb.run === 'object' ? tb.run : { date: tb.date ?? null, commit: tb.commit ?? null, note: typeof tb.run === 'string' ? tb.run : null }, headline };
+}
+results.held = !tb;
 writeFileSync(join(data, 'results.json'), JSON.stringify(results, null, 2));
 
 // landing-page story: a real run writes public/results/story.json
@@ -114,4 +130,4 @@ const storyFile = join(pub, 'results', 'story.json');
 const story = existsSync(storyFile) ? readJson(storyFile) : readJson(join(data, 'story.placeholder.json'));
 writeFileSync(join(data, 'story.json'), JSON.stringify(story, null, 2));
 
-console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, carbon ${pipeline.carbon ? `${pipeline.carbon.passed}/${pipeline.carbon.total}` : 'none'}, drawings ${pipeline.drawings ? `${pipeline.drawings.passed}/${pipeline.drawings.checked} passed (round ${pipeline.drawings.round})` : 'none'}, results ${results.placeholder ? 'placeholder' : 'real'}, story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);
+console.log(`sync: ${parts.length} hero parts (${parts.filter((p) => p.glb).length} GLB, ${parts.filter((p) => p.outline).length} outlines), tests ${pipeline.tests ? pipeline.tests.total : 'none'}, soak ${pipeline.soak ? 'real' : 'none'}, carbon ${pipeline.carbon ? `${pipeline.carbon.passed}/${pipeline.carbon.total}` : 'none'}, drawings ${pipeline.drawings ? `${pipeline.drawings.passed}/${pipeline.drawings.checked} passed (round ${pipeline.drawings.round})` : 'none'}, results ${results.held ? 'held (rerun in progress)' : results.placeholder ? 'placeholder' : 'real'}, badge "${badgeJson.message}", story ${story.placeholder ? 'placeholder' : 'real'}, commit ${commit}`);

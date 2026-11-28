@@ -6,7 +6,7 @@ import InProgress from '../components/InProgress.astro';
 const base = import.meta.env.BASE_URL;
 const r: any = results;
 const h = r.headline ?? {};
-const STATUS: Record<string, string> = { ok: 'Ready, released', warn: 'Flagged for review', fail: 'Escaped error or failed release', not_run: 'Queued for the first run' };
+const STATUS: Record<string, string> = { ok: 'Ready, released', warn: 'Flagged for review', fail: 'Escaped error or failed release', not_run: r.held ? 'Queued for the rerun' : 'Queued for the first run' };
 const counts = Object.keys(STATUS).map((k) => [k, r.parts.filter((p: any) => p.status === k).length]);
 const num = (v: any) => (v === null || v === undefined ? null : v);
 const fpy = num(h.first_pass_yield);
@@ -17,10 +17,12 @@ const fpy = num(h.first_pass_yield);
       <Dim n="04">Testbench</Dim>
       <p class="lede">Synthetic and example parts with known answers, run end to end: draft, automatic checks, release to a mock Carbon, read-back diff. An escaped error is a wrong value that was marked ready.</p>
       {r.placeholder ? (
-        <div class="ipw"><InProgress title="First testbench run" text="Released parts, escaped errors and first-pass yield appear here when the first run is published. The parts below are queued for it." source="docs/status/testbench.json" /></div>
+        <div class="ipw">{r.held
+          ? <InProgress title="Testbench rerun in progress" text="The testbench is being rerun after the accuracy fixes. Results, escaped errors and first-pass yield appear here when the rerun is published; earlier numbers are withdrawn, not shown." source="docs/status/testbench.json" />
+          : <InProgress title="First testbench run" text="Released parts, escaped errors and first-pass yield appear here when the first run is published. The parts below are queued for it." source="docs/status/testbench.json" />}</div>
       ) : (
       <div class="headline">
-        <div class="stat"><span class="k">Released</span><span class="v mono">{num(h.released) === null ? <span class="na">in progress</span> : <><span class="count" data-to={h.released}>{h.released}</span>/{h.total}</>}</span></div>
+        <div class="stat"><span class="k">{h.label ?? 'Released'}</span><span class="v mono">{num(h.released) === null ? <span class="na">in progress</span> : <><span class="count" data-to={h.released}>{h.released}</span>/{h.total}</>}</span></div>
         <div class="stat"><span class="k">Escaped errors</span><span class="v mono">{num(h.escaped_errors) === null ? <span class="na">in progress</span> : <span class="count" data-to={h.escaped_errors}>{h.escaped_errors}</span>}</span></div>
         <div class="stat"><span class="k">First-pass yield</span><span class="v mono">{fpy === null ? <span class="na">in progress</span> : <><span class="count" data-to={Math.round(fpy * 1000) / 10} data-dec="1">{(fpy * 100).toFixed(1)}</span>%</>}</span></div>
         <div class="stat"><span class="k">Run</span><span class="v mono small">{r.run?.date ?? 'not run yet'}{r.run?.commit && <> @ <a href={`https://github.com/jeranaias/opentraveler/commit/${r.run.commit}`}>{r.run.commit.slice(0, 7)}</a></>}</span></div>

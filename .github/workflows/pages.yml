@@ -27,11 +27,12 @@ jobs:
           fetch-depth: 1
 
       # Published testbench results live on the pages-results branch (see scripts/publish_results.sh).
+      # They are shown only while docs/status/testbench.json exists on main (site/scripts/sync-data.mjs).
       - name: Fetch published results
         run: |
           if git ls-remote --exit-code --heads origin pages-results >/dev/null; then
             git fetch --depth 1 origin pages-results
-            git checkout FETCH_HEAD -- site/public/results docs/status/testbench.json || true
+            git checkout FETCH_HEAD -- site/public/results || true
           else
             echo "no pages-results branch yet; using placeholders"
           fi
