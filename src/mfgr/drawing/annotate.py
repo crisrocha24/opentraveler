@@ -244,6 +244,27 @@ class Builder:
             self.overall(f, "y", "left")
         self.holes_and_pockets()
         self.other_features()
+        self._overall_into_ordinates()
+
+    def _overall_into_ordinates(self) -> None:
+        """Where a side carries ordinate dimensions, the overall size along that
+        axis becomes the last ordinate value instead of a separate linear dim
+        (its extension line would run through the zero ordinate)."""
+        for a in list(self.anns):
+            if a.kind != "linear" or a.rank != 2:
+                continue
+            axis = "x" if a.orient == "h" else "y"
+            ords = [o for o in self.anns if o.kind == "ordinate" and o.view == a.view and o.axis == axis]
+            if not ords:
+                continue
+            datum = ords[0].datum
+            idx = 0 if axis == "x" else 1
+            far = a.p2 if abs(a.p1[idx] - datum) < 1e-3 else a.p1
+            side = ords[0].side
+            far = _extreme_point(self.views[a.view], far[idx], side, axis)
+            self.anns.remove(a)
+            self.add(Ann(self.nid("O"), "ordinate", a.view, a.lines, axis=axis, side=side, datum=datum, p1=far,
+                         rank=0))
 
     # ----- turned parts -----
     def turned(self) -> None:
@@ -301,9 +322,16 @@ class Builder:
             rs = [s[0] for s in sections if s[1] - 1e-3 <= x <= s[2] + 1e-3]
             return max(rs) if rs else (b[3] - ya)
 
+        def link_fids(a: float, c: float) -> tuple[str, ...]:
+            rs = [sec[0] for sec in sections if sec[1] <= a + 1e-3 and sec[2] >= c - 1e-3]
+            if not rs:
+                return ()
+            d = 2 * max(rs)
+            return tuple(x.id for x in turned_feats if abs((P(x.params, "diameter", "dia") or -1.0) - d) < 0.01)
+
         if len(merged) > 2:
             for a, c in zip(merged, merged[1:]):
-                self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(c - a, 4))]], orient="h", side="bottom",
+                self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(c - a, 4), feature_ids=link_fids(a, c))]],
                              p1=(a, ya - r_at(a)), p2=(c, ya - r_at(c)), rank=1, omittable=True))
         self.add(Ann(self.nid("D"), "linear", "front", [[Val(round(b[2] - b[0], 4), generic=True)]], orient="h",
                      side="bottom", p1=(b[0], ya - r_at(b[0])), p2=(b[2], ya - r_at(b[2])), rank=2))

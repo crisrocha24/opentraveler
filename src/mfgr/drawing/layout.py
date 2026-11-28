@@ -92,34 +92,36 @@ class Layout:
                 self.sheet.add(Poly([v.s(*p) for p in pl], layer=HIDDEN, style="hidden", owner=own))
         self.rects.append((v.sheet_rect(), own))
 
+    def _cl(self, x1, y1, x2, y2, own, style="thin"):
+        self.sheet.add(Line(x1, y1, x2, y2, layer=CENTER, style=style, owner=own))
+        self.segs.append(((x1, y1, x2, y2), own))
+
     def centermark(self, v: View, cx: float, cy: float, r: float) -> None:
-        own = f"view:{v.name}"
+        own = f"cl:{v.name}"
         x, y = v.s(cx, cy)
         rs = r * v.scale
         if rs < 0.5:
             for dx, dy in ((1, 0), (0, 1)):
-                self.sheet.add(Line(x - 2 * dx, y - 2 * dy, x + 2 * dx, y + 2 * dy, layer=CENTER, style="thin", owner=own))
+                self._cl(x - 2 * dx, y - 2 * dy, x + 2 * dx, y + 2 * dy, own)
             return
         small = 1.2 if rs > 2.5 else 0.6
         ext = rs + 2.5
         for dx, dy in ((1, 0), (0, 1)):
-            self.sheet.add(Line(x - small * dx, y - small * dy, x + small * dx, y + small * dy, layer=CENTER,
-                                style="thin", owner=own))
+            self._cl(x - small * dx, y - small * dy, x + small * dx, y + small * dy, own)
             for sgn in (1, -1):
                 a = small + 1.0
                 if ext > a + 0.5:
-                    self.sheet.add(Line(x + sgn * a * dx, y + sgn * a * dy, x + sgn * ext * dx, y + sgn * ext * dy,
-                                        layer=CENTER, style="thin", owner=own))
+                    self._cl(x + sgn * a * dx, y + sgn * a * dy, x + sgn * ext * dx, y + sgn * ext * dy, own)
 
     def centerline(self, v: View, p, q) -> None:
-        own = f"view:{v.name}"
+        own = f"cl:{v.name}"
         (x1, y1), (x2, y2) = v.s(*p), v.s(*q)
         L = math.hypot(x2 - x1, y2 - y1)
         if L < 1e-6:
             return
         ux, uy = (x2 - x1) / L, (y2 - y1) / L
         x1, y1, x2, y2 = x1 - 3 * ux, y1 - 3 * uy, x2 + 3 * ux, y2 + 3 * uy
-        self.sheet.add(Line(x1, y1, x2, y2, layer=CENTER, style="center", owner=own))
+        self._cl(x1, y1, x2, y2, own, style="center")
 
     # ---------- linear dimensions ----------
     def linear_side(self, v: View, side: str, anns: list[Ann], start: float = FIRST_ROW) -> float:
