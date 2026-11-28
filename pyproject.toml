@@ -16,7 +16,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "pg8000>=1.31",
     "reportlab>=4.2",
-    "mcp>=1.2",
+    "mcp>=1.2,<2",
 ]
 
 [dependency-groups]
