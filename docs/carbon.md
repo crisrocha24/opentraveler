@@ -86,7 +86,9 @@ To close this, the owner picks one of:
 - an Enterprise or Test edition licence for the self-hosted instance;
 - a carbon.ms account with an API key.
 
-Then the soak runs against it with `CARBON_API_URL` and `CARBON_API_KEY` set.
+The soak script then needs a live mode that points HttpBackend at `CARBON_API_URL` and
+`CARBON_API_KEY` instead of the mock. That mode is not written yet; today the script targets
+only the mock.
 
 ## Release warnings
 
