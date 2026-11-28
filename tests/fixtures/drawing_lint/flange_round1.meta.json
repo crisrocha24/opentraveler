@@ -1,0 +1,11 @@
+{
+  "part_number": "OT-9007",
+  "revision": "A",
+  "description": "Flanged hub (linter fixture)",
+  "material": "316 stainless steel",
+  "tolerances": [
+    {"feature": "Shaft bore dia", "nominal": 25.0, "plus": 0.021, "minus": 0.0, "unit": "mm", "critical": true, "note": "H7"},
+    {"feature": "Bolt circle PCD", "nominal": 95.0, "plus": 0.1, "minus": 0.1, "unit": "mm", "critical": true}
+  ],
+  "notes": []
+}

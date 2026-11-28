@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 420 297">
+<!-- Hand-made fixture: the round-1 red ink on one flange. Holes on a bolt circle
+     located by 3-decimal X/Y ordinates, two balloons on one ordinate, a tap-drill
+     note instead of a thread, an untoleranced H7 bore, 3 mm notes, no edge break. -->
+<rect x="0" y="0" width="420" height="297" fill="#ffffff"/>
+<g fill="none" stroke="#111111">
+<line x1="10" y1="10" x2="410" y2="10" stroke-width="0.7"/>
+<line x1="410" y1="10" x2="410" y2="287" stroke-width="0.7"/>
+<line x1="410" y1="287" x2="10" y2="287" stroke-width="0.7"/>
+<line x1="10" y1="287" x2="10" y2="10" stroke-width="0.7"/>
+<line x1="220" y1="227" x2="410" y2="227" stroke-width="0.35"/>
+<line x1="220" y1="227" x2="220" y2="287" stroke-width="0.35"/>
+<line x1="220" y1="240" x2="410" y2="240" stroke-width="0.35"/>
+<line x1="220" y1="255" x2="410" y2="255" stroke-width="0.35"/>
+<line x1="220" y1="270" x2="410" y2="270" stroke-width="0.35"/>
+<circle cx="120" cy="140" r="60" stroke-width="0.5"/>
+<circle cx="120" cy="140" r="12.5" stroke-width="0.5"/>
+<line x1="54" y1="140" x2="186" y2="140" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="120" y1="74" x2="120" y2="206" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<circle cx="161.136" cy="163.75" r="5.5" stroke-width="0.5"/>
+<circle cx="120" cy="187.5" r="5.5" stroke-width="0.5"/>
+<circle cx="78.864" cy="163.75" r="5.5" stroke-width="0.5"/>
+<circle cx="78.864" cy="116.25" r="5.5" stroke-width="0.5"/>
+<circle cx="120" cy="92.5" r="5.5" stroke-width="0.5"/>
+<circle cx="161.136" cy="116.25" r="5.5" stroke-width="0.5"/>
+<line x1="153.136" y1="163.75" x2="169.136" y2="163.75" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="161.136" y1="155.75" x2="161.136" y2="171.75" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="112" y1="187.5" x2="128" y2="187.5" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="70.864" y1="163.75" x2="86.864" y2="163.75" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="78.864" y1="155.75" x2="78.864" y2="171.75" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="70.864" y1="116.25" x2="86.864" y2="116.25" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="78.864" y1="108.25" x2="78.864" y2="124.25" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="112" y1="92.5" x2="128" y2="92.5" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="153.136" y1="116.25" x2="169.136" y2="116.25" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="161.136" y1="108.25" x2="161.136" y2="124.25" stroke-width="0.25" stroke-dasharray="10.0,1.5,2.0,1.5"/>
+<line x1="50" y1="116.25" x2="70" y2="116.25" stroke-width="0.25"/>
+<line x1="50" y1="163.75" x2="70" y2="163.75" stroke-width="0.25"/>
+<line x1="170" y1="100" x2="200" y2="70" stroke-width="0.25"/>
+<line x1="200" y1="70" x2="206" y2="70" stroke-width="0.25"/>
+<polygon points="165.035,104.965 167.863,101.429 168.571,102.137" stroke-width="0.25" fill="#111111"/>
+</g>
+<g class="balloon" data-balloon="7" data-characteristic-id="C007"><circle cx="24" cy="115" r="3.6" fill="#ffffff" stroke="#111111" stroke-width="0.35"/><text x="22.8" y="116.2" font-size="3.2">7</text></g>
+<g class="balloon" data-balloon="8" data-characteristic-id="C008"><circle cx="32.2" cy="115" r="3.6" fill="#ffffff" stroke="#111111" stroke-width="0.35"/><text x="31" y="116.2" font-size="3.2">8</text></g>
+<g fill="#111111" stroke="none" font-family="Helvetica, Arial, sans-serif">
+<text x="37" y="117.5" font-size="3.5">101.136</text>
+<text x="37" y="165" font-size="3.5">18.864</text>
+<text x="208" y="71.2" font-size="3.5">2X Ø8.5 THRU (TAP DRILL FOR M10)</text>
+<text x="208" y="77" font-size="3.5">Ø25 THRU</text>
+<text x="20" y="235" font-size="3" font-weight="bold">NOTES:</text>
+<text x="20" y="240.25" font-size="3">1. DIMENSIONS ARE IN MILLIMETERS. INTERPRET PER ASME Y14.5-2018.</text>
+<text x="20" y="245.5" font-size="3">2. UNLESS OTHERWISE SPECIFIED, TOLERANCES: LINEAR ±0.25.</text>
+<text x="222" y="230" font-size="1.8">TITLE</text>
+<text x="222" y="237" font-size="4.7" font-weight="bold">FLANGED HUB</text>
+<text x="222" y="243" font-size="1.8">PART NUMBER</text>
+<text x="222" y="251" font-size="5">OT-9007</text>
+<text x="380" y="243" font-size="1.8">REV</text>
+<text x="382" y="251" font-size="5">A</text>
+<text x="222" y="258" font-size="1.8">MATERIAL</text>
+<text x="222" y="266" font-size="3.5">316 stainless steel</text>
+<text x="320" y="258" font-size="1.8">FINISH</text>
+<text x="322" y="266" font-size="3.5">Passivate</text>
+<text x="222" y="273" font-size="1.8">SCALE</text>
+<text x="222" y="278" font-size="3.5">1:1</text>
+<text x="270" y="273" font-size="1.8">SIZE</text>
+<text x="270" y="278" font-size="3.5">A3</text>
+<text x="320" y="273" font-size="1.8">SHEET</text>
+<text x="320" y="278" font-size="3.5">1 OF 1</text>
+<text x="360" y="273" font-size="1.8">DATE</text>
+<text x="360" y="278" font-size="3.5">2026-11-27</text>
+<text x="222" y="282" font-size="1.8">DRAWN</text>
+<text x="290" y="282" font-size="1.8">CHECKED</text>
+<text x="350" y="282" font-size="1.8">APPROVED</text>
+</g>
+</svg>

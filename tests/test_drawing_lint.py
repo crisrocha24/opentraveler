@@ -1,0 +1,414 @@
+"""Drawing linter: every machine-checked rule fires on a small hand-drawn sheet
+that breaks it, and stays quiet on one that does not."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from drawing_lint_svg import Sheet
+from mfgr.drawing_lint import lint, read_svg, verdict
+from mfgr.drawing_lint.__main__ import main as cli_main
+from mfgr.drawing_lint.rules import numbers
+
+FIX = Path(__file__).parent / "fixtures" / "drawing_lint"
+
+META_HUB = {
+    "part_number": "OT-9001", "revision": "A", "material": "316 stainless steel",
+    "tolerances": [
+        {"feature": "Shaft bore dia", "nominal": 25.0, "plus": 0.021, "minus": 0.0, "critical": True, "note": "H7"},
+    ],
+    "notes": [],
+}
+
+
+def run(sh: Sheet, tmp_path: Path, **kw):
+    p = tmp_path / "sheet.svg"
+    p.write_text(sh.svg(), encoding="utf-8")
+    return lint(str(p), **kw)
+
+
+def rules(found, sev=None):
+    return {v.rule for v in found if sev is None or v.severity.value == sev}
+
+
+# ---------------------------------------------------------------- reader
+
+def test_reader_finds_frame_title_scale_and_views(tmp_path):
+    sh = Sheet().plate()
+    sm = read_svg(sh.svg())
+    assert sm.frame == (10, 10, 410, 287)
+    assert sm.title == pytest.approx((220, 227, 410, 287), abs=1.5)
+    assert sm.scale == 1.0 and sm.scale_text == "1:1"
+    assert len(sm.views) == 1 and not sm.views[0].pictorial
+    assert {t.region for t in sm.texts if t.s.startswith("2. UNLESS")} == {"notes"}
+    assert len(sm.arrows) == 4
+
+
+def test_reader_joins_runs_split_by_symbol_glyphs():
+    sh = Sheet(notes=False)
+    sh.text(100, 100, "4X Ø3.3 ")
+    from mfgr.drawing_lint.svgsheet import _text_width
+
+    x = 100 + _text_width("4X Ø3.3 ", 3.5, False)
+    sh.depth_glyph(x, 100)
+    sh.text(x + 0.95 * 3.5, 100, "10")
+    sm = read_svg(sh.svg())
+    assert "4X Ø3.3 ↧ 10" in [t.s for t in sm.texts]
+
+
+def test_reader_rotated_text_box_runs_upward():
+    sh = Sheet(notes=False).text(50, 150, "57.213", rot=90)
+    t = next(t for t in read_svg(sh.svg()).texts if t.s == "57.213")
+    assert t.rot == 90
+    assert t.box[3] == pytest.approx(150, abs=0.01) and t.box[1] < 140  # extends up from the anchor
+    assert t.box[2] - t.box[0] == pytest.approx(3.5, abs=0.01)
+
+
+def test_reader_path_circle_and_untagged_balloon():
+    sh = Sheet(notes=False)
+    sh.path("M 110 100 A 10 10 0 0 1 90 100 A 10 10 0 0 1 110 100 Z")
+    sh.circle(200, 100, 3.6, "medium").text(198.5, 101, "7")
+    sm = read_svg(sh.svg())
+    assert any(abs(c.r - 10) < 0.05 and abs(c.cx - 100) < 0.05 for c in sm.circles)
+    assert [b.numbers for b in sm.balloons] == [[7]] and not sm.balloons[0].tagged
+
+
+def test_number_tokens():
+    k = {(n.text, n.kind) for n in numbers("4X Ø11 THRU M10x1.5-6H +0.021 ±0.1 45° R6")}
+    assert ("4", "count") in k and ("11", "nominal") in k and ("10", "thread") in k
+    assert ("1.5", "other") in k and ("0.021", "tol") in k and ("0.1", "tol") in k
+    assert ("45", "angle") in k and ("6", "nominal") in k
+
+
+# ---------------------------------------------------------------- the clean sheet
+
+def test_clean_plate_passes(tmp_path):
+    found = run(Sheet().plate(), tmp_path, meta={"part_number": "OT-9001", "revision": "A"})
+    ok, counts = verdict(found)
+    assert ok, [str(v) for v in found]
+
+
+# ---------------------------------------------------------------- inspection linkage
+
+def test_duplicate_balloons_and_mismatched_range(tmp_path):
+    sh = Sheet().plate()
+    sh.balloon("1", ["C001"], 330, 60).balloon("1", ["C002"], 330, 80)  # number used twice
+    sh.balloon("2", ["C001"], 330, 100)  # C001 ballooned twice
+    sh.balloon("3-5", ["C003", "C004"], 330, 120)  # three numbers, two characteristics
+    found = run(sh, tmp_path)
+    msgs = " | ".join(v.message for v in found)
+    assert {"INS-01", "INS-04"} <= rules(found, "major")
+    assert "balloon number 1 appears 2 times" in msgs
+    assert "C001 is ballooned 2 times" in msgs
+    assert "covers 3 number(s) but 2 characteristic(s)" in msgs
+
+
+def test_plan_linkage(tmp_path):
+    sh = Sheet().plate().balloon("1", ["C001"], 330, 60).balloon("2", ["C099"], 330, 80)
+    plan = {"characteristics": [
+        {"id": "C001", "description": "Width", "nominal": 260, "critical": False},
+        {"id": "C002", "description": "Bore", "nominal": 25, "critical": True},
+    ]}
+    drawing = {"dimensions": [{"characteristic_id": "C001", "view": "front", "text": "260", "balloon": 3}]}
+    found = run(sh, tmp_path, plan=plan, drawing=drawing)
+    by = {(v.rule, v.severity.value) for v in found}
+    assert ("INS-02", "critical") in by  # critical characteristic not ballooned
+    assert ("INS-03", "major") in by  # C099 is not in the plan
+    assert ("INS-05", "major") in by  # sheet says 1, record says 3
+
+
+def test_stacked_balloons_on_one_dimension(tmp_path):
+    sh = Sheet().plate()
+    sh.text(340, 60, "101.136")
+    sh.balloon("7", ["C007"], 325, 58.8).balloon("8", ["C008"], 333.2, 58.8)
+    found = run(sh, tmp_path)
+    assert any(v.rule == "INS-06" and "7, 8" in v.message for v in found)
+    assert "CMP-04" in rules(found, "major")
+
+
+def test_plan_from_pipeline_summary(tmp_path):
+    from mfgr.drawing_lint import load_plan
+
+    p = tmp_path / "summary.json"
+    p.write_text(json.dumps({"plan": ["C001 None Overall length 312.00 312.0 mm", "C002 F003 Hole dia 12.00 12.0 mm"]}))
+    plan = load_plan(str(p))
+    assert [c["id"] for c in plan] == ["C001", "C002"] and plan[1]["nominal"] == 12.0
+
+
+# ---------------------------------------------------------------- tolerancing
+
+def _bore_sheet(*texts):
+    sh = Sheet(pn="OT-9001").plate()
+    sh.circle(170, 120, 12.5).line(154, 120, 186, 120, "center").line(170, 104, 170, 136, "center")
+    for x, y, s in texts:
+        sh.text(x, y, s)
+    return sh
+
+
+@pytest.mark.parametrize("texts,ok", [
+    ([(320, 80, "Ø25")], False),
+    ([(320, 80, "Ø25 H7")], True),
+    ([(320, 80, "Ø25 H7 (+0.021/0)")], True),
+    ([(320, 80, "Ø25"), (327, 78.2, "+0.021"), (327, 82.2, "0")], True),
+    ([(320, 80, "Ø25.021"), (320, 84.5, "25.000")], True),
+    ([(320, 80, "Ø25 ±0.1")], False),
+])
+def test_critical_fit_tolerance(tmp_path, texts, ok):
+    found = run(_bore_sheet(*texts), tmp_path, meta=META_HUB)
+    crit = [v for v in found if v.rule == "TOL-01"]
+    assert (not crit) == ok, [str(v) for v in crit]
+    if not ok:
+        assert crit[0].severity.value == "critical"
+
+
+def test_tolerance_missing_entirely(tmp_path):
+    found = run(_bore_sheet(), tmp_path, meta=META_HUB)
+    assert any(v.rule == "TOL-01" and "not dimensioned anywhere" in v.message for v in found)
+
+
+def test_limit_dimensions_are_not_derived_values(tmp_path):
+    found = run(_bore_sheet((320, 80, "Ø25.021"), (320, 84.5, "25.000")), tmp_path, meta=META_HUB)
+    assert "CMP-04" not in rules(found)
+
+
+def test_runout_and_thread_requirements(tmp_path):
+    meta = {"part_number": "OT-9001", "revision": "A", "tolerances": [
+        {"feature": "Flange face runout to bore", "nominal": 0.0, "plus": 0.02, "minus": 0.0, "critical": True,
+         "note": "axial runout 0.02 to datum A"},
+        {"feature": "Thread M30x1.5-6g", "nominal": 30.0, "plus": 0, "minus": 0, "critical": False},
+    ], "notes": ["Datum A = 25 H7 bore"]}
+    bad = run(_bore_sheet((320, 80, "M30")), tmp_path, meta=meta)
+    assert ("TOL-01", "critical") in {(v.rule, v.severity.value) for v in bad}
+    assert ("TOL-07", "major") in {(v.rule, v.severity.value) for v in bad}
+    assert "TOL-04" in rules(bad)  # datum A has no symbol
+    good = run(_bore_sheet((320, 80, "M30x1.5-6g"), (320, 100, "0.02"), (330, 100, "A"), (320, 110, "A")),
+               tmp_path, meta=meta)
+    assert not {"TOL-01", "TOL-07", "TOL-04"} & rules(good), [str(v) for v in good]
+
+
+def test_no_general_tolerance_block(tmp_path):
+    sh = Sheet(notes=False).plate()
+    sh.text(20, 241, "1. DIMENSIONS ARE IN MILLIMETERS.").text(20, 247, "2. BREAK SHARP EDGES.")
+    found = run(sh, tmp_path)
+    assert "TOL-03" in rules(found, "major")
+
+
+def test_surface_finish_requirement(tmp_path):
+    meta = {"part_number": "OT-9001", "notes": ["Groove surface finish Ra 0.8 for static face seal"]}
+    assert "TOL-06" in rules(run(Sheet().plate(), tmp_path, meta=meta), "major")
+    assert "TOL-06" not in rules(run(Sheet().plate().text(320, 60, "Ra 0.8"), tmp_path, meta=meta))
+
+
+def test_tap_drill_callout_is_critical(tmp_path):
+    found = run(Sheet().plate().text(320, 60, "(TAP DRILL FOR M10)"), tmp_path)
+    assert "CMP-07" in rules(found, "critical")
+
+
+# ---------------------------------------------------------------- conventions
+
+def _flange(callout: str | None, centre_circle=True, scale="1:1"):
+    sh = Sheet(scale=scale).plate(40, 40, 300, 220)
+    cx, cy, R = 170, 130, 47.5
+    sh.circle(cx, cy, 60).circle(cx, cy, 12.5)
+    sh.line(cx - 66, cy, cx + 66, cy, "center").line(cx, cy - 66, cx, cy + 66, "center")
+    for k in range(6):
+        a = math.radians(30 + 60 * k)
+        hx, hy = cx + R * math.cos(a), cy + R * math.sin(a)
+        sh.circle(round(hx, 4), round(hy, 4), 5.5)
+        sh.line(hx - 8, hy, hx + 8, hy, "center").line(hx, hy - 8, hx, hy + 8, "center")
+    if centre_circle:
+        sh.circle(cx, cy, R, "center")
+    if callout:
+        sh.text(305, 60, callout)
+    return sh
+
+
+def test_bolt_circle_needs_pcd_callout(tmp_path):
+    bad = run(_flange(None), tmp_path)
+    assert any(v.rule == "CON-07" and "6 holes Ø11" in v.message and "Ø95" in v.message for v in bad)
+    good = run(_flange("6X Ø11 THRU EQ SP ON Ø95 PCD"), tmp_path)
+    assert "CON-07" not in rules(good), [str(v) for v in good if v.rule == "CON-07"]
+    no_line = run(_flange("6X Ø11 THRU EQ SP ON Ø95 PCD", centre_circle=False), tmp_path)
+    assert ("CON-07", "minor") in {(v.rule, v.severity.value) for v in no_line}
+
+
+def test_bolt_circle_at_half_scale(tmp_path):
+    # drawn at 1:2 the same circles stand for a Ø190 bolt circle with Ø22 holes
+    bad = run(_flange("6X Ø11 THRU EQ SP ON Ø95 PCD", scale="1:2"), tmp_path)
+    assert any(v.rule == "CON-07" and "Ø190" in v.message for v in bad)
+
+
+def test_rectangular_hole_pattern_is_not_a_bolt_circle(tmp_path):
+    sh = Sheet().plate()
+    sh.circle(170, 120, 20)
+    for hx in (120, 220):
+        for hy in (80, 160):
+            sh.circle(hx, hy, 4).line(hx - 7, hy, hx + 7, hy, "center").line(hx, hy - 7, hx, hy + 7, "center")
+    sh.line(146, 120, 194, 120, "center").line(170, 96, 170, 144, "center")
+    assert "CON-07" not in rules(run(sh, tmp_path))
+
+
+def test_missing_centre_marks_and_overrun(tmp_path):
+    sh = Sheet().plate()
+    sh.circle(100, 100, 6)  # no centre mark
+    sh.circle(200, 100, 6).line(185, 100, 215, 100, "center").line(200, 99, 200, 101, "center")
+    found = run(sh, tmp_path)
+    assert "CON-03" in rules(found, "major")
+    over = [v for v in found if v.rule == "CON-04"]
+    assert any("more than" in v.message for v in over) and any("stop less" in v.message for v in over)
+
+
+def test_turned_part_needs_axis_centreline_and_section(tmp_path):
+    sh = Sheet().plate(40, 100, 340, 140)
+    sh.line(41, 112, 339, 112, "hidden").line(41, 128, 339, 128, "hidden")  # Ø16 bore by hidden lines
+    geo = {"is_rotational": True,
+           "bbox": {"min": {"x": 0, "y": -20, "z": -20}, "max": {"x": 300, "y": 20, "z": 20}},
+           "features": [{"kind": "turned_diameter", "axis": {"x": 1, "y": 0, "z": 0}},
+                        {"kind": "through_hole", "axis": {"x": 1, "y": 0, "z": 0},
+                         "location": {"x": 150, "y": 0, "z": 0}}]}
+    found = run(sh, tmp_path, geometry=geo)
+    msgs = [v.message for v in found]
+    assert any(v.rule == "CON-06" and "bore on its axis" in v.message for v in found), msgs
+    assert any(v.rule == "CON-03" and "centreline" in v.message for v in found)
+    assert any(v.rule == "CMP-03" for v in found) is False  # nothing is dimensioned to the hidden lines yet
+
+
+def test_section_view_satisfies_and_must_be_complete(tmp_path):
+    sh = Sheet().plate(40, 100, 340, 140)
+    sh.line(30, 120, 350, 120, "center")
+    for k in range(8):
+        x = 60 + 10 * k
+        sh.line(x, 128, x + 10, 138, "thin")
+    sh.text(160, 150, "SECTION A-A")
+    found = run(sh, tmp_path, geometry={"is_rotational": True, "features": []})
+    assert any(v.rule == "CON-06" and "cutting-plane" in v.message for v in found)
+    sh.line(190, 95, 190, 99, "cutting")
+    assert not [v for v in run(sh, tmp_path) if v.rule == "CON-06"]
+
+
+def test_dimension_from_hidden_line(tmp_path):
+    sh = Sheet().plate()
+    sh.line(120, 40, 120, 200, "hidden")  # an internal step seen through the wall
+    sh.line(120, 39, 120, 28, "thin")  # extension line taken from it
+    sh.line(40, 39, 40, 28, "thin")
+    sh.line(40, 30, 120, 30, "thin").arrow((40, 30), (-1, 0)).arrow((120, 30), (1, 0))
+    sh.text(76, 28.5, "80")
+    found = run(sh, tmp_path)
+    assert "CMP-03" in rules(found, "major"), [str(v) for v in found]
+
+
+def test_arrow_on_hidden_line_and_arrow_in_space(tmp_path):
+    sh = Sheet().plate()
+    sh.line(120, 60, 120, 180, "hidden")
+    sh.line(120, 100, 140, 80, "thin").arrow((120, 100), (-1, 1))  # leader onto the hidden line
+    sh.line(250, 300 - 160, 270, 300 - 180, "thin").arrow((250, 140), (-1, 1))  # ends inside the plate on nothing
+    found = run(sh, tmp_path)
+    assert "CMP-03" in rules(found, "major")
+    assert "LAY-05" in rules(found, "major")
+
+
+def test_views_out_of_projection(tmp_path):
+    sh = Sheet().plate(40, 40, 200, 160)
+    sh.rect(220, 45, 300, 165)  # side view shifted 5 mm
+    found = run(sh, tmp_path)
+    assert any(v.rule == "CON-02" and "5.0 mm" in v.message for v in found)
+    sh2 = Sheet().plate(40, 40, 200, 160)
+    sh2.rect(220, 40, 300, 160)
+    assert "CON-02" not in rules(run(sh2, tmp_path))
+
+
+def test_aligned_text_on_asme_sheet(tmp_path):
+    found = run(Sheet().plate().text(320, 80, "57.25", rot=90), tmp_path)
+    assert ("CON-09", "minor") in {(v.rule, v.severity.value) for v in found}
+
+
+# ---------------------------------------------------------------- layout
+
+def test_small_text_and_overlaps(tmp_path):
+    sh = Sheet().plate()
+    sh.text(320, 60, "SMALL NOTE", 3.0)
+    sh.text(320, 80, "OVERLAP ONE").text(325, 80.5, "OVERLAP TWO")
+    found = run(sh, tmp_path)
+    assert "LAY-01" in rules(found, "major") and "LAY-02" in rules(found, "major")
+
+
+def test_line_through_text(tmp_path):
+    sh = Sheet().plate().text(100, 121, "Ø12 THRU")  # sits on nothing ...
+    sh.line(90, 120, 140, 120, "thin")  # ... until a line is drawn through it
+    assert "LAY-03" in rules(run(sh, tmp_path), "major")
+
+
+def test_leaders_crossing(tmp_path):
+    sh = Sheet().plate()
+    sh.line(60, 60, 120, 120, "thin").arrow((60, 60), (-1, -1))
+    sh.line(60, 120, 120, 60, "thin").arrow((60, 120), (-1, 1))
+    sh.line(40, 60, 60, 60, "visible").line(40, 120, 60, 120, "visible")
+    assert "LAY-04" in rules(run(sh, tmp_path), "major")
+
+
+def test_balloon_overlaps(tmp_path):
+    sh = Sheet().plate().balloon("1", ["C001"], 330, 60).balloon("2", ["C002"], 333, 60)
+    sh.balloon("3", ["C003"], 40, 100)  # on the outline
+    found = run(sh, tmp_path)
+    assert sum(1 for v in found if v.rule == "LAY-06") == 2
+
+
+def test_sheet_fill(tmp_path):
+    low = run(Sheet().plate(40, 40, 120, 100), tmp_path)
+    assert any(v.rule == "LAY-07" and "below" in v.message for v in low)
+    high = run(Sheet().plate(30, 20, 400, 215).rect(20, 222, 210, 284, "visible"), tmp_path)
+    assert any(v.rule == "LAY-07" and "above" in v.message for v in high)
+
+
+def test_non_standard_scale(tmp_path):
+    assert "LAY-08" in rules(run(Sheet(scale="1:2.5").plate(), tmp_path), "minor")
+
+
+def test_text_outside_frame_or_in_title_block(tmp_path):
+    found = run(Sheet().plate().text(405, 100, "OUTSIDE").text(215, 229, "INTO TB"), tmp_path)
+    assert sum(1 for v in found if v.rule == "LAY-10") == 2
+
+
+# ---------------------------------------------------------------- title block and notes
+
+def test_title_block_and_identity(tmp_path):
+    found = run(Sheet(material="NOT SPECIFIED").plate(), tmp_path, meta={"part_number": "OT-1234", "revision": "B"})
+    by = {(v.rule, v.severity.value) for v in found}
+    assert ("TBN-01", "major") in by and ("TBN-02", "critical") in by
+
+
+def test_notes_need_units_edge_break_and_numbering(tmp_path):
+    sh = Sheet(notes=False).plate()
+    sh.text(20, 235, "NOTES:", bold=True).text(20, 241, "1. UNLESS OTHERWISE SPECIFIED, TOLERANCES ±0.1.")
+    sh.text(20, 247, "3. PASSIVATE.")
+    meta = {"part_number": "OT-9001", "material": "42CrMo4, Q&T 28-32 HRC, journals induction hardened 52-56 HRC"}
+    found = run(sh, tmp_path, meta=meta)
+    msgs = " | ".join(v.message for v in found if v.rule == "TBN-03")
+    assert "units" in msgs and "edge-break" in msgs and "28-32 HRC" in msgs and "selective hardening" in msgs
+    assert "TBN-04" in rules(found, "minor")
+
+
+# ---------------------------------------------------------------- the round-1 failure modes, end to end
+
+def test_round1_style_flange_fixture_fails_for_the_right_reasons():
+    found = lint(str(FIX / "flange_round1.svg"), meta=FIX / "flange_round1.meta.json")
+    got = rules(found)
+    for r in ("CMP-04", "CON-07", "CMP-07", "INS-06", "TOL-01", "LAY-01", "TBN-03"):
+        assert r in got, (r, [str(v) for v in found])
+    ok, counts = verdict(found)
+    assert not ok and counts["critical"] >= 2
+
+
+def test_cli_exit_codes(tmp_path, capsys):
+    p = tmp_path / "ok.svg"
+    p.write_text(Sheet().plate().svg(), encoding="utf-8")
+    assert cli_main([str(p)]) == 0
+    capsys.readouterr()
+    assert cli_main([str(FIX / "flange_round1.svg"), "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["pass"] is False and data["counts"]["critical"] >= 1
+    assert cli_main([str(tmp_path / "missing.svg")]) == 2

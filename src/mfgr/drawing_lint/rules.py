@@ -1,0 +1,1054 @@
+"""Checker rules. Each rule reads the SheetModel (and, when given, the inspection
+plan, the part requirements, the drawing record and the part geometry) and
+yields Violations tagged with a rule id from docs/drawing-checklist.md.
+
+Minor findings of one rule are rolled up into one finding per sheet (with a
+count and example locations). Critical and major findings are reported one
+per item, because each one is a markup the drafter must clear.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from enum import Enum
+
+from .svgsheet import (Balloon, Circ, Rect, Seg, SheetModel, Txt, View, inflate, point_circle_dist, point_seg_dist,
+                       ray_hit, rect_contains, rect_overlap, seg_hits_rect, seg_intersect)
+
+
+class Severity(str, Enum):
+    critical = "critical"
+    major = "major"
+    minor = "minor"
+
+
+@dataclass
+class Violation:
+    rule: str
+    severity: Severity
+    message: str
+    where: tuple[float, float] | None = None  # sheet mm, origin top-left, y down
+    count: int = 1
+
+    def to_dict(self) -> dict:
+        return {"rule": self.rule, "severity": self.severity.value, "message": self.message,
+                "where": None if self.where is None else [round(self.where[0], 1), round(self.where[1], 1)],
+                "count": self.count}
+
+    def __str__(self) -> str:
+        at = "" if self.where is None else f" @({self.where[0]:.0f},{self.where[1]:.0f})"
+        return f"{self.severity.value.upper():8s} {self.rule}{at}  {self.message}"
+
+
+@dataclass
+class Config:
+    min_text_size: float = 3.5  # font size (em), mm
+    min_cap_height: float = 2.5
+    min_title_label: float = 1.8
+    fill_min: float = 0.40
+    fill_max: float = 0.75
+    overrun_min: float = 1.5
+    overrun_max: float = 6.0
+    standard_scales: tuple[float, ...] = (1, 1 / 2, 1 / 5, 1 / 10, 1 / 20, 1 / 50, 1 / 100, 2, 5, 10, 20, 50)
+
+
+@dataclass
+class Ctx:
+    sheet: SheetModel
+    plan: list[dict] | None = None  # [{"id","nominal","plus","minus","critical","description","unit"}]
+    meta: dict | None = None  # part requirements (examples/hero/*.meta.json shape)
+    drawing: dict | None = None  # mfgr.model.Drawing as dict
+    geometry: dict | None = None  # mfgr.model.PartGeometry as dict
+    cfg: Config = field(default_factory=Config)
+
+    # ---- derived helpers
+    def texts(self, *regions: str) -> list[Txt]:
+        return [t for t in self.sheet.texts if not regions or t.region in regions]
+
+    def principal_views(self) -> list[View]:
+        return [v for v in self.sheet.views if not v.pictorial]
+
+
+def _c(r: Rect) -> tuple[float, float]:
+    return ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+
+
+def _roll(rule: str, sev: Severity, what: str, hits: list[tuple[float, float] | None]) -> list[Violation]:
+    if not hits:
+        return []
+    ex = ", ".join(f"({p[0]:.0f},{p[1]:.0f})" for p in hits[:3] if p)
+    more = f" (e.g. {ex})" if ex else ""
+    return [Violation(rule, sev, f"{len(hits)} x {what}{more}", hits[0], len(hits))]
+
+
+# ---------------------------------------------------------------- number parsing
+
+_TOK = re.compile(r"(±\s*|[+\-](?=\d|\.\d))?(\d+(?:\.\d+)?|\.\d+)")
+
+
+@dataclass
+class NumTok:
+    value: float
+    text: str
+    decimals: int
+    kind: str  # nominal | tol | count | thread | angle | other
+    signed: float  # value with sign for tolerances
+
+
+def numbers(s: str) -> list[NumTok]:
+    out = []
+    for m in _TOK.finditer(s):
+        sign, txt = (m.group(1) or "").strip(), m.group(2)
+        a, b = m.start(), m.end()
+        prev = s[a - 1] if a > 0 else " "
+        nxt = s[b] if b < len(s) else " "
+        nxt2 = s[b:b + 2]
+        dec = len(txt.split(".")[1]) if "." in txt else 0
+        v = float(txt)
+        if sign:
+            kind = "tol"
+        elif nxt2 in ("X ", "x ") or (nxt in "Xx" and b + 1 == len(s)):
+            kind = "count"
+        elif nxt == "°":
+            kind = "angle"
+        elif prev.isalpha() and prev not in "ØR":
+            kind = "thread" if prev in "Mm" else "other"
+        elif prev in "x×X" and a >= 2 and s[a - 2].isdigit():
+            kind = "other"  # pitch of M10x1.5
+        elif prev == "-" or prev == "/":
+            kind = "other"
+        else:
+            kind = "nominal"
+        signed = -v if sign == "-" else v
+        out.append(NumTok(v, txt, dec, kind, signed))
+    return out
+
+
+def _fmt(v: float) -> str:
+    return f"{v:.4f}".rstrip("0").rstrip(".")
+
+
+_FIT = re.compile(r"^(?:[A-Z]{1,2}|[a-z]{1,2})\d{1,2}$")
+_THREAD = re.compile(r"M\s*(\d+(?:\.\d+)?)(?:\s*[x×X]\s*(\d+(?:\.\d+)?))?(?:\s*-\s*(\d[A-Za-z]{1,2}))?")
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", "", s).replace("×", "x").replace("X", "x").upper()
+
+
+# ================================================================ TOL / CMP rules
+
+GDT_WORDS = ("RUNOUT", "POSITION", "FLATNESS", "PERPENDICULAR", "PARALLEL", "CONCENTRIC", "PROFILE",
+             "CYLINDRICITY", "ROUNDNESS", "CIRCULARITY", "SYMMETRY", "STRAIGHTNESS", "ANGULARITY")
+
+
+def _neighbours(t: Txt, pool: list[Txt], dx: float = 18.0, dy: float = 1.3) -> list[Txt]:
+    """Texts that read as part of t's callout: on the same line just to the right,
+    or stacked directly above/below its end (stacked tolerances)."""
+    out = [t]
+    h = t.size
+    for o in pool:
+        if o is t:
+            continue
+        if t.rot != o.rot:
+            continue
+        if t.rot == 0:
+            same_line = abs(o.y - t.y) < 0.35 * h and -0.5 <= o.box[0] - t.box[2] <= dx
+            stacked = abs(o.y - t.y) <= dy * h + 0.6 * h and o.box[0] >= t.box[0] - 1 and o.box[0] - t.box[2] <= 6
+            if same_line or (stacked and o is not t and abs(o.y - t.y) > 0.35 * h):
+                out.append(o)
+        else:
+            same_line = abs(o.x - t.x) < 0.35 * h and -0.5 <= t.box[1] - o.box[3] <= dx
+            if same_line:
+                out.append(o)
+    return out
+
+
+def rule_tol01(ctx: Ctx) -> list[Violation]:
+    """TOL-01 / TOL-07: every tolerance in the part requirements is on the sheet."""
+    meta = ctx.meta or {}
+    reqs = meta.get("tolerances") or []
+    if not reqs:
+        return []
+    pool = [t for t in ctx.sheet.texts if t.region in ("sheet", "notes")]
+    out = []
+    for rq in reqs:
+        name = rq.get("feature", "?")
+        nom = float(rq.get("nominal") or 0.0)
+        p, m = float(rq.get("plus") or 0.0), float(rq.get("minus") or 0.0)
+        note = (rq.get("note") or "").strip()
+        crit = bool(rq.get("critical"))
+        sev = Severity.critical if crit else Severity.major
+        fit = next((w for w in re.split(r"[\s,;()]+", note) if _FIT.match(w)), None)
+        thr = _THREAD.search(name + " " + note) if re.search(r"\bthread\b|\bM\d", name + " " + note, re.I) else None
+        gdt = nom == 0.0 or any(w in (name + " " + note).upper() for w in GDT_WORDS)
+        want = f"{name} {_fmt(nom)}" + (f" {fit}" if fit else "") + (
+            f" (+{_fmt(p)}/-{_fmt(m)})" if (p or m) else "")
+        if thr:
+            desig = _norm(thr.group(0))
+            ok = any(desig in _norm(t.s) for t in pool)
+            if not ok and thr.group(3) is None:
+                ok = any(_norm(f"M{thr.group(1)}") in _norm(t.s) for t in pool)
+            if not ok:
+                out.append(Violation("TOL-07", sev, f"thread {thr.group(0)} ({name}) is not called out with its "
+                                                    "designation and class"))
+            continue
+        if gdt and nom == 0.0:
+            ok = _gdt_present(ctx, pool, p, note)
+            if not ok:
+                out.append(Violation("TOL-01", sev, f"geometric requirement '{name}' ({note or _fmt(p)}) has no "
+                                                    "feature control frame or note on the sheet"))
+            continue
+        cands = [t for t in pool if any(abs(n.value - nom) < 5e-4 and n.kind == "nominal" for n in numbers(t.s))]
+        if not cands:
+            out.append(Violation("TOL-01", sev, f"{want}: the value {_fmt(nom)} is not dimensioned anywhere"))
+            continue
+        good = False
+        for t in cands:
+            grp = _neighbours(t, pool)
+            words = set(w for g in grp for w in re.split(r"[\s()/]+", g.s))
+            toks = [n for g in grp for n in numbers(g.s)]
+            if fit and fit in words:
+                good = True
+            tol_vals = {round(n.signed, 4) for n in toks if n.kind == "tol"}
+            has_zero = any(n.kind in ("nominal", "other") and n.value == 0 and n.text in ("0", "0.0", "0.00", "0.000")
+                           for n in toks)
+            if p == m and p > 0 and any(n.kind == "tol" and abs(n.value - p) < 5e-5 and "±" in g.s
+                                        for g in grp for n in numbers(g.s)):
+                good = True
+            if p != m:
+                up_ok = (p == 0 and (has_zero or round(-m, 4) in tol_vals)) or round(p, 4) in tol_vals
+                lo_ok = (m == 0 and (has_zero or round(p, 4) in tol_vals)) or round(-m, 4) in tol_vals
+                if up_ok and lo_ok:
+                    good = True
+            noms = {round(n.value, 4) for n in toks if n.kind in ("nominal", "other")}
+            if (p or m) and (p == 0 or round(nom + p, 4) in noms) and (m == 0 or round(nom - m, 4) in noms) \
+                    and (round(nom + p, 4) != round(nom - m, 4)):
+                good = True
+            if good:
+                break
+        if not good:
+            out.append(Violation("TOL-01", sev, f"{want}: shown without its tolerance (general tolerance would "
+                                                "apply)", _c(cands[0].box)))
+    return out
+
+
+def _gdt_present(ctx: Ctx, pool: list[Txt], tol: float, note: str) -> bool:
+    letters = set(re.findall(r"\b([A-Z])\b(?:-([A-Z]))?", note.upper().replace("DATUM", " ")))
+    datums = {a for a, b in letters} | {b for a, b in letters if b}
+    single = [t for t in pool if re.fullmatch(r"[A-Z](-[A-Z])?", t.s)]
+    for t in pool:
+        if t.region == "notes" and "UNLESS" in t.s.upper():
+            continue
+        toks = numbers(t.s)
+        if not any(abs(n.value - tol) < 5e-5 and n.kind in ("nominal", "other") for n in toks):
+            continue
+        if any(w in t.s.upper() for w in GDT_WORDS):
+            return True
+        cx, cy = _c(t.box)
+        near = [s for s in single if math.hypot(_c(s.box)[0] - cx, _c(s.box)[1] - cy) < 25]
+        if near and (not datums or any(set(s.s.split("-")) & datums for s in near)):
+            return True
+    return False
+
+
+def rule_cmp04_decimals(ctx: Ctx) -> list[Violation]:
+    """CMP-04: a nominal with more than two decimals is a derived coordinate."""
+    out = []
+    pool = ctx.texts("sheet")
+    for t in pool:
+        grp = [n for g in _neighbours(t, pool) for n in numbers(g.s) if n.kind == "nominal"]
+        for n in numbers(t.s):
+            limit_pair = any(o is not n and o.decimals >= 2 and 0 < abs(o.value - n.value) <= 1.0 for o in grp)
+            if n.kind == "nominal" and n.decimals > 2 and not limit_pair:
+                out.append(Violation("CMP-04", Severity.major,
+                                     f"'{t.s}': {n.text} has {n.decimals} decimals - a derived coordinate, not a "
+                                     "design value; dimension the intent (bolt circle, angle, basic size)",
+                                     _c(t.box)))
+                break
+    return out
+
+
+def rule_cmp07_operation(ctx: Ctx) -> list[Violation]:
+    """CMP-07: callouts describe the finished feature, not the operation."""
+    out = []
+    for t in ctx.texts("sheet", "notes"):
+        u = t.s.upper()
+        if "TAP DRILL" in u or re.search(r"\bDRILL FOR\b", u):
+            out.append(Violation("CMP-07", Severity.critical,
+                                 f"'{t.s}': a tap drill is an operation; call out the thread with class and depth "
+                                 "(e.g. M10x1.5-6H)", _c(t.box)))
+    return out
+
+
+def rule_cmp03_hidden(ctx: Ctx) -> list[Violation]:
+    """CMP-03: no dimension, extension line or leader ends on a hidden line."""
+    sm = ctx.sheet
+    vis = [s for s in sm.segs if s.cls in ("visible", "center")]
+    hid = [s for s in sm.segs if s.cls == "hidden"]
+    vcirc = [c for c in sm.circles if c.cls in ("visible", "center")]
+    hcirc = [c for c in sm.circles if c.cls == "hidden"]
+    out = []
+
+    def near_any(px, py, segs, circs, tol):
+        return any(point_seg_dist(px, py, s) <= tol for s in segs) or any(point_circle_dist(px, py, c) <= tol
+                                                                          for c in circs)
+
+    # arrow tips
+    for a in sm.arrows:
+        x, y = a.tip
+        if sm.title and rect_contains(sm.title, x, y):
+            continue
+        if near_any(x, y, vis, vcirc, 0.35):
+            continue
+        if near_any(x, y, hid, hcirc, 0.35):
+            out.append(Violation("CMP-03", Severity.major, "arrow terminates on a hidden line; show the feature "
+                                                           "in a section or a view where it is visible", (x, y)))
+    # extension lines: thin axis-aligned lines with no arrowhead on them. An
+    # extension line refers to the edge it is aligned with (or a vertex or circle
+    # tangent at its coordinate); crossing an edge at right angles refers to nothing.
+    thin = [s for s in sm.segs if s.cls == "thin" and s.axis_aligned(0.5) and s.length > 2.0
+            and not (sm.title and rect_overlap(s.bbox(), sm.title))]
+    for s in thin:
+        sl = s.length
+        if any(point_seg_dist(a.tip[0], a.tip[1], s) < 0.3
+               and abs((s.x2 - s.x1) * a.dir[1] - (s.y2 - s.y1) * a.dir[0]) / sl < 0.1 for a in sm.arrows):
+            continue  # it carries an arrow along itself: a dimension line or leader
+        for (px, py), (qx, qy) in (((s.x1, s.y1), (s.x2, s.y2)), ((s.x2, s.y2), (s.x1, s.y1))):
+            L = math.hypot(px - qx, py - qy)
+            dx, dy = (px - qx) / L, (py - qy) / L
+            v_ref = _ext_refs(px, py, dx, dy, vis, vcirc)
+            h_ref = _ext_refs(px, py, dx, dy, hid, hcirc)
+            if h_ref is not None and (v_ref is None or v_ref > h_ref + 0.3):
+                out.append(Violation("CMP-03", Severity.major,
+                                     "extension line taken from a hidden line; dimension the feature where it "
+                                     "is visible (section or other view)", (px + dx * h_ref, py + dy * h_ref)))
+                break
+    return out
+
+
+def _ext_refs(px, py, dx, dy, segs: list[Seg], circs: list[Circ], reach: float = 3.0) -> float | None:
+    """Distance ahead of an extension line's end to the first edge it refers to."""
+    best = None
+
+    def take(t):
+        nonlocal best
+        if -0.05 <= t <= reach and (best is None or t < best):
+            best = t
+
+    for g in segs:
+        gl = g.length
+        if gl < 1e-9:
+            continue
+        gx, gy = (g.x2 - g.x1) / gl, (g.y2 - g.y1) / gl
+        if abs(gx * dy - gy * dx) < 0.02:  # parallel: is it on the same line?
+            if abs((g.x1 - px) * dy - (g.y1 - py) * dx) < 0.2:
+                t1 = (g.x1 - px) * dx + (g.y1 - py) * dy
+                t2 = (g.x2 - px) * dx + (g.y2 - py) * dy
+                lo, hi = min(t1, t2), max(t1, t2)
+                take(max(lo, 0.0) if hi >= -0.05 else lo)
+            continue
+        for vx, vy in ((g.x1, g.y1), (g.x2, g.y2)):  # a corner on the line
+            if abs((vx - px) * dy - (vy - py) * dx) < 0.25:
+                take((vx - px) * dx + (vy - py) * dy)
+    for c in circs:
+        lat = abs((c.cx - px) * dy - (c.cy - py) * dx)
+        tc = (c.cx - px) * dx + (c.cy - py) * dy
+        if abs(lat - c.r) < 0.25:  # tangent to the circle
+            take(tc)
+        elif lat < 0.25:  # through the centre: the near side of the circle
+            take(tc - c.r)
+    return best
+
+
+def rule_tol03_general(ctx: Ctx) -> list[Violation]:
+    for t in ctx.sheet.texts:
+        u = t.s.upper()
+        if "ISO 2768" in u or ("UNLESS OTHERWISE" in u and "TOLERANC" in u):
+            # the block must actually give values somewhere in the notes or title block
+            if any("±" in o.s for o in ctx.sheet.texts if o.region in ("notes", "title")) or "2768" in u:
+                return []
+    return [Violation("TOL-03", Severity.major, "no general tolerance block or note covers untoleranced "
+                                                "dimensions")]
+
+
+def rule_tol04_datums(ctx: Ctx) -> list[Violation]:
+    """TOL-04: every datum letter referenced has a datum feature symbol on the sheet."""
+    meta = ctx.meta or {}
+    want: set[str] = set()
+    src = " ".join(meta.get("notes") or []) + " " + " ".join((r.get("note") or "") for r in meta.get("tolerances") or [])
+    for m in re.finditer(r"\bdatums?\s+([A-Z])(?:\s*(?:and|,|&)\s*([A-Z]))?", src, re.I):
+        want.update(x.upper() for x in m.groups() if x)
+    for m in re.finditer(r"\b([A-Z])-([A-Z])\b", src):
+        want.update(m.groups())
+    # letters used in frames drawn on the sheet: lone capital letters next to numbers
+    shown = {t.s for t in ctx.sheet.texts if t.region == "sheet" and re.fullmatch(r"[A-Z]", t.s)}
+    out = []
+    for L in sorted(want):
+        if L not in shown:
+            out.append(Violation("TOL-04", Severity.major, f"datum {L} is required by the part requirements but "
+                                                           "no datum feature symbol is on the sheet"))
+    return out
+
+
+def rule_tol06_finish(ctx: Ctx) -> list[Violation]:
+    meta = ctx.meta or {}
+    src = " ".join(meta.get("notes") or []) + " ; " + (meta.get("finish") or "")
+    out = []
+    for m in re.finditer(r"Ra\s*(\d+(?:\.\d+)?)", src):
+        v = m.group(1)
+        pat = re.compile(rf"(Ra\s*{re.escape(v)}\b)|(^{re.escape(v)}$)")
+        in_sheet = any(pat.search(t.s) for t in ctx.sheet.texts if t.region in ("sheet", "notes"))
+        in_tb = any(pat.search(t.s) for t in ctx.sheet.texts if t.region == "title")
+        if in_sheet:
+            continue
+        if in_tb:
+            out.append(Violation("TOL-06", Severity.minor, f"surface texture Ra {v} is only in the title block; "
+                                                           "attach it to the surface it controls"))
+        else:
+            out.append(Violation("TOL-06", Severity.major, f"surface texture Ra {v} from the part requirements "
+                                                           "is not on the sheet"))
+    return out
+
+
+# ================================================================ CON rules
+
+def rule_con02_alignment(ctx: Ctx) -> list[Violation]:
+    """CON-02: projected views share extents with the view they project from."""
+    vs = [v for v in ctx.principal_views() if v.w > 8 and v.h > 8]
+    labels = [t for t in ctx.sheet.texts if re.search(r"\b(SECTION|DETAIL|VIEW)\s+[A-Z]", t.s.upper())]
+
+    def labelled(v: View) -> bool:
+        return any(v.box[0] - 10 <= _c(t.box)[0] <= v.box[2] + 10 and v.box[3] - 2 <= t.box[1] <= v.box[3] + 20
+                   for t in labels)
+
+    out = []
+    for i, a in enumerate(vs):
+        for b in vs[i + 1:]:
+            yo = min(a.box[3], b.box[3]) - max(a.box[1], b.box[1])
+            xo = min(a.box[2], b.box[2]) - max(a.box[0], b.box[0])
+            side = yo > 0.5 * min(a.h, b.h) and xo < 0
+            stack = xo > 0.5 * min(a.w, b.w) and yo < 0
+            if labelled(a) or labelled(b):
+                continue
+            if side:
+                d = max(abs(a.box[1] - b.box[1]), abs(a.box[3] - b.box[3]))
+                if 0.5 < d < 0.35 * max(a.h, b.h):
+                    out.append(Violation("CON-02", Severity.major,
+                                         f"side-by-side views are out of projection by {d:.1f} mm vertically",
+                                         _c(b.box)))
+            elif stack:
+                d = max(abs(a.box[0] - b.box[0]), abs(a.box[2] - b.box[2]))
+                if 0.5 < d < 0.35 * max(a.w, b.w):
+                    out.append(Violation("CON-02", Severity.major,
+                                         f"stacked views are out of projection by {d:.1f} mm horizontally",
+                                         _c(b.box)))
+    return out
+
+
+def _through(c: Circ, segs: list[Seg], tol: float = 0.3) -> bool:
+    return any(point_seg_dist(c.cx, c.cy, s) <= tol and s.length >= min(2 * c.r, 3.0) for s in segs)
+
+
+def rule_con03_centremarks(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    marks = [s for s in sm.segs if s.cls in ("center", "thin")]
+    out = []
+    hits = []
+    for v in ctx.principal_views():
+        for c in v.circles:
+            if c.cls != "visible" or c.r < 1.0:
+                continue
+            if not _through(c, marks):
+                hits.append((c.cx, c.cy))
+    if hits:
+        out.append(Violation("CON-03", Severity.major,
+                             f"{len(hits)} circular feature(s) without a centre mark (e.g. "
+                             + ", ".join(f"({x:.0f},{y:.0f})" for x, y in hits[:3]) + ")", hits[0], len(hits)))
+    geo = ctx.geometry or {}
+    if geo.get("is_rotational"):
+        cl = [s for s in sm.segs if s.cls == "center"]
+        main = max(ctx.principal_views(), key=lambda v: max(v.w, v.h), default=None)
+        if main is not None:
+            L = max(main.w, main.h)
+            if not any(s.length >= 0.8 * L and rect_overlap(inflate(s.bbox(), 0.5), main.box) for s in cl):
+                out.append(Violation("CON-03", Severity.major, "turned part: the axis has no centreline in the "
+                                                               "main view", _c(main.box)))
+    return out
+
+
+def rule_con04_overrun(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    cfg = ctx.cfg
+    geo_segs = [s for s in sm.segs if s.cls in ("visible", "hidden")]
+    geo_circ = [c for c in sm.circles if c.cls in ("visible", "hidden")]
+    long_, short = [], []
+    for s in sm.segs:
+        if s.cls != "center":
+            continue
+        L = s.length
+        ux, uy = (s.x2 - s.x1) / L, (s.y2 - s.y1) / L
+        # centre mark of a circle: measure overrun past that circle
+        own = [c for c in geo_circ if point_seg_dist(c.cx, c.cy, s) < 0.15 and L <= 2 * c.r + 4 * cfg.overrun_max]
+        if own:
+            c = max(own, key=lambda c: c.r)
+            for ex, ey in ((s.x1, s.y1), (s.x2, s.y2)):
+                over = math.hypot(ex - c.cx, ey - c.cy) - c.r
+                if over > cfg.overrun_max + 0.05:
+                    long_.append((ex, ey))
+                elif over < cfg.overrun_min - 0.05:
+                    short.append((ex, ey))
+            continue
+        for ex, ey in ((s.x1, s.y1), (s.x2, s.y2)):
+            d = min([point_seg_dist(ex, ey, g) for g in geo_segs] + [point_circle_dist(ex, ey, c) for c in geo_circ]
+                    + [1e9])
+            if d > cfg.overrun_max + 0.05:
+                long_.append((ex, ey))
+    return (_roll("CON-04", Severity.minor, f"centreline end(s) run more than {cfg.overrun_max:g} mm past the "
+                                            "outline", long_)
+            + _roll("CON-04", Severity.minor, f"centre mark(s) stop less than {cfg.overrun_min:g} mm past the "
+                                              "outline", short))
+
+
+def _section_required(ctx: Ctx) -> str | None:
+    geo = ctx.geometry or {}
+    feats = geo.get("features") or []
+    if geo.get("is_rotational"):
+        # internal features coaxial with the turning axis
+        bb = geo.get("bbox") or {}
+        lo, hi = bb.get("min") or {}, bb.get("max") or {}
+        size = [hi.get(k, 0) - lo.get(k, 0) for k in "xyz"]
+        ax = max(range(3), key=lambda i: size[i]) if size else 2
+        turned = [f for f in feats if f.get("kind") == "turned_diameter" and f.get("axis")]
+        if turned:
+            a = turned[0]["axis"]
+            ax = max(range(3), key=lambda i: abs([a["x"], a["y"], a["z"]][i]))
+        ctr = [(lo.get(k, 0) + hi.get(k, 0)) / 2 for k in "xyz"]
+        for f in feats:
+            if f.get("kind") in ("through_hole", "blind_hole", "threaded_hole", "counterbore") and f.get("axis") \
+                    and f.get("location"):
+                a, loc = f["axis"], f["location"]
+                av = [abs(a["x"]), abs(a["y"]), abs(a["z"])]
+                lv = [loc["x"], loc["y"], loc["z"]]
+                if max(range(3), key=lambda i: av[i]) == ax and all(abs(lv[i] - ctr[i]) < 1.0
+                                                                     for i in range(3) if i != ax):
+                    return "turned part with a bore on its axis"
+    for v in ctx.principal_views():
+        hid, vis = v.length("hidden"), v.length("visible")
+        if hid >= 80.0 and vis > 0 and hid / vis >= 0.35:
+            return f"a view carries {hid:.0f} mm of hidden lines ({100 * hid / vis:.0f}% of its outline)"
+    return None
+
+
+def _hatch_groups(ctx: Ctx) -> list[list[Seg]]:
+    thin = [s for s in ctx.sheet.segs if s.cls == "thin" and not s.axis_aligned(5.0) and s.length > 1.5]
+    groups: dict[int, list[Seg]] = defaultdict(list)
+    for s in thin:
+        a = s.angle()
+        for target in (45.0, 135.0):
+            if abs(a - target) < 4.0:
+                groups[int(target)].append(s)
+    return [g for g in groups.values() if len(g) >= 4]
+
+
+def rule_con06_section(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    label = [t for t in sm.texts if re.search(r"SECTION\s+([A-Z])\s*-\s*\1", t.s.upper())]
+    in_record = any(str(v).lower().startswith("section") for v in (ctx.drawing or {}).get("views") or [])
+    hatch = _hatch_groups(ctx)
+    out = []
+    why = _section_required(ctx)
+    if why and not (label or in_record or hatch):
+        out.append(Violation("CON-06", Severity.major, f"no section view: {why}; internal features must be shown "
+                                                       "in section, not by hidden lines"))
+    if hatch and not label:
+        out.append(Violation("CON-06", Severity.major, "hatching present but no SECTION X-X label"))
+    if label and not hatch:
+        out.append(Violation("CON-06", Severity.major, "a section is labelled but nothing is hatched",
+                             _c(label[0].box)))
+    if label and not any(s.cls == "cutting" for s in sm.segs):
+        out.append(Violation("CON-06", Severity.major, "section has no cutting-plane line", _c(label[0].box)))
+    return out
+
+
+def rule_con07_pcd(ctx: Ctx) -> list[Violation]:
+    """CON-07: holes on a common circle need a bolt-circle callout."""
+    sm = ctx.sheet
+    out = []
+    pool = [t for t in sm.texts if t.region in ("sheet", "notes")]
+    centre_circles = [c for c in sm.circles if c.cls == "center"]
+    for v in ctx.principal_views():
+        holes = [c for c in v.circles if c.cls == "visible"]
+        if len(holes) < 3:
+            continue
+        cands = sorted(holes, key=lambda c: -c.r)
+        seen: set[tuple] = set()
+        by_r: dict[float, list[Circ]] = defaultdict(list)
+        for c in holes:
+            by_r[round(c.r, 2)].append(c)
+        for C in cands:
+            for r, grp in by_r.items():
+                if r >= C.r - 0.01:
+                    continue
+                dists: dict[float, list[Circ]] = defaultdict(list)
+                for h in grp:
+                    d = math.hypot(h.cx - C.cx, h.cy - C.cy)
+                    if d > h.r + 0.5:
+                        dists[round(d * 20) / 20].append(h)
+                for R, hs in dists.items():
+                    # merge neighbouring buckets
+                    hs = [h for h in grp if abs(math.hypot(h.cx - C.cx, h.cy - C.cy) - R) < 0.06]
+                    if len(hs) < 3:
+                        continue
+                    key = (round(C.cx, 1), round(C.cy, 1), round(R, 1), r)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    xs = {round(h.cx, 1) for h in hs}
+                    ys = {round(h.cy, 1) for h in hs}
+                    if len(xs) <= 2 and len(ys) <= 2:
+                        continue  # a rectangular pattern, dimensioned by its sides
+                    scale = sm.scale or 1.0
+                    pcd = 2 * R / scale
+                    ok = False
+                    for t in pool:
+                        u = t.s.upper()
+                        has_word = bool(re.search(r"\bPCD\b|\bB\.?C\.?\b|BOLT CIRCLE|EQ\.?\s*SP", u))
+                        vals = [n.value for n in numbers(t.s) if n.kind in ("nominal", "other")]
+                        if any(abs(x - pcd) <= max(0.06, 0.004 * pcd) for x in vals) and ("Ø" in t.s or has_word):
+                            ok = True
+                            break
+                        if sm.scale is None and has_word:
+                            ok = True
+                            break
+                    hole_d = 2 * r / scale
+                    if not ok:
+                        out.append(Violation("CON-07", Severity.major,
+                                             f"{len(hs)} holes Ø{_fmt(round(hole_d, 2))} lie on a Ø{_fmt(round(pcd, 2))} "
+                                             "circle but there is no bolt-circle callout (nX ... EQ SP ON Ø... PCD); "
+                                             "do not locate them by X/Y", (C.cx, C.cy)))
+                    if not any(abs(cc.cx - C.cx) < 0.2 and abs(cc.cy - C.cy) < 0.2 and abs(cc.r - R) < 0.2
+                               for cc in centre_circles):
+                        out.append(Violation("CON-07", Severity.minor,
+                                             f"bolt circle Ø{_fmt(round(pcd, 2))} is not drawn as a centreline circle",
+                                             (C.cx, C.cy)))
+    return out
+
+
+def rule_con09_direction(ctx: Ctx) -> list[Violation]:
+    asme = any("ASME" in t.s.upper() for t in ctx.sheet.texts)
+    rot = [t for t in ctx.texts("sheet") if t.rot not in (0.0,) and re.search(r"\d", t.s)]
+    if asme and rot:
+        return _roll("CON-09", Severity.minor, "dimension value(s) set aligned (rotated) on an ASME sheet; ASME "
+                                               "practice is unidirectional", [_c(t.box) for t in rot])
+    return []
+
+
+# ================================================================ LAY rules
+
+def rule_lay01_text_height(ctx: Ctx) -> list[Violation]:
+    cfg = ctx.cfg
+    out = []
+    small: dict[str, list] = defaultdict(list)
+    for t in ctx.sheet.texts:
+        if t.region == "title":
+            if t.size < cfg.min_title_label - 1e-6:
+                small["title"].append(t)
+            continue
+        if t.size < cfg.min_text_size - 1e-6 or t.cap_height < cfg.min_cap_height - 1e-6:
+            small[t.region].append(t)
+    names = {"sheet": "dimension/label", "notes": "note", "balloon": "balloon", "title": "title-block"}
+    for region, ts in small.items():
+        sizes = sorted({round(t.size, 2) for t in ts})
+        lim = cfg.min_title_label if region == "title" else cfg.min_text_size
+        sev = Severity.minor if region == "title" else Severity.major
+        out.append(Violation("LAY-01", sev, f"{len(ts)} {names.get(region, region)} text(s) at "
+                                            f"{', '.join(f'{s:g}' for s in sizes)} mm, below the {lim:g} mm minimum",
+                             _c(ts[0].box), len(ts)))
+    return out
+
+
+def rule_lay02_overlaps(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    ts = [t for t in sm.texts if t.region != "title"]
+    out = []
+    for i, a in enumerate(ts):
+        ia = inflate(a.box, -0.15)
+        for b in ts[i + 1:]:
+            if a.in_balloon and b.in_balloon:
+                continue
+            if rect_overlap(ia, inflate(b.box, -0.15)):
+                out.append(Violation("LAY-02", Severity.major, f"text '{a.s}' overlaps '{b.s}'", _c(a.box)))
+    for t in ts:
+        if t.in_balloon:
+            continue
+        it = inflate(t.box, -0.15)
+        for bl in sm.balloons:
+            if rect_overlap(it, inflate(bl.box, -0.15)) and not rect_contains(bl.box, *_c(t.box)):
+                out.append(Violation("LAY-02", Severity.major, f"text '{t.s}' overlaps balloon {bl.label}", _c(t.box)))
+    return out
+
+
+def rule_lay03_lines_through_text(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    out = []
+    segs = [s for s in sm.segs if s.cls != "border"]
+    for t in sm.texts:
+        if t.region == "title" or t.in_balloon:
+            continue
+        inner = inflate(t.box, -0.25)
+        for s in segs:
+            if seg_hits_rect(s.x1, s.y1, s.x2, s.y2, inner):
+                kind = {"visible": "an outline", "hidden": "a hidden line", "center": "a centreline",
+                        "thin": "a dimension/leader line", "medium": "a line"}.get(s.cls, "a line")
+                out.append(Violation("LAY-03", Severity.major, f"text '{t.s}' is crossed by {kind}", _c(t.box)))
+                break
+        else:
+            for c in sm.circles:
+                if c.cls in ("visible", "hidden", "center"):
+                    d = math.hypot(_c(inner)[0] - c.cx, _c(inner)[1] - c.cy)
+                    half = math.hypot(inner[2] - inner[0], inner[3] - inner[1]) / 2
+                    if abs(d - c.r) < half * 0.6 and rect_overlap(inner, c.bbox()):
+                        out.append(Violation("LAY-03", Severity.major, f"text '{t.s}' is crossed by a circle",
+                                             _c(t.box)))
+                        break
+    return out
+
+
+def _leaders(ctx: Ctx) -> list[list[Seg]]:
+    """Inclined thin lines that start at an arrowhead, with any shoulder attached."""
+    sm = ctx.sheet
+    thin = [s for s in sm.segs if s.cls == "thin"]
+    out = []
+    for a in sm.arrows:
+        tx, ty = a.tip
+        for s in thin:
+            for (px, py), (qx, qy) in (((s.x1, s.y1), (s.x2, s.y2)), ((s.x2, s.y2), (s.x1, s.y1))):
+                if math.hypot(px - tx, py - ty) < 3.5 and not s.axis_aligned(3.0):
+                    L = s.length
+                    ux, uy = (px - qx) / L, (py - qy) / L
+                    if ux * a.dir[0] + uy * a.dir[1] > 0.97:
+                        path = [s]
+                        for o in thin:
+                            if o is not s and (math.hypot(o.x1 - qx, o.y1 - qy) < 0.05 or
+                                               math.hypot(o.x2 - qx, o.y2 - qy) < 0.05):
+                                path.append(o)
+                        out.append(path)
+                        break
+            else:
+                continue
+            break
+    return out
+
+
+def rule_lay04_crossings(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    leaders = _leaders(ctx)
+    out = []
+    for i, a in enumerate(leaders):
+        for b in leaders[i + 1:]:
+            hit = next((p for s in a for o in b if (p := seg_intersect(s, o, 0.3))), None)
+            if hit:
+                out.append(Violation("LAY-04", Severity.major, "two leaders cross", hit))
+    lead_ids = {id(s) for path in leaders for s in path}
+    dims = [s for s in sm.segs if s.cls == "thin" and s.axis_aligned(0.5) and id(s) not in lead_ids]
+    cross = []
+    for path in leaders:
+        s = path[0]
+        for o in dims:
+            p = seg_intersect(s, o, 0.3)
+            if p:
+                cross.append(p)
+    out += _roll("LAY-04", Severity.minor, "leader crossing(s) of dimension or extension lines", cross)
+    return out
+
+
+def rule_lay05_arrows(ctx: Ctx) -> list[Violation]:
+    """LAY-05: every arrowhead touches something - an outline, a hidden line, or an extension line."""
+    sm = ctx.sheet
+    lines = [s for s in sm.segs if s.cls in ("visible", "hidden", "thin", "center", "medium")]
+    circs = [c for c in sm.circles if c.cls in ("visible", "hidden", "center")]
+    out = []
+    for a in sm.arrows:
+        x, y = a.tip
+        if sm.title and rect_contains(sm.title, x, y):
+            continue
+        own = [s for s in lines if s.cls == "thin" and point_seg_dist(x, y, s) < 0.05
+               and abs(((s.x2 - s.x1) * a.dir[1] - (s.y2 - s.y1) * a.dir[0])) / max(s.length, 1e-9) < 0.05]
+        touch = any(point_seg_dist(x, y, s) <= 0.4 for s in lines if s not in own) or \
+            any(point_circle_dist(x, y, c) <= 0.4 for c in circs)
+        if not touch:
+            out.append(Violation("LAY-05", Severity.major, "arrowhead touches nothing - it must end on an outline "
+                                                           "or an extension line", (x, y)))
+    return out
+
+
+def rule_lay06_balloons(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    out = []
+    bs = sm.balloons
+    for i, a in enumerate(bs):
+        for b in bs[i + 1:]:
+            if rect_overlap(inflate(a.box, -0.2), inflate(b.box, -0.2)):
+                out.append(Violation("LAY-06", Severity.major, f"balloons {a.label} and {b.label} overlap",
+                                     (a.cx, a.cy)))
+    geo = [s for s in sm.segs if s.cls in ("visible", "hidden")]
+    for b in bs:
+        inner = inflate(b.box, -0.3)
+        if any(seg_hits_rect(s.x1, s.y1, s.x2, s.y2, inner) for s in geo):
+            out.append(Violation("LAY-06", Severity.major, f"balloon {b.label} sits on the part geometry",
+                                 (b.cx, b.cy)))
+    return out
+
+
+def rule_lay07_fill(ctx: Ctx) -> list[Violation]:
+    import numpy as np
+
+    sm = ctx.sheet
+    fr = sm.frame
+    tb = sm.title
+    boxes: list[Rect] = []
+    for s in sm.segs:
+        if s.cls == "border":
+            continue
+        boxes.append(s.bbox())
+    boxes += [c.bbox() for c in sm.circles] + [t.box for t in sm.texts if t.region != "title"] + \
+        [b.box for b in sm.balloons]
+    boxes = [b for b in boxes if not (tb and rect_contains(tb, *_c(b))) and rect_contains(fr, *_c(b))]
+    if not boxes:
+        return [Violation("LAY-07", Severity.major, "sheet is empty")]
+    from .svgsheet import _cluster
+
+    groups = _cluster(boxes, gap=3.0)
+    W, H = int(math.ceil(fr[2] - fr[0])), int(math.ceil(fr[3] - fr[1]))
+    grid = np.zeros((H + 1, W + 1), dtype=bool)
+    for g in groups:
+        bb = [boxes[i] for i in g]
+        r = (min(b[0] for b in bb), min(b[1] for b in bb), max(b[2] for b in bb), max(b[3] for b in bb))
+        x0, y0 = int(max(0, r[0] - fr[0])), int(max(0, r[1] - fr[1]))
+        x1, y1 = int(min(W, r[2] - fr[0])), int(min(H, r[3] - fr[1]))
+        grid[y0:y1 + 1, x0:x1 + 1] = True
+    usable = np.ones_like(grid)
+    if tb:
+        tx0, ty0 = int(max(0, tb[0] - fr[0])), int(max(0, tb[1] - fr[1]))
+        usable[ty0:, tx0:] = False
+    fill = float((grid & usable).sum()) / float(usable.sum())
+    cfg = ctx.cfg
+    if fill < cfg.fill_min:
+        return [Violation("LAY-07", Severity.major, f"sheet use {100 * fill:.0f}% is below {100 * cfg.fill_min:.0f}%: "
+                                                    "use a larger scale, a smaller sheet, or add the missing views")]
+    if fill > cfg.fill_max:
+        return [Violation("LAY-07", Severity.major, f"sheet use {100 * fill:.0f}% is above {100 * cfg.fill_max:.0f}%: "
+                                                    "the sheet is crowded; go up a sheet size")]
+    return []
+
+
+def rule_lay08_scale(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    out = []
+    std = ctx.cfg.standard_scales
+    if sm.scale is None:
+        out.append(Violation("LAY-08", Severity.minor, "no sheet scale found in the title block"))
+    elif not any(abs(sm.scale - s) / s < 1e-3 for s in std):
+        out.append(Violation("LAY-08", Severity.minor, f"sheet scale {sm.scale_text} is not from the standard series"))
+    for t in sm.texts:
+        if t.region == "title":
+            continue
+        m = re.search(r"SCALE\s+(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)", t.s.upper())
+        if m:
+            s = float(m.group(1)) / float(m.group(2))
+            if not any(abs(s - q) / q < 1e-3 for q in std):
+                out.append(Violation("LAY-08", Severity.minor, f"view scale {m.group(1)}:{m.group(2)} is not from "
+                                                               "the standard series", _c(t.box)))
+    return out
+
+
+def rule_lay10_inside(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    fr, tb = sm.frame, sm.title
+    out = []
+    for t in sm.texts:
+        b = t.box
+        inside_tb = tb is not None and b[0] >= tb[0] - 0.1 and b[1] >= tb[1] - 0.1 and b[2] <= tb[2] + 0.1             and b[3] <= tb[3] + 0.1
+        if b[0] < fr[0] or b[1] < fr[1] or b[2] > fr[2] or b[3] > fr[3]:
+            out.append(Violation("LAY-10", Severity.major, f"text '{t.s}' runs outside the frame", _c(b)))
+        elif tb and not inside_tb and rect_overlap(inflate(b, -0.1), tb):
+            out.append(Violation("LAY-10", Severity.major, f"text '{t.s}' runs into the title block", _c(b)))
+    for v in sm.views:
+        if tb and rect_overlap(inflate(v.box, -0.1), tb):
+            out.append(Violation("LAY-10", Severity.major, "a view runs into the title block", _c(v.box)))
+        b = v.box
+        if b[0] < fr[0] or b[1] < fr[1] or b[2] > fr[2] or b[3] > fr[3]:
+            out.append(Violation("LAY-10", Severity.major, "a view runs outside the frame", _c(b)))
+    return out
+
+
+# ================================================================ TBN rules
+
+TB_FIELDS = {
+    "title": r"\bTITLE\b|\bDESCRIPTION\b",
+    "part number": r"PART\s*(NUMBER|NO)|DWG\.?\s*NO|DRAWING\s*(NUMBER|NO)",
+    "revision": r"^REV(ISION)?\b",
+    "material": r"MATERIAL",
+    "finish": r"FINISH",
+    "scale": r"^SCALE\b",
+    "size": r"^SIZE\b",
+    "sheet": r"^SHEET\b",
+    "date": r"^DATE\b",
+    "drawn": r"^DRAWN\b",
+    "checked": r"^CHECKED\b",
+    "approved": r"^APPROVED\b",
+}
+
+
+def rule_tbn01_titleblock(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    if sm.title is None:
+        return [Violation("TBN-01", Severity.major, "no title block found")]
+    tb = [t.s.upper() for t in sm.texts if t.region == "title"]
+    missing = [k for k, pat in TB_FIELDS.items() if not any(re.search(pat, s) for s in tb)]
+    out = []
+    if missing:
+        out.append(Violation("TBN-01", Severity.major, "title block lacks: " + ", ".join(missing)))
+    if any("NOT SPECIFIED" in s for s in tb) or any("MATERIAL NOT SPECIFIED" in t.s.upper() for t in sm.texts):
+        out.append(Violation("TBN-01", Severity.major, "material is NOT SPECIFIED"))
+    return out
+
+
+def rule_tbn02_identity(ctx: Ctx) -> list[Violation]:
+    pn = (ctx.meta or {}).get("part_number") or (ctx.drawing or {}).get("part_number")
+    rev = (ctx.meta or {}).get("revision") or (ctx.drawing or {}).get("revision")
+    tb = [t.s.strip() for t in ctx.sheet.texts if t.region == "title"]
+    out = []
+    if pn and pn not in tb and not any(pn in s for s in tb):
+        out.append(Violation("TBN-02", Severity.critical, f"part number {pn} is not in the title block"))
+    if rev and rev not in tb:
+        out.append(Violation("TBN-02", Severity.critical, f"revision {rev} is not in the title block"))
+    return out
+
+
+def rule_tbn03_notes(ctx: Ctx) -> list[Violation]:
+    allt = " ".join(t.s.upper() for t in ctx.sheet.texts if t.region in ("notes", "sheet", "title"))
+    notes = " ".join(t.s.upper() for t in ctx.sheet.texts if t.region == "notes")
+    out = []
+    if not re.search(r"MILLIMET|\bINCH|DIMENSIONS (ARE )?IN\b|\bUNITS\b", allt):
+        out.append(Violation("TBN-03", Severity.major, "units are not stated"))
+    if not re.search(r"BREAK.*EDGE|EDGE.*BREAK|DEBURR|BURRS?\b|SHARP EDGES", notes):
+        out.append(Violation("TBN-03", Severity.major, "no edge-break / deburr note"))
+    meta = ctx.meta or {}
+    mat = (meta.get("material") or "") + " " + (meta.get("finish") or "")
+    for m in re.finditer(r"(\d+\s*-\s*\d+\s*HRC)", mat):
+        want = _norm(m.group(1))
+        if want not in _norm(allt):
+            out.append(Violation("TBN-03", Severity.major, f"hardness {m.group(1)} from the part requirements is not "
+                                                           "on the sheet"))
+    if re.search(r"induction hardened|case harden|carburi", mat, re.I) and not re.search(
+            r"HARDEN|CARBURI|NITRID", allt):
+        out.append(Violation("TBN-03", Severity.major, "selective hardening from the part requirements has no note "
+                                                       "naming the surfaces and case depth"))
+    return out
+
+
+def rule_tbn04_numbering(ctx: Ctx) -> list[Violation]:
+    nums = []
+    for t in sorted(ctx.texts("notes"), key=lambda t: t.y):
+        m = re.match(r"^(\d+)\.\s", t.s)
+        if m:
+            nums.append(int(m.group(1)))
+    if nums and nums != list(range(1, len(nums) + 1)):
+        return [Violation("TBN-04", Severity.minor, f"notes are numbered {nums}, not 1..{len(nums)}")]
+    return []
+
+
+# ================================================================ INS rules
+
+def rule_ins(ctx: Ctx) -> list[Violation]:
+    sm = ctx.sheet
+    out = []
+    bs = sm.balloons
+    # INS-04: numbers
+    owners: dict[int, list[Balloon]] = defaultdict(list)
+    for b in bs:
+        for n in b.numbers:
+            owners[n].append(b)
+        if b.tagged and b.char_ids and len(b.numbers) != len(b.char_ids):
+            out.append(Violation("INS-04", Severity.major, f"balloon {b.label} covers {len(b.numbers)} number(s) but "
+                                                           f"{len(b.char_ids)} characteristic(s)", (b.cx, b.cy)))
+        if not b.numbers:
+            out.append(Violation("INS-04", Severity.major, f"balloon '{b.label}' has no number", (b.cx, b.cy)))
+    for n, own in sorted(owners.items()):
+        if len(own) > 1:
+            out.append(Violation("INS-04", Severity.major, f"balloon number {n} appears {len(own)} times",
+                                 (own[1].cx, own[1].cy)))
+    if owners:
+        top = max(owners)
+        gaps = [n for n in range(1, top + 1) if n not in owners]
+        if gaps:
+            out.append(Violation("INS-04", Severity.major, f"balloon numbers skip {gaps[:10]}"))
+    # INS-01: a characteristic in more than one balloon
+    by_id: dict[str, list[Balloon]] = defaultdict(list)
+    for b in bs:
+        for cid in b.char_ids:
+            by_id[cid].append(b)
+    for cid, own in sorted(by_id.items()):
+        if len(own) > 1:
+            out.append(Violation("INS-01", Severity.major, f"characteristic {cid} is ballooned {len(own)} times "
+                                                           f"({', '.join(o.label for o in own)})", (own[1].cx, own[1].cy)))
+    # INS-02 / INS-03: plan linkage
+    if ctx.plan is not None:
+        plan_ids = {c["id"]: c for c in ctx.plan}
+        for cid, c in plan_ids.items():
+            if cid not in by_id:
+                sev = Severity.critical if c.get("critical") else Severity.major
+                out.append(Violation("INS-02", sev, f"characteristic {cid} ({c.get('description', '')}) has no "
+                                                    "balloon"))
+        for cid, own in sorted(by_id.items()):
+            if cid not in plan_ids:
+                out.append(Violation("INS-03", Severity.major, f"balloon {own[0].label} names {cid}, which is not in "
+                                                               "the plan", (own[0].cx, own[0].cy)))
+    # INS-05: numbers agree with the drawing record
+    dims = (ctx.drawing or {}).get("dimensions") or []
+    rec = {d.get("characteristic_id"): d.get("balloon") for d in dims if d.get("characteristic_id")}
+    for cid, n in rec.items():
+        own = by_id.get(cid)
+        if not own or n is None:
+            continue
+        b = own[0]
+        if b.char_ids and cid in b.char_ids and len(b.numbers) == len(b.char_ids):
+            shown = b.numbers[b.char_ids.index(cid)]
+            if shown != n:
+                out.append(Violation("INS-05", Severity.major, f"{cid} is balloon {shown} on the sheet but {n} in the "
+                                                               "drawing record", (b.cx, b.cy)))
+    # INS-06: several single balloons stacked against one annotation
+    singles = [b for b in bs if len(b.numbers) == 1]
+    used = set()
+    for i, a in enumerate(singles):
+        if id(a) in used:
+            continue
+        row = [a]
+        for b in singles[i + 1:]:
+            if id(b) in used:
+                continue
+            if abs(b.cy - a.cy) < 0.6 and any(abs(b.cx - r.cx) <= (b.r + r.r) + 1.2 for r in row):
+                row.append(b)
+        if len(row) >= 2:
+            used.update(id(r) for r in row)
+            labels = ", ".join(r.label for r in sorted(row, key=lambda r: r.cx))
+            out.append(Violation("INS-06", Severity.major, f"balloons {labels} are stacked on one annotation; one "
+                                                           "dimension, one characteristic", (a.cx, a.cy)))
+    return out
+
+
+ALL_RULES = [
+    rule_tol01, rule_tol03_general, rule_tol04_datums, rule_tol06_finish,
+    rule_cmp03_hidden, rule_cmp04_decimals, rule_cmp07_operation,
+    rule_con02_alignment, rule_con03_centremarks, rule_con04_overrun, rule_con06_section, rule_con07_pcd,
+    rule_con09_direction,
+    rule_lay01_text_height, rule_lay02_overlaps, rule_lay03_lines_through_text, rule_lay04_crossings,
+    rule_lay05_arrows, rule_lay06_balloons, rule_lay07_fill, rule_lay08_scale, rule_lay10_inside,
+    rule_tbn01_titleblock, rule_tbn02_identity, rule_tbn03_notes, rule_tbn04_numbering,
+    rule_ins,
+]
