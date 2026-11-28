@@ -496,7 +496,7 @@ class Layout:
                     bad = False
                     for s in legs:
                         for q, o in self.rects:
-                            if o.startswith("view:") or o == "keepout":
+                            if o.startswith("view:"):
                                 continue
                             if seg_hits_rect(*s, rect_inflate(q, 0.5)):
                                 bad = True
@@ -604,7 +604,7 @@ class Layout:
                     b = t.bbox()
                     # viewers substitute Helvetica with fonts up to ~5% wider; keep long note
                     # text clear of its balloons whatever the viewer
-                    b = (b[0], b[1], b[2] + 0.05 * (b[2] - b[0]), b[3])
+                    b = (b[0], b[1], b[2] + 0.08 * (b[2] - b[0]) + 1.0, b[3])
                     rr = self.balloon_candidates(b, ids, (1, 0))
                     self.draw_balloons(a, ids, rr)
 

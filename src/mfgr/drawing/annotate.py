@@ -299,13 +299,13 @@ class Builder:
         b = f.bbox
         ya = (b[1] + b[3]) / 2
         horiz: dict[float, list[tuple[float, float]]] = {}
-        steps: set[float] = set()
+        verts: list[tuple[float, float]] = []  # (x, top radius)
         for x1, y1, x2, y2 in f.lines_v:
             if abs(y1 - y2) < 1e-6 and y1 > ya + 1e-3:
                 r = round(y1 - ya, 3)
                 horiz.setdefault(r, []).append((min(x1, x2), max(x1, x2)))
             elif abs(x1 - x2) < 1e-6 and max(y1, y2) > ya + 1e-3:
-                steps.add(round(x1, 3))
+                verts.append((round(x1, 3), max(y1, y2) - ya))
         sections = []  # (r, x0, x1)
         for r, ivs in horiz.items():
             ivs.sort()
@@ -317,6 +317,23 @@ class Builder:
                     sections.append((r, cur[0], cur[1]))
                     cur = [a, c]
             sections.append((r, cur[0], cur[1]))
+        # the profile is the outline: a line inside it (the edge of a flat, a keyway)
+        # is not a diameter
+        sections = [s for s in sections
+                    if not any(o[0] > s[0] + 1e-3 and min(o[2], s[2]) - max(o[1], s[1]) > 1e-3 for o in sections)]
+
+        def r_near(x: float) -> float:
+            rs = [s[0] for s in sections if s[1] - 1e-3 <= x <= s[2] + 1e-3]
+            if rs:
+                return max(rs)
+            near = min(sections, key=lambda s: min(abs(s[1] - x), abs(s[2] - x)), default=None)
+            return near[0] if near else 0.0
+
+        edge_max = max([P(x.params, "width", "size", "radius") or 0.0 for x in self.geo.features
+                        if x.kind in (FeatureKind.chamfer, FeatureKind.fillet)] + [0.0])
+        # a shoulder or end face reaches the outline (less any chamfer on its edge);
+        # the edges of flats and keyways stop short of it
+        steps = {x for x, top in verts if top >= r_near(x) - edge_max - 0.5}
         turned_feats = [x for x in self.geo.features if x.kind == FeatureKind.turned_diameter]
         self.centerlines.append(("front", (b[0], ya), (b[2], ya)))
         done_r: set[float] = set()

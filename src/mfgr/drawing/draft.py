@@ -235,7 +235,7 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     widths = [text_width("NOTES:", nsz, True)]
     for i, (sn, a) in enumerate(notes, 1):
         for k, sub in enumerate(sn.split("\n")):
-            widths.append(1.05 * text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
+            widths.append(1.08 * text_width(f"{i}. {sub}", nsz) + (lay.ann_bw(a) + 1.0 if (a and k == 0) else 0.0))
     nw = max(widths) + 2
     nh = notes_height(sum(1 + sn.count("\n") for sn, _ in notes), nsz)
     cands = [(tb[0], tb[3] + 3.0), (frame[0] + 5, frame[1] + 5), (frame[0] + 5, frame[3] - 5 - nh),
