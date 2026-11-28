@@ -79,10 +79,14 @@ def test_sheet_limits_equal_plan_limits(tmp_path, name):
 @pytest.mark.parametrize("name", PARTS)
 def test_plan_true_positions_are_frames(tmp_path, name):
     """A true-position row of the plan is a feature control frame with its zone and
-    datums on the feature's callout, never a note with a plus/minus suffix."""
+    datums on the feature's callout, never a note with a plus/minus suffix; and the
+    plan never prints a frame on a draft datum (these parts have no complete print DRF,
+    so their locations are plus/minus dimensions)."""
     geo, plan, dwg = _draft(name, tmp_path)
+    src = {d.letter: d.source for d in plan.datums}
     pos = [c for c in plan.characteristics if c.kind == "position" and c.nominal == 0 and c.datum_refs]
-    assert pos
+    assert all(src.get(L) != "draft" for c in pos for L in c.datum_refs)
+    assert any(c.kind == "position" and c.nominal > 0 for c in plan.characteristics)
     by_id = {d.characteristic_id: d for d in dwg.dimensions}
     for c in pos:
         d = by_id[c.id]
@@ -90,3 +94,76 @@ def test_plan_true_positions_are_frames(tmp_path, name):
         assert d.view != "notes" and "⌖" in d.text and zone in d.text, (c.description, d.text)
         assert all(f"│ {L} │" in d.text or d.text.rstrip().endswith(f"│ {L} │") for L in c.datum_refs), d.text
     assert not any(d.view == "notes" and "/-0)" in d.text for d in dwg.dimensions)
+
+
+def _plan_only(name: str, tmp: Path):
+    from mfgr.geometry import analyze
+    from mfgr.inspection import draft_plan
+    from mfgr.routing import draft_routing
+    from mfgr.routing.shop import demo_shop
+
+    sys.path.insert(0, str(HERO))
+    try:
+        shape = importlib.import_module(name).build()
+    finally:
+        sys.path.remove(str(HERO))
+    tmp.mkdir(parents=True, exist_ok=True)
+    step = tmp / f"{name}.step"
+    export_step(shape, str(step))
+    meta = json.loads((HERO / f"{name}.meta.json").read_text(encoding="utf-8"))
+    part = part_from_meta(meta, str(step))
+    geo = analyze(str(step), str(tmp))
+    return part, geo, draft_plan(part, geo, draft_routing(part, geo, demo_shop()))
+
+
+def test_print_datums_define_the_drf(tmp_path):
+    """S1: the print's datums keep their letters; draft datums never take them."""
+    _, geo, plan = _plan_only("pump_hub", tmp_path / "p")
+    feats = {f.id: f for f in geo.features}
+    a = next(d for d in plan.datums if d.letter == "A")
+    assert a.source == "engineer" and feats[a.feature_id].params.get("diameter") == pytest.approx(25.0)
+    _, geo, plan = _plan_only("spindle_shaft", tmp_path / "s")
+    feats = {f.id: f for f in geo.features}
+    d = {x.letter: x for x in plan.datums}
+    assert d["A"].source == d["B"].source == "engineer"
+    assert all(feats[d[L].feature_id].params.get("diameter") == pytest.approx(30.0) for L in "AB")
+    assert d["A"].feature_id != d["B"].feature_id
+    assert all(x.feature_id for x in plan.datums)  # no envelope-edge datum without a feature
+
+
+@pytest.mark.parametrize("name", PARTS + ["robot_elbow_bracket", "welded_bracket"])
+def test_basic_locations_have_an_origin_and_print_rows_win(tmp_path, name):
+    """S1: every basic location has an origin in the datums its frame cites, and no
+    frame cites a draft datum. S2: a location the print tolerances carries no second
+    (drafted) row: no frame and no plus/minus location of the same features at its value."""
+    from mfgr.inspection.plan import _DRF, _drf_fixes
+
+    _, geo, plan = _plan_only(name, tmp_path)
+    src = {d.letter: d.source for d in plan.datums}
+    drf = _DRF(datums=plan.datums, origin=(0.0, 0.0, 0.0), letters=[d.letter for d in plan.datums],
+               feature_of={}, reasons=[])
+    for c in plan.characteristics:
+        if c.kind == "position" and c.datum_refs:
+            assert all(src.get(L) != "draft" for L in c.datum_refs), c.description
+            assert all(_drf_fixes(drf, c.datum_refs, b) for b in c.basic), c.description
+    reqs = [c for c in plan.characteristics if c.requirement and c.kind == "position" and c.nominal > 0]
+    for r in reqs:
+        for c in plan.characteristics:
+            if c is r or c.requirement or not set(c.feature_ids) & set(r.feature_ids):
+                continue
+            assert not (c.kind == "position" and c.nominal == 0 and c.datum_refs), (r.description, c.description)
+            assert not (c.kind == "position" and abs(c.nominal - r.nominal) < 0.01), (r.description, c.description)
+
+
+def test_coaxial_axes_give_no_axial_origin():
+    from mfgr.inspection.plan import _DRF, _drf_fixes
+    from mfgr.model import BasicLocation, Datum, Vec3
+
+    ax = [Datum(letter=L, kind="axis", origin=Vec3(x=0, y=0, z=z), direction=Vec3(x=0, y=0, z=1), source="engineer")
+          for L, z in (("A", 20.0), ("B", 200.0))]
+    face = Datum(letter="C", kind="plane", origin=Vec3(x=0, y=0, z=0), direction=Vec3(x=0, y=0, z=-1),
+                 source="engineer")
+    drf = _DRF(datums=ax + [face], origin=(0.0, 0.0, 0.0), letters=["A", "B", "C"], feature_of={}, reasons=[])
+    keyseat = BasicLocation(feature_id="F002", x=0.0, y=0.0, z=288.0)
+    assert not _drf_fixes(drf, ["A", "B"], keyseat)
+    assert _drf_fixes(drf, ["A", "B", "C"], keyseat)
