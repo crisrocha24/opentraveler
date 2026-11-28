@@ -12,6 +12,7 @@ import numpy as np
 from mfgr.model import BBox, Feature, FeatureKind, PartGeometry, StockKind, Tolerance, Vec3
 
 from . import _features as fx
+from . import _grooves as gv
 from ._glb import export_glb
 from ._occ import AxisLine, bbox, build_records, count_solids, volume
 from ._step import PmiItem, load_step, thread_callout
@@ -107,9 +108,12 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
     sheet = None if rot_axis is not None else fx.sheet_analysis(ctx)
     is_sheet = rot_axis is None and fx.is_sheet(sheet, ctx)
 
+    gv.find_face_grooves(ctx)
+    gv.find_keyed_bores(ctx)
     fx.find_holes(ctx)
     if rot_axis is not None:
         fx.find_turned(ctx, rot_axis)
+        gv.find_shaft_keyseats(ctx, rot_axis)
         fx.find_chamfers(ctx, planar=True)
         fx.find_fillets(ctx)
         fx.find_planar_extremes(ctx, rot_axis.dv)
@@ -118,6 +122,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         fx.find_sheet_profile(ctx, sheet)
     else:
         fx.find_depressions(ctx)
+        gv.find_full_radius_slots(ctx)  # after: an end-milled slot's round ends are not full-radius slots
         fx.find_chamfers(ctx, planar=True)
         fx.find_fillets(ctx)
         fx.find_outer_profile(ctx)

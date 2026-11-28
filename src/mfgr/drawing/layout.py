@@ -166,6 +166,11 @@ class Layout:
                 if ext > a + 0.5:
                     self._cl(x + sgn * a * dx, y + sgn * a * dy, x + sgn * ext * dx, y + sgn * ext * dy, own)
 
+    def pcd_circle(self, v: View, cx: float, cy: float, r: float) -> None:
+        """Bolt-circle centreline (chain line through the hole centres)."""
+        x, y = v.s(cx, cy)
+        self.sheet.add(Circle(x, y, r * v.scale, layer=CENTER, style="center", owner=f"cl:{v.name}"))
+
     def centerline(self, v: View, p, q) -> None:
         own = f"cl:{v.name}"
         (x1, y1), (x2, y2) = v.s(*p), v.s(*q)

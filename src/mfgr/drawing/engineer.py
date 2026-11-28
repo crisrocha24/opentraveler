@@ -1,0 +1,103 @@
+"""Dimensions for engineer characteristics that no recognized feature carries: a
+bore centre distance, a hole pattern spacing, a wall height, a floor thickness.
+
+They are found in the views as two hole centres on one line, a hole centre and an
+edge, or two parallel edges that far apart (visible edges first, then a visible
+edge to a hidden one).
+"""
+
+from __future__ import annotations
+
+from .annotate import Ann, Builder, Val, is_note_characteristic
+from .views import View
+
+TOL = 0.01
+
+
+def _axis_lines(view: View, hidden: bool = False) -> list[tuple[str, float, float, float]]:
+    """('h', y, x0, x1) / ('v', x, y0, y1) straight lines of a view."""
+    if hidden:
+        segs = [(a[0], a[1], c[0], c[1]) for pl in view.hidden for a, c in zip(pl, pl[1:])]
+    else:
+        segs = list(view.lines_v)
+    out = []
+    for x1, y1, x2, y2 in segs:
+        if abs(y1 - y2) < 1e-6 and abs(x2 - x1) > 1e-3:
+            out.append(("h", y1, min(x1, x2), max(x1, x2)))
+        elif abs(x1 - x2) < 1e-6 and abs(y2 - y1) > 1e-3:
+            out.append(("v", x1, min(y1, y2), max(y1, y2)))
+    return out
+
+
+def engineer_dims(b: Builder, chars: list, names: list[str]) -> list:
+    """Adds a dimension for each characteristic it can place; returns those."""
+    placed = []
+    for c in chars:
+        if c.feature_id is not None or c.unit != "mm" or c.nominal <= 0 or is_note_characteristic(c):
+            continue
+        a = _find(b, c.nominal, names)
+        if a is None:
+            continue
+        a.values()[0].chars.append(c)
+        b.add(a)
+        placed.append(c)
+    return placed
+
+
+def _lin(b: Builder, vname: str, nom: float, orient: str, side: str, p1, p2, r1=0.0, r2=0.0) -> Ann:
+    return Ann(b.nid("E"), "linear", vname, [[Val(nom)]], orient=orient, side=side, p1=p1, p2=p2, r1=r1, r2=r2,
+               rank=1)
+
+
+def _find(b: Builder, nom: float, names: list[str]) -> Ann | None:
+    for vname in names:
+        v = b.views[vname]
+        bb = v.bbox
+        midx, midy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        pts = b.hole_pts.get(vname, [])
+        # 1. two hole centres on one line
+        for i, p in enumerate(pts):
+            for q in pts[i + 1:]:
+                if abs(abs(p[0] - q[0]) - nom) < TOL and abs(p[1] - q[1]) < TOL:
+                    return _lin(b, vname, nom, "h", "bottom" if p[1] < midy else "top", p[:2], q[:2], p[2], q[2])
+                if abs(abs(p[1] - q[1]) - nom) < TOL and abs(p[0] - q[0]) < TOL:
+                    return _lin(b, vname, nom, "v", "left" if p[0] < midx else "right", p[:2], q[:2], p[2], q[2])
+        # 2. a hole centre from an edge
+        for p in pts:
+            for kind, c0, lo, hi in _axis_lines(v):
+                if kind == "h" and abs(abs(p[1] - c0) - nom) < TOL:
+                    side = "left" if p[0] < midx else "right"
+                    return _lin(b, vname, nom, "v", side, (lo if side == "left" else hi, c0), p[:2], 0.0, p[2])
+                if kind == "v" and abs(abs(p[0] - c0) - nom) < TOL:
+                    side = "bottom" if p[1] < midy else "top"
+                    return _lin(b, vname, nom, "h", side, (c0, lo if side == "bottom" else hi), p[:2], 0.0, p[2])
+    # 3. two parallel edges
+    for hidden in (False, True):
+        for vname in names:
+            v = b.views[vname]
+            bb = v.bbox
+            vis = _axis_lines(v)
+            other = _axis_lines(v, hidden=True) if hidden else vis
+            best = None
+            for k1 in vis:
+                for k2 in other:
+                    if k1 is k2 or k1[0] != k2[0] or abs(abs(k1[1] - k2[1]) - nom) > TOL:
+                        continue
+                    ov = min(k1[3], k2[3]) - max(k1[2], k2[2])
+                    if ov < -1e-6:
+                        continue
+                    # prefer long, overlapping edges near the outline
+                    score = ov + (k1[3] - k1[2]) + (k2[3] - k2[2])
+                    if best is None or score > best[0]:
+                        best = (score, k1, k2)
+            if best is None:
+                continue
+            _, k1, k2 = best
+            if k1[0] == "h":  # vertical dimension between two horizontal edges
+                side = "right" if (k1[3] + k2[3]) / 2 > (bb[0] + bb[2]) / 2 else "left"
+                x = min(k1[3], k2[3]) if side == "right" else max(k1[2], k2[2])
+                return _lin(b, vname, nom, "v", side, (x, k1[1]), (x, k2[1]))
+            side = "top" if (k1[3] + k2[3]) / 2 > (bb[1] + bb[3]) / 2 else "bottom"
+            y = min(k1[3], k2[3]) if side == "top" else max(k1[2], k2[2])
+            return _lin(b, vname, nom, "h", side, (k1[1], y), (k2[1], y))
+    return None

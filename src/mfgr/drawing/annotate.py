@@ -41,6 +41,9 @@ class Val:
     kind: str = "linear"  # linear | edge | bend: which general-tolerance row covers it
 
     def render(self) -> str:
+        th = thread_of(self.chars[0]) if self.chars else None
+        if th:
+            return th  # a thread is called out by its designation; the gauge is the tolerance
         t = self.prefix + value_text(self.nominal, self.unit)
         if self.chars and not self.no_tol and not self.ref:
             c = self.chars[0]
@@ -55,6 +58,17 @@ class Val:
 
 
 FIT_RE = re.compile(r"\b([A-Za-z]{1,2}\d{1,2})$")
+THREAD_RE = re.compile(r"\bthread (M\d+(?:\.\d+)?(?:\s*[xX]\s*\d+(?:\.\d+)?)?(?:-\w+)?)")
+
+
+def thread_of(c) -> str | None:
+    """'M30X1.5-6g' when the characteristic is a thread on a turned diameter."""
+    m = THREAD_RE.search(c.description)
+    if not m or c.plus or c.minus:
+        return None
+    s = m.group(1).replace(" ", "")
+    head, _, cls = s.partition("-")
+    return head.upper() + (f"-{cls}" if cls else "")
 
 
 def fit_of(c) -> str | None:
@@ -164,8 +178,12 @@ def choose_orientation(geo: PartGeometry) -> Orientation:
         others = [i for i in range(3) if i != ax]
         v = 2 if 2 in others else others[-1]
         # cross holes should show as circles in the front view (there is no top view)
+        # keyseats first: the key face is what the front view must show
         cross = [principal([f.axis.x, f.axis.y, f.axis.z]) for f in feats
-                 if f.axis is not None and f.kind in HOLE_KINDS_ALL]
+                 if f.axis is not None and f.kind == FeatureKind.slot and f.params.get("keyway")
+                 and not f.params.get("internal")]
+        cross += [principal([f.axis.x, f.axis.y, f.axis.z]) for f in feats
+                  if f.axis is not None and f.kind in HOLE_KINDS_ALL]
         cross = [k for k in cross if k != ax]
         if cross:
             v = [i for i in others if i != cross[0]][0]
@@ -247,6 +265,10 @@ class Builder:
         self.o = orient
         self.anns: list[Ann] = []
         self.reasons: list[str] = []
+        self.hole_pts: dict[str, list] = {}  # view -> (x, y, r, feature id) of every hole drawn
+        self.pcd_circles: list = []  # (view, cx, cy, r) bolt-circle centrelines
+        from mfgr.inspection.patterns import find_patterns
+        self.patterns = find_patterns(geo.features)
         self.centermarks: list[tuple[str, float, float, float]] = []  # view, cx, cy, r (view coords)
         self.centerlines: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
         self._n = 0
@@ -510,9 +532,19 @@ class Builder:
         # datum corner = the world-minimum corner (the inspection plan measures from there)
         x0 = b[0] if float(view.xdir.sum()) > 0 else b[2]
         y0 = b[1] if float(view.ydir.sum()) > 0 else b[3]
-        # group identical holes
+        # patterns (bolt circles, rows) are one group each; then identical features
         groups: list[list[Feature]] = []
+        group_pat: dict[int, object] = {}
+        in_view = {ft.id for ft in fs}
+        taken: set[str] = set()
+        for p in self.patterns:
+            if set(p.ids) <= in_view and not (set(p.ids) & taken):
+                group_pat[len(groups)] = p
+                groups.append(list(p.members))  # in pattern order: the first member is located
+                taken |= set(p.ids)
         for ft in fs:
+            if ft.id in taken:
+                continue
             key = (ft.kind, tuple(sorted((k, round(v, 3)) for k, v in ft.params.items())))
             for g in groups:
                 g0 = g[0]
@@ -522,8 +554,9 @@ class Builder:
             else:
                 groups.append([ft])
         pos_pts: list[tuple[float, float, float, tuple[str, ...]]] = []  # x, y, r, fids
-        for g in groups:
+        for gi, g in enumerate(groups):
             g0 = g[0]
+            pat = group_pat.get(gi)
             pts = []
             for ft in g:
                 cx, cy = view.project(_vec(ft.location))
@@ -547,12 +580,17 @@ class Builder:
                     pts.append((cx, cy, 0.0))
                 coaxial = (self.o.family == "rotational" and
                            abs(abs(float(_vec(ft.axis) @ self.o.A)) - 1.0) < 1e-3)
-                if not coaxial:
+                self.hole_pts.setdefault(view.name, []).append((cx, cy, pts[-1][2], ft.id))
+                located_by_pattern = pat is not None and (pat.kind == "circular" or ft is not g[0])
+                if not coaxial and not located_by_pattern:
                     pos_pts.append((cx, cy, pts[-1][2], (ft.id,)))
                 self._side_centerline(ft)
             # callout on the member nearest the upper-right
             tgt = max(pts, key=lambda q: q[0] + q[1])
-            if g0.kind in HOLE_KINDS:
+            special = self._special_slot_lines(g0) if g0.kind == FeatureKind.slot else None
+            if special is not None:
+                lines = special
+            elif g0.kind in HOLE_KINDS:
                 lines = self._hole_lines(g0, len(g))
                 for v in [v for ln in lines for v in ln if isinstance(v, Val)]:
                     v.feature_ids = tuple(ft.id for ft in g)
@@ -583,11 +621,59 @@ class Builder:
                     second += ([" "] if second else []) + ["R", Val(rad, feature_ids=fid, kind="edge")]
                 if second:
                     lines.append(second)
+            if pat is not None:
+                lines = lines + self._pattern_lines(view, pat, g, pos_pts)
             self.add(Ann(self.nid("L"), "callout", view.name, lines, target=(tgt[0], tgt[1]), target_r=tgt[2],
                          edge_snap=g0.kind not in HOLE_KINDS))
         # positions from the datum corner
         self._positions(view, pos_pts, "x", x0)
         self._positions(view, pos_pts, "y", y0)
+
+    def _pattern_lines(self, view: View, pat, g: list[Feature], pos_pts) -> list[list]:
+        ids = tuple(ft.id for ft in g)
+        if pat.kind == "linear":
+            return [["ON ", Val(pat.pitch, feature_ids=ids), " PITCH"]]
+        cx, cy = view.project(pat.center)
+        r = pat.diameter / 2
+        self.pcd_circles.append((view.name, cx, cy, r))
+        self.centermarks.append((view.name, cx, cy, 0.0))
+        out = [[("EQ SP ON " if pat.count >= 3 and pat.equal else "ON "), Val(pat.diameter, feature_ids=ids,
+                                                                              prefix=DIA), " PCD"]]
+        # angular reference when no member sits on a centreline of the view
+        angs = []
+        for ft in g:
+            x, y = view.project(_vec(ft.location))
+            angs.append(math.degrees(math.atan2(y - cy, x - cx)) % 360.0)
+        off = min(min(a % 90.0, 90.0 - a % 90.0) for a in angs)
+        if off > 0.5:
+            first = min(angs, key=lambda a: a if a <= 90 else a + 360)
+            out.append([f"{num(round(first, 2))}° FROM HORIZ CL"])
+        # the circle centre is located unless a feature already sits on it
+        if not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in pos_pts) and \
+                not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in self.hole_pts.get(view.name, [])
+                        if q[3] not in ids):
+            if not (self.o.family == "rotational"):
+                pos_pts.append((cx, cy, 0.0, ()))
+        return out
+
+    def _special_slot_lines(self, ft: Feature) -> list[list] | None:
+        p = ft.params
+        fid = (ft.id,)
+        if P(p, "groove"):
+            return [["FACE GROOVE ID ", Val(P(p, "inner_diameter"), feature_ids=fid, prefix=DIA),
+                     " OD ", Val(P(p, "outer_diameter"), feature_ids=fid, prefix=DIA)],
+                    [Val(P(p, "width"), feature_ids=fid), " WIDE ", DEPTH, Val(P(p, "depth"), feature_ids=fid)]]
+        if P(p, "keyway") and P(p, "internal"):
+            return [["KEYWAY ", Val(P(p, "width"), feature_ids=fid), " WIDE"],
+                    [Val(P(p, "depth"), feature_ids=fid), " DEEP FROM ", DIA, num(P(p, "bore_diameter") or 0),
+                     " BORE WALL"]]
+        if P(p, "keyway"):
+            return [["KEYSEAT ", Val(P(p, "width"), feature_ids=fid), " WIDE X ",
+                     Val(P(p, "length"), feature_ids=fid), " LONG"],
+                    [DEPTH, Val(P(p, "depth"), feature_ids=fid), " FROM ", DIA, num(P(p, "shaft_diameter") or 0)]]
+        if P(p, "full_radius"):
+            return None
+        return None
 
     def _side_centerline(self, ft: Feature) -> None:
         ax = _vec(ft.axis)

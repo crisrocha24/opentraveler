@@ -15,6 +15,7 @@ from mfgr.model import (Characteristic, Confidence, Feature, FeatureKind, Inspec
                         Routing, SamplingRule, Tolerance)
 
 from . import gauges, tolerances
+from .patterns import Pattern, find_patterns
 
 K = FeatureKind
 
@@ -105,6 +106,18 @@ def _feature_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
                 depth = _p(f, "depth")
                 d.append(_Draft(f, "depth", f"{f.id} hole depth", depth))
         d += _positions(f, geo)
+    elif k == K.slot and _p(f, "groove"):
+        # face groove: checked by its diameters, width and depth (no length: it is a ring)
+        d.append(_Draft(f, "inside_size", f"{f.id} groove width", _p(f, "width"), primary=True))
+        d.append(_Draft(f, "depth", f"{f.id} groove depth", _p(f, "depth")))
+        d.append(_Draft(f, "hole_diameter", f"{f.id} groove outer dia", _p(f, "outer_diameter")))
+        d.append(_Draft(f, "outside_diameter", f"{f.id} groove inner dia", _p(f, "inner_diameter")))
+    elif k == K.slot and _p(f, "keyway"):
+        d.append(_Draft(f, "inside_size", f"{f.id} keyway width", _p(f, "width"), primary=True))
+        d.append(_Draft(f, "depth", f"{f.id} keyway depth", _p(f, "depth")))
+        if not _p(f, "internal"):
+            d.append(_Draft(f, "inside_size", f"{f.id} keyway length", _p(f, "length")))
+            d += _positions(f, geo)
     elif k in (K.pocket, K.slot):
         w, L, D = _p(f, "width"), _p(f, "length"), _p(f, "depth")
         d.append(_Draft(f, "inside_size", f"{f.id} {_label(f)} width", w, primary=True))
@@ -145,6 +158,27 @@ def _feature_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
     return d
 
 
+def _pattern_drafts(p: Pattern, geo: PartGeometry) -> list[_Draft]:
+    """A bolt circle or a row is checked once: the member size, the circle diameter or
+    the pitch, and (for a row) where its first member sits."""
+    f = p.members[0]
+    tag = f" ({p.count}X)"
+    out = []
+    for d in _feature_drafts(f, geo):
+        if d.char_type == "position":
+            if p.kind == "linear":
+                d.description += " (first of row)"
+                out.append(d)
+            continue
+        d.description += tag
+        out.append(d)
+    if p.kind == "circular":
+        out.append(_Draft(f, "position", f"{f.id} {_label(f)} bolt circle PCD {p.diameter:g}{tag}", p.diameter))
+    else:
+        out.append(_Draft(f, "position", f"{f.id} {_label(f)} pitch {p.pitch:g}{tag}", p.pitch))
+    return out
+
+
 def _overall(geo: PartGeometry) -> list[_Draft]:
     s = geo.bbox.size
     if geo.is_rotational:
@@ -183,8 +217,13 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing,
     `drawing_tolerances`."""
     made_by, last_op = _making_ops(routing)
     drafts = _overall(geo)
+    member_of = {f.id: p for p in find_patterns(geo.features) for f in p.members}
     for f in geo.features:
-        drafts += _feature_drafts(f, geo)
+        p = member_of.get(f.id)
+        if p is None:
+            drafts += _feature_drafts(f, geo)
+        elif f is p.members[0]:
+            drafts += _pattern_drafts(p, geo)
 
     chars: list[Characteristic] = []
     for i, dr in enumerate(drafts, start=1):
@@ -280,8 +319,9 @@ def coverage_gaps(geo: PartGeometry, plan: InspectionPlan) -> list[str]:
         if c.feature_id:
             by_feat.setdefault(c.feature_id, []).append(c)
     dimensional = HOLE_KINDS | {K.pocket, K.slot, K.step, K.turned_diameter, K.chamfer, K.fillet, K.bend}
+    first_of = {f.id: p.members[0].id for p in find_patterns(geo.features) for f in p.members}
     for f in geo.features:
-        cs = by_feat.get(f.id, [])
+        cs = by_feat.get(first_of.get(f.id, f.id), [])
         if (f.tolerance is not None or f.kind in dimensional) and not cs:
             gaps.append(f"{f.id} ({f.kind.value}) has no characteristic")
             continue

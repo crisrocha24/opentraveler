@@ -12,6 +12,7 @@ from mfgr.model import Confidence, Drawing, DrawingDimension, InspectionPlan, Pa
 from .annotate import (HOLE_KINDS, Ann, Builder, Val, _vec, bind, choose_orientation, hole_visible,
                        is_note_characteristic, view_for_axis)
 from .annotate import P
+from .engineer import engineer_dims
 from .export import read_dxf_texts, write_dxf, write_pdf, write_svg
 from .fmt import general_block_lines
 from .layout import BALLOON_R, Layout, notes_height
@@ -229,6 +230,9 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
     for vname, p, q in b.centerlines:
         if vname in names:
             lay.centerline(views[vname], p, q)
+    for vname, cx, cy, rr in b.pcd_circles:
+        if vname in names:
+            lay.pcd_circle(views[vname], cx, cy, rr)
     for vname in names:
         v = views[vname]
         for side in ("left", "right", "top", "bottom"):
@@ -417,6 +421,8 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
 
     unbound, bind_reasons = bind(b.anns, plan.characteristics)
     reasons += bind_reasons
+    placed = engineer_dims(b, unbound, names)
+    unbound = [c for c in unbound if c not in placed]
 
     # over-dimensioning: a full chain plus the overall -> drop one unbound chain link,
     # or show the overall as reference.

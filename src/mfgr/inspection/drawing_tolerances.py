@@ -26,6 +26,7 @@ from mfgr.model import Characteristic, Confidence, PartGeometry, SamplingRule
 from . import gauges
 
 FIT_RE = re.compile(r"^[A-Za-z]{1,2}\d{1,2}$")
+FIT_HEAD = re.compile(r"^([A-Za-z]{1,2}\d{1,2})\b")
 NOM_TOL = 0.01
 
 # words in the entry name -> words that must appear in the characteristic description
@@ -35,6 +36,7 @@ SIZE_WORDS = [
     (("depth", "deep"), ("depth",)),
     (("length", "long"), ("length",)),
     (("height", "thick"), ("height", "thickness")),
+    (("pcd", "bolt circle", "pitch", "hole pattern"), ("pcd", "pitch")),
 ]
 GDT_WORDS = ("runout", "flatness", "perpendicular", "parallel", "position", "concentric", "profile",
              "cylindricity", "roundness", "straightness")
@@ -44,6 +46,9 @@ def fit_code(note: str | None) -> str | None:
     """'H7' / 'j5' / 'JS9' when the note is an ISO fit designation."""
     if note and FIT_RE.match(note.strip()):
         return note.strip()
+    m = FIT_HEAD.match((note or "").strip())  # "H7, reamed"
+    if m and not m.group(1).lower().startswith(("a", "m")):
+        return m.group(1)
     return None
 
 
@@ -114,6 +119,10 @@ def apply(chars: list[Characteristic], entries: list[dict], geo: PartGeometry, q
         if c is not None:
             taken.add(c.id)
             desc = c.description + (f" {fit}" if fit else "")
+            m = re.search(r"\b(M\d+(?:\.\d+)?(?:\s*[xX]\s*\d+(?:\.\d+)?)?(?:-\w+)?)", name)
+            if "thread" in name.lower() and m:
+                # the turned diameter is a thread: say so, the gauge checks it
+                desc = f"{c.feature_id} thread {m.group(1)}"
             out[out.index(c)] = _confirm(c, desc, plus, minus, bool(e.get("critical")), note, quantity,
                                          critical_half_band)
             continue

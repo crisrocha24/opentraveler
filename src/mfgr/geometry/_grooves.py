@@ -1,0 +1,207 @@
+"""Recognizers for grooves and keyways, reported with the existing feature kinds so
+the model contract does not change:
+
+- face groove (O-ring groove in a flat face): ``slot`` with ``groove=1`` and
+  ``inner_diameter``, ``outer_diameter``, ``width`` (radial), ``depth``;
+- keyed bore (a bore interrupted by a keyway): the bore as ``through_hole`` /
+  ``blind_hole`` plus a ``slot`` with ``keyway=1, internal=1``, ``width``,
+  ``depth`` (t2, from the bore wall to the keyway floor), ``length`` and
+  ``bore_diameter``;
+- shaft keyseat (an end-milled or open keyway on a turned diameter): ``slot`` with
+  ``keyway=1``, ``width``, ``length``, ``depth`` (t1, from the top of the
+  diameter to the floor) and ``shaft_diameter``;
+- full-radius slot (fin gaps, slots milled with a ball or full-radius cutter):
+  ``slot`` with ``full_radius=1``, ``width`` (= 2 R), ``depth``, ``length``.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from mfgr.model import FeatureKind
+
+from ._features import TWO_PI, Ctx, RawFeature, _r
+from ._occ import LIN_TOL, parallel, perpendicular, unit
+
+
+def _circle_edges(ctx: Ctx, F) -> list:
+    return [ctx.edges[k] for k in F.edges if ctx.edges[k].kind == "circle" and ctx.edges[k].circle_axis is not None]
+
+
+def find_face_grooves(ctx: Ctx) -> None:
+    """An annular floor between two coaxial cylinders (inner convex, outer concave)
+    that both rise from the floor toward the face it is cut into."""
+    for F in ctx.recs:
+        if F.idx in ctx.used or F.stype != "plane":
+            continue
+        circ = _circle_edges(ctx, F)
+        if not circ or len(circ) != len([k for k in F.edges if ctx.edges[k].kind != "degenerate"]):
+            continue
+        a = circ[0]
+        if not all(e.circle_axis.same(a.circle_axis) for e in circ) or not parallel(a.circle_axis.dv, F.normal, 1e-3):
+            continue
+        radii = sorted({round(e.circle_radius, 4) for e in circ})
+        if len(radii) != 2:
+            continue
+        r1, r2 = radii
+        if r2 - r1 <= LIN_TOL:
+            continue
+        inner = outer = None
+        for j in ctx.nb[F.idx]:
+            W = ctx.recs[j]
+            if W.stype != "cylinder" or W.axis is None or not W.axis.same(a.circle_axis):
+                continue
+            if float(np.dot(W.centroid - F.point, F.normal)) <= LIN_TOL:
+                continue  # the wall must stand above the floor
+            if abs(W.radius - r1) < LIN_TOL and not W.concave:
+                inner = W
+            elif abs(W.radius - r2) < LIN_TOL and W.concave:
+                outer = W
+        if inner is None or outer is None:
+            continue
+        depth = min(W.t_range[1] - W.t_range[0] for W in (inner, outer))
+        line = a.circle_axis
+        params = {"groove": 1.0, "inner_diameter": _r(2 * r1), "outer_diameter": _r(2 * r2), "width": _r(r2 - r1),
+                  "length": _r(math.pi * (r1 + r2)), "depth": _r(depth)}
+        loc = line.at(line.t(F.point))
+        ctx.add(RawFeature(FeatureKind.slot, sorted({F.idx, inner.idx, outer.idx}), params, F.normal.copy(), loc))
+
+
+def _keyway_walls(ctx: Ctx, faces: set[int], line):
+    """Two opposed planes parallel to the axis and a floor plane facing the axis,
+    reached from the given faces."""
+    planes = []
+    for i in faces:
+        for j in ctx.nb[i]:
+            if j in ctx.used or j in faces:
+                continue
+            P = ctx.recs[j]
+            if P.stype == "plane" and perpendicular(P.normal, line.dv, 1e-3) and P not in planes:
+                planes.append(P)
+    for A in planes:
+        for B in planes:
+            if B.idx <= A.idx or float(np.dot(A.normal, B.normal)) > -1 + 1e-6:
+                continue
+            gap = abs(float(np.dot(B.point - A.point, A.normal)))
+            # floor: a plane next to both walls, normal perpendicular to them
+            for k in ctx.nb[A.idx] & ctx.nb[B.idx]:
+                Fl = ctx.recs[k]
+                if k in ctx.used or Fl.stype != "plane" or not perpendicular(Fl.normal, A.normal, 1e-3):
+                    continue
+                if not perpendicular(Fl.normal, line.dv, 1e-3):
+                    continue
+                return A, B, Fl, gap
+    return None
+
+
+def find_keyed_bores(ctx: Ctx) -> None:
+    """A concave cylinder run that is not a full circle because a keyway cuts it."""
+    from ._features import _group_coaxial, _t_span
+
+    cyl = [r for r in ctx.recs if r.stype == "cylinder" and r.concave and r.idx not in ctx.used]
+    for run in _group_coaxial(cyl):
+        r = run[0].radius
+        t0, t1 = _t_span(run)
+        L = t1 - t0
+        if L <= LIN_TOL:
+            continue
+        frac = sum(f.area for f in run) / (TWO_PI * r * L)
+        if not (0.55 <= frac < 0.98):
+            continue
+        line = run[0].axis
+        kw = _keyway_walls(ctx, {f.idx for f in run}, line)
+        if kw is None:
+            continue
+        A, B, Fl, gap = kw
+        # floor facing the axis: its normal points back toward the axis line
+        rad = line.radial(Fl.point)
+        dist = float(np.linalg.norm(rad))
+        if dist <= r or float(np.dot(Fl.normal, rad)) >= 0:
+            continue
+        ext = float(ctx.size[int(np.argmax(np.abs(line.dv)))])
+        through = L >= 0.9 * ext  # end chamfers shorten the cylinder, not a floor
+        bore = {"diameter": _r(2 * r), "depth": _r(L), "keyed": 1.0}
+        if through:
+            bore["through"] = 1.0
+        kind = FeatureKind.through_hole if through else FeatureKind.blind_hole
+        ctx.add(RawFeature(kind, sorted(f.idx for f in run), bore, line.dv.copy(), line.at(t1)))
+        ts = [line.t(p) for P in (A, B, Fl) for p in P.vertices] or [t0, t1]
+        key = {"keyway": 1.0, "internal": 1.0, "width": _r(gap), "depth": _r(dist - r),
+               "length": _r(max(ts) - min(ts)), "bore_diameter": _r(2 * r)}
+        ctx.add(RawFeature(FeatureKind.slot, sorted({A.idx, B.idx, Fl.idx}), key, unit(rad), Fl.centroid.copy()))
+
+
+def find_shaft_keyseats(ctx: Ctx, line) -> None:
+    """Keyseats on a turned part: a floor plane parallel to the axis with two opposed
+    walls (and, end-milled, two half-cylinder ends)."""
+    for Fl in ctx.recs:
+        if Fl.idx in ctx.used or Fl.stype != "plane" or not perpendicular(Fl.normal, line.dv, 1e-3):
+            continue
+        rad = line.radial(Fl.point)
+        if float(np.dot(Fl.normal, rad)) <= 0:
+            continue  # the floor must face away from the axis
+        walls = [ctx.recs[j] for j in ctx.nb[Fl.idx] if j not in ctx.used]
+        planes = [W for W in walls if W.stype == "plane" and perpendicular(W.normal, Fl.normal, 1e-3)
+                  and perpendicular(W.normal, line.dv, 1e-3)]
+        pair = None
+        for A in planes:
+            for B in planes:
+                if B.idx > A.idx and float(np.dot(A.normal, B.normal)) < -1 + 1e-6:
+                    pair = (A, B)
+        if pair is None:
+            continue
+        A, B = pair
+        gap = abs(float(np.dot(B.point - A.point, A.normal)))
+        ends = [W for W in walls if W.stype == "cylinder" and W.concave and abs(W.radius - gap / 2) < LIN_TOL
+                and parallel(W.axis.dv, Fl.normal, 1e-3)]
+        # walls must stand above the floor
+        if any(float(np.dot(W.centroid - Fl.point, Fl.normal)) <= LIN_TOL for W in (A, B)):
+            continue
+        ts = [line.t(p) for P in (Fl, A, B, *ends) for p in P.vertices]
+        if not ts:
+            continue
+        # shaft diameter at the keyseat: the turned diameter covering its length
+        dist = float(np.linalg.norm(rad))
+        covering = [G.radius for G in ctx.recs
+                    if G.stype == "cylinder" and not G.concave and G.axis is not None and G.axis.same(line)
+                    and G.radius > dist and G.t_range[0] - 0.5 <= min(ts) and max(ts) <= G.t_range[1] + 0.5]
+        shaft_r = min(covering) if covering else max(float(np.linalg.norm(line.radial(p)))
+                                                     for P in (A, B) for p in P.vertices)
+        params = {"keyway": 1.0, "width": _r(gap), "length": _r(max(ts) - min(ts)),
+                  "depth": _r(shaft_r - dist), "shaft_diameter": _r(2 * shaft_r)}
+        ids = sorted({Fl.idx, A.idx, B.idx, *(W.idx for W in ends)})
+        loc = line.at(0.5 * (min(ts) + max(ts)))  # on the axis: located along the shaft only
+        ctx.add(RawFeature(FeatureKind.slot, ids, params, Fl.normal.copy(), loc))
+
+
+def find_full_radius_slots(ctx: Ctx) -> None:
+    """Two opposed parallel walls joined by a concave half-cylinder of radius gap/2."""
+    for C in ctx.recs:
+        if C.idx in ctx.used or C.stype != "cylinder" or not C.concave:
+            continue
+        if abs(C.u_span - math.pi) > 0.02:
+            continue
+        r = C.radius
+        walls = [ctx.recs[j] for j in ctx.nb[C.idx]
+                 if j not in ctx.used and ctx.recs[j].stype == "plane" and perpendicular(ctx.recs[j].normal, C.axis.dv, 1e-3)]
+        pair = None
+        for A in walls:
+            for B in walls:
+                if B.idx > A.idx and float(np.dot(A.normal, B.normal)) < -1 + 1e-6:
+                    gap = abs(float(np.dot(B.point - A.point, A.normal)))
+                    if abs(gap - 2 * r) < LIN_TOL:
+                        pair = (A, B)
+        if pair is None:
+            continue
+        A, B = pair
+        opening = unit(np.cross(A.normal, C.axis.dv))
+        if float(np.dot(A.centroid - C.centroid, opening)) < 0:
+            opening = -opening
+        ax_pt = C.axis.at(C.axis.t(C.centroid))
+        wall_h = max(float(np.dot(p - ax_pt, opening)) for W in (A, B) for p in W.vertices) if A.vertices else 0.0
+        params = {"full_radius": 1.0, "width": _r(2 * r), "depth": _r(wall_h + r),
+                  "length": _r(C.t_range[1] - C.t_range[0]), "radius": _r(r)}
+        loc = ax_pt + opening * wall_h
+        ctx.add(RawFeature(FeatureKind.slot, sorted({C.idx, A.idx, B.idx}), params, opening, loc))
