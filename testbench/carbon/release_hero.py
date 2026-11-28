@@ -23,6 +23,14 @@ HERO = ROOT / "examples" / "hero"
 sys.path.insert(0, str(HERO))
 
 
+# Reviewer answers for questions the routing raised on a hero part (shop material code; the
+# finish spec kept with its anodize call-out so it is not read as a separate finish).
+ANSWERS = {
+    "robot_elbow_bracket": {"material": "AL6061-T6",
+                            "finish": "Clear anodize (MIL-A-8625 Type II Class 1)"},
+}
+
+
 def dsn() -> str:
     if os.environ.get("CARBON_DSN"):
         return os.environ["CARBON_DSN"]
@@ -76,6 +84,19 @@ def main(name: str) -> int:
     for o in ops:
         print(f"  op {o.seq:>3} {o.work_center_id:<10} setup {o.setup_min:6.1f} min  "
               f"run {o.run_min_per_part:6.2f} min/pc  {o.description}")
+    if draft.routing.questions and ANSWERS.get(name):
+        # The engineer's answers to the questions (same meaning, in the shop's terms); redraft
+        # through the pipeline so routing and inspection are recomputed, not patched.
+        print("questions raised, answered as the reviewer:")
+        for q in draft.routing.questions:
+            print("  ?", q)
+        fix = ANSWERS[name]
+        for k, v in fix.items():
+            print(f"  = {k}: {getattr(part, k)!r} -> {v!r}")
+        draft = pipeline.redraft(draft.model_copy(update={"part": part.model_copy(update=fix)}),
+                                 out / "draft", stages=stages, shop=shop)
+        print(f"redrafted: {len(draft.routing.operations)} operations, "
+              f"{len(draft.inspection.characteristics)} characteristics")
     if draft.routing.questions:
         print("OPEN QUESTIONS (not released):")
         for q in draft.routing.questions:
