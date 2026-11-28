@@ -1,0 +1,153 @@
+"""Ground-truth helpers shared by every part family.
+
+The truth is computed from the generator's parameters, never measured from the
+model, so re-measuring the STEP (``validate.py``) is an independent check.
+
+Conventions (also documented in docs/TESTBENCH.md):
+- ``axis`` on a hole/pocket/slot is the access direction: the outward normal of
+  the face the tool enters from. Through holes use the +Z/+X/... side.
+- Expected characteristics are one per inspected dimension per feature instance
+  plus the three overall envelope dimensions. Chamfers are covered by a general
+  note and produce no characteristic.
+- Drawing-required dimensions are the distinct (label, nominal) pairs of the
+  expected characteristics.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+AXES = {
+    "+X": (1.0, 0.0, 0.0), "-X": (-1.0, 0.0, 0.0),
+    "+Y": (0.0, 1.0, 0.0), "-Y": (0.0, -1.0, 0.0),
+    "+Z": (0.0, 0.0, 1.0), "-Z": (0.0, 0.0, -1.0),
+}
+
+
+def r3(v: float) -> float:
+    return round(float(v), 4)
+
+
+def vec(t) -> dict:
+    return {"x": r3(t[0]), "y": r3(t[1]), "z": r3(t[2])}
+
+
+def axis_label(a) -> str:
+    """Name of the closest principal direction, e.g. (0,0,1) -> '+Z'."""
+    best, lab = -2.0, "+Z"
+    for k, v in AXES.items():
+        d = a[0] * v[0] + a[1] * v[1] + a[2] * v[2]
+        if d > best:
+            best, lab = d, k
+    return lab
+
+
+class FeatureList:
+    def __init__(self) -> None:
+        self.items: list[dict] = []
+
+    def add(self, kind: str, params: dict, axis=None, location=None, removed_mm3: float = 0.0,
+            group: str | None = None) -> str:
+        fid = f"T{len(self.items) + 1:03d}"
+        self.items.append({
+            "id": fid,
+            "kind": kind,
+            "params": {k: r3(v) for k, v in params.items()},
+            "axis": vec(axis) if axis is not None else None,
+            "location": vec(location) if location is not None else None,
+            "removed_mm3": r3(removed_mm3),
+            "group": group,
+        })
+        return fid
+
+    def counts(self) -> dict[str, int]:
+        return dict(sorted(Counter(f["kind"] for f in self.items).items()))
+
+
+def _fmt(v: float) -> str:
+    return f"{v:.2f}"
+
+
+def characteristics(features: list[dict], bbox_size: tuple[float, float, float]) -> list[dict]:
+    out: list[dict] = []
+
+    def add(fid, label, nominal, unit="mm"):
+        out.append({"feature_id": fid, "label": label, "nominal": r3(nominal), "unit": unit,
+                    "description": f"{label} {_fmt(nominal)}" if unit == "mm" else f"{label} {nominal:g} deg"})
+
+    for name, v in zip(("Overall length X", "Overall width Y", "Overall height Z"), bbox_size):
+        add(None, name, v)
+    for f in features:
+        k, p, fid = f["kind"], f["params"], f["id"]
+        if k == "through_hole":
+            add(fid, "Hole dia", p["diameter"])
+        elif k == "blind_hole":
+            add(fid, "Hole dia", p["diameter"])
+            add(fid, "Hole depth", p["depth"])
+        elif k == "counterbore":
+            add(fid, "Hole dia", p["diameter"])
+            add(fid, "Counterbore dia", p["cb_diameter"])
+            add(fid, "Counterbore depth", p["cb_depth"])
+        elif k == "pocket":
+            add(fid, "Pocket length", p["length"])
+            add(fid, "Pocket width", p["width"])
+            add(fid, "Pocket depth", p["depth"])
+        elif k == "slot":
+            add(fid, "Keyway width", p["width"])
+            add(fid, "Keyway depth", p["depth"])
+            add(fid, "Keyway length", p["length"])
+        elif k == "turned_diameter":
+            add(fid, "Turned dia", p["diameter"])
+            add(fid, "Turned length", p["length"])
+        elif k == "bend":
+            add(fid, "Bend angle", p["angle"], unit="deg")
+    return out
+
+
+def drawing_dims(chars: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for c in chars:
+        key = (c["label"], c["nominal"], c["unit"])
+        if key not in seen:
+            seen.add(key)
+            out.append({"label": c["label"], "nominal": c["nominal"], "unit": c["unit"]})
+    return out
+
+
+def cyl_checks(entries: list[tuple[float, int]]) -> list[dict]:
+    """entries: (radius, number of distinct cylinder axis-lines with that radius)."""
+    c: Counter = Counter()
+    for r, n in entries:
+        c[round(r, 3)] += n
+    return [{"radius": r, "count": n} for r, n in sorted(c.items())]
+
+
+def box_mm3(l, w, h) -> float:
+    return l * w * h
+
+
+def cyl_mm3(d, h) -> float:
+    return math.pi * (d / 2) ** 2 * h
+
+
+def rounded_rect_mm2(a, b, rc) -> float:
+    return a * b - (4 - math.pi) * rc * rc
+
+
+def revolved_polygon_mm3(pts: list[tuple[float, float]]) -> float:
+    """Exact volume of a closed (r, z) polygon revolved 360 deg about Z (frustum sum)."""
+    v = 0.0
+    n = len(pts)
+    for i in range(n):
+        r0, z0 = pts[i]
+        r1, z1 = pts[(i + 1) % n]
+        v += (r0 * r0 + r0 * r1 + r1 * r1) * (z1 - z0)
+    return abs(v) * math.pi / 3.0
+
+
+def keyway_area_mm2(R, w, d) -> float:
+    """Cross-section of a flat-bottom keyway of width w cut depth d (from the top of
+    a shaft of radius R): disk region with |x| < w/2 and y > R - d."""
+    a = w / 2
+    return a * math.sqrt(R * R - a * a) + R * R * math.asin(a / R) - 2 * a * (R - d)
