@@ -312,9 +312,12 @@ const showcase = [
     .step { min-height: auto; opacity: 1; }
     .tick li, .ops tbody tr, .insp tbody tr { opacity: 1; transform: none; }
     .insp { font-size: 11.5px; table-layout: fixed; }
-    .insp th, .insp td { padding: 5px 5px; overflow-wrap: anywhere; }
-    .insp th:first-child { width: 44px; }
-    .insp th:nth-child(3) { width: 58px; }
+    .insp th, .insp td { padding: 5px 4px; }
+    .insp th { font-size: 9px; letter-spacing: 0.04em; }
+    .insp td:nth-child(2) { overflow-wrap: anywhere; }
+    .insp td:first-child { white-space: nowrap; font-size: 10.5px; }
+    .insp th:first-child { width: 42px; }
+    .insp th:nth-child(3) { width: 54px; }
     .insp th:nth-child(4) { width: 64px; }
   }
   @media (prefers-reduced-motion: reduce) {
