@@ -13,13 +13,174 @@
    "right",
    "iso"
   ],
-  "scale": 0.5,
+  "scale": 1,
   "glb_kb": 329,
   "s": {
-   "geometry": 1.34,
-   "routing+plan": 3.15,
-   "drawing": 0.9,
-   "total": 19.8
+   "geometry": 1.39,
+   "routing+plan": 2.97,
+   "drawing": 0.66,
+   "total": 21.9
+  }
+ },
+ "gearbox_housing": {
+  "faces": 91,
+  "features": 54,
+  "ops": 9,
+  "chars": 135,
+  "flagged_ops": 9,
+  "flagged_chars": 135,
+  "questions": 3,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 0.5,
+  "glb_kb": 277,
+  "s": {
+   "geometry": 1.16,
+   "routing+plan": 1.35,
+   "drawing": 0.38,
+   "total": 5.4
+  }
+ },
+ "quad_motor_mount": {
+  "faces": 40,
+  "features": 23,
+  "ops": 12,
+  "chars": 46,
+  "flagged_ops": 2,
+  "flagged_chars": 46,
+  "questions": 0,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 1.5,
+  "glb_kb": 106,
+  "s": {
+   "geometry": 0.81,
+   "routing+plan": 3.5,
+   "drawing": 0.16,
+   "total": 5.8
+  }
+ },
+ "spindle_shaft": {
+  "faces": 39,
+  "features": 22,
+  "ops": 7,
+  "chars": 32,
+  "flagged_ops": 7,
+  "flagged_chars": 32,
+  "questions": 2,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 0.5,
+  "glb_kb": 103,
+  "s": {
+   "geometry": 0.91,
+   "routing+plan": 2.83,
+   "drawing": 0.41,
+   "total": 8.5
+  }
+ },
+ "sheet_enclosure": {
+  "faces": 179,
+  "features": 58,
+  "ops": 6,
+  "chars": 167,
+  "flagged_ops": 6,
+  "flagged_chars": 167,
+  "questions": 3,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 0.75,
+  "glb_kb": 532,
+  "s": {
+   "geometry": 1.73,
+   "routing+plan": 2.51,
+   "drawing": 0.53,
+   "total": 10.0
+  }
+ },
+ "heatsink_block": {
+  "faces": 97,
+  "features": 46,
+  "ops": 10,
+  "chars": 61,
+  "flagged_ops": 7,
+  "flagged_chars": 61,
+  "questions": 1,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 1,
+  "glb_kb": 158,
+  "s": {
+   "geometry": 1.08,
+   "routing+plan": 1.33,
+   "drawing": 0.2,
+   "total": 5.7
+  }
+ },
+ "pump_hub": {
+  "faces": 31,
+  "features": 22,
+  "ops": 8,
+  "chars": 44,
+  "flagged_ops": 8,
+  "flagged_chars": 44,
+  "questions": 2,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 0.75,
+  "glb_kb": 127,
+  "s": {
+   "geometry": 0.74,
+   "routing+plan": 0.07,
+   "drawing": 0.61,
+   "total": 2.3
+  }
+ },
+ "welded_bracket": {
+  "faces": 54,
+  "features": 14,
+  "ops": 10,
+  "chars": 32,
+  "flagged_ops": 10,
+  "flagged_chars": 32,
+  "questions": 2,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 0.75,
+  "glb_kb": 67,
+  "s": {
+   "geometry": 0.95,
+   "routing+plan": 0.29,
+   "drawing": 0.08,
+   "total": 2.2
   }
  }
 }

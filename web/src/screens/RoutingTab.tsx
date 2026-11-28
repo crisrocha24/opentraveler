@@ -68,24 +68,24 @@ export function RoutingTab(props: {
       }],
     },
     {
-      id: "setup_min", header: "Setup", unit: "min", align: "r", width: 64, title: "Setup, min", get: (o) => o.setup_min,
+      id: "setup_min", header: "Setup", unit: "min", align: "r", width: 62, title: "Setup, min", get: (o) => o.setup_min,
       render: (o) => <span className="num">{fmtMin(o.setup_min)}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "run_min_per_part", header: "Run", unit: "min", align: "r", width: 60, title: "Labor run per part, min", get: (o) => o.run_min_per_part,
+      id: "run_min_per_part", header: "Run", unit: "min", align: "r", width: 56, title: "Labor run per part, min", get: (o) => o.run_min_per_part,
       render: (o) => <span className="num">{fmtMin(o.run_min_per_part)}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "machine_min_per_part", header: "Mach", unit: "min", align: "r", width: 66, title: "Machine time per part, min", get: (o) => o.machine_min_per_part,
+      id: "machine_min_per_part", header: "Mach", unit: "min", align: "r", width: 62, title: "Machine time per part, min", get: (o) => o.machine_min_per_part,
       render: (o) => <span className="num strong">{fmtMin(o.machine_min_per_part)}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "estimates", header: "Estimates", unit: "min", width: 222, title: "Independent time estimates (physics, shop history, nearest past part) against the drafted value",
+      id: "estimates", header: "Estimates", unit: "min", width: 204, title: "Independent time estimates (physics, shop history, nearest past part) against the drafted value",
       get: (o) => o.confidence.estimates,
       render: (o) => <RangeBar s={estimateSet(o.confidence.estimates, "run")} value={perPart(o)} ready={o.confidence.ready} />,
     },
     {
-      id: "conf", header: "Status", width: 100, get: (o) => o.confidence.ready,
+      id: "conf", header: "Status", width: 112, get: (o) => o.confidence.ready,
       render: (o) => <ConfidenceChip c={o.confidence} expanded={expanded.has(opKey(o))} onToggle={() => onToggleExpand(opKey(o))} />,
     },
   ], [wcOptions, expanded, onToggleExpand, locked, setups]);

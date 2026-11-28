@@ -100,11 +100,11 @@ export function InspectionTab(props: {
       edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "gauge", header: "Gauge", width: 112, get: (c) => c.gauge, render: (c) => c.gauge,
+      id: "gauge", header: "Gauge", width: 100, get: (c) => c.gauge, render: (c) => c.gauge,
       edit: locked ? undefined : { type: "select", options: gaugeOptions },
     },
     {
-      id: "sampling", header: "Sampling", width: 104, get: (c) => c.sampling, render: (c) => fmtSampling(c.sampling),
+      id: "sampling", header: "Sampling", width: 96, get: (c) => c.sampling, render: (c) => fmtSampling(c.sampling),
       edit: locked ? undefined : { type: "sampling" },
     },
     {
@@ -113,7 +113,7 @@ export function InspectionTab(props: {
       edit: locked ? undefined : { type: "select", options: opOptions, numeric: true },
     },
     {
-      id: "conf", header: "Status", width: 100, get: (c) => c.confidence.ready,
+      id: "conf", header: "Status", width: 114, get: (c) => c.confidence.ready,
       render: (c) => <ConfidenceChip c={c.confidence} expanded={expanded.has(charKey(c))} onToggle={() => onToggleExpand(charKey(c))} />,
     },
   ], [balloons, gaugeOptions, opOptions, expanded, onToggleExpand, locked, features]);

@@ -47,7 +47,6 @@ interface Ctx {
 }
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 
 function faceIndex(o: THREE.Object3D | null): number | null {
   for (let n: THREE.Object3D | null = o; n; n = n.parent) {
@@ -298,7 +297,7 @@ export function Viewer(props: {
     c.anims.add(anim);
   };
 
-  const fitBox = (box: THREE.Box3, dir: THREE.Vector3, pad = 1.15) => {
+  const fitBox = (box: THREE.Box3, dir: THREE.Vector3, pad = 1.04) => {
     const c = ctx.current!;
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     const vfov = (c.camera.fov * Math.PI) / 180;
@@ -475,7 +474,7 @@ export function Viewer(props: {
       }
     }
     const set = new Set(lit);
-    const dim = set.size > 0 ? 0.28 : 1;
+    const dim = set.size > 0 ? 0.45 : 1;
     for (const fm of c.mats.values()) {
       const on = fm.face != null && set.has(fm.face);
       fm.from = fm.mat.color.clone();
@@ -487,7 +486,7 @@ export function Viewer(props: {
       fm.toE = on ? 0.22 : mode && revealAt != null ? 0.18 : 0;
       fm.mat.emissive.copy(on ? accent : mode ?? new THREE.Color(0));
       fm.mat.metalness = mode && !on ? 0.18 : 0.5;
-      fm.mat.transparent = true;
+      fm.mat.transparent = fm.toO < 1 || fm.fromO < 1;
       fm.mat.depthWrite = fm.toO === 1;
     }
     let start = -1;

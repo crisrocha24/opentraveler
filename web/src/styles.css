@@ -91,7 +91,7 @@ a:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 1px; }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.93em; letter-spacing: -0.01em; }
 .unit { color: var(--text-3); font-weight: 400; }
-th .unit { margin-left: 3px; font-size: 10.5px; }
+th .unit { display: block; font-size: 10px; line-height: 1.1; }
 .muted { color: var(--text-2); }
 .faint { color: var(--text-3); }
 .spacer { flex: 1; }
@@ -219,12 +219,14 @@ a.pcard:hover .thumb { transform: scale(1.045) translateY(-2px); }
 .chip.status.accent .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .chip .caret { transition: transform var(--ease); }
 .chip .caret.up { transform: rotate(180deg); }
+.grid .chip { padding: 0 7px; gap: 4px; }
 .chip.confirmed { background: transparent; border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
 
 /* ---------------- tables ---------------- */
 table.grid { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
 .grid th { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--panel-2) 94%, transparent); backdrop-filter: blur(6px); text-align: left; font-weight: 600; color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; user-select: none; overflow: hidden; text-overflow: ellipsis; }
-.grid th .unit { text-transform: none; letter-spacing: 0; }
+.grid th .unit { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.grid th.r .unit { text-align: right; }
 .grid th.r, .grid td.r { text-align: right; }
 .grid td { padding: 6px 8px; border-bottom: 1px solid var(--line); height: 46px; vertical-align: middle; transition: background-color var(--ease), box-shadow var(--ease); overflow: hidden; }
 .grid tbody tr { cursor: default; }
@@ -310,12 +312,14 @@ table.grid { width: 100%; border-collapse: collapse; font-size: 12.5px; table-la
 @keyframes band { from { transform: scaleX(0.1); opacity: 0; } }
 .rbar .mk { stroke: var(--panel); stroke-width: 1.5; }
 .rbar .mk.p { fill: var(--est-p); } .rbar .mk.h { fill: var(--est-h); } .rbar .mk.n { fill: var(--est-n); }
-.rbar .needle line { stroke: var(--text); stroke-width: 1.8; }
-.rbar .needle path { fill: var(--text); }
+.rbar .needle rect { fill: var(--text); stroke: var(--panel); stroke-width: 1; paint-order: stroke; }
+
 .rbar .lbl { font: 9.5px var(--mono); fill: var(--text-3); }
 .rbar .lbl.v { fill: var(--text); font-weight: 600; }
 .rbar-side { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-.rbar-side .spread { font-size: 11px; font-weight: 600; }
+.rbar-side .spread { font-size: 10.5px; font-weight: 600; }
+.rbar-side .range { font-size: 10.5px; color: var(--text-2); white-space: nowrap; }
+.rbar .spread.out { color: var(--err); }
 .rbar.ok .spread { color: var(--ok); } .rbar.warn .spread { color: var(--warn); }
 .rbar-side .dots { display: inline-flex; gap: 3px; }
 .rbar-side .dots i { width: 6px; height: 6px; border-radius: 50%; }

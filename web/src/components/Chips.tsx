@@ -109,7 +109,7 @@ export function Breakdown(props: { e: Record<string, number> }) {
  */
 export function RangeBar(props: { s: EstimateSet; value: number; ready: boolean; width?: number }) {
   const { s: e, value, ready } = props;
-  const W = props.width ?? 176, H = 30;
+  const W = props.width ?? 112, H = 24;
   const pts = (["physics", "history", "nearest"] as const).filter((k) => e[k] != null).map((k) => ({ k, v: e[k]! }));
   if (pts.length === 0) return <span className="faint">—</span>;
   const vals = pts.map((p) => p.v);
@@ -118,7 +118,7 @@ export function RangeBar(props: { s: EstimateSet; value: number; ready: boolean;
   const min = Math.min(...all), max = Math.max(...all);
   const pad = (max - min) * 0.18 || Math.max(0.4, max * 0.12);
   const d0 = Math.max(0, min - pad), d1 = max + pad;
-  const L = 6, R = W - 6;
+  const L = 5, R = W - 5;
   const x = (v: number) => L + ((v - d0) / (d1 - d0)) * (R - L);
   const spread = vals.length > 1 ? ((Math.max(...vals) - Math.min(...vals)) / Math.max(...vals)) * 100 : 0;
   const title = [
@@ -126,24 +126,22 @@ export function RangeBar(props: { s: EstimateSet; value: number; ready: boolean;
     `Drafted: ${value.toFixed(2)} min`,
     `${e.p10 != null ? "P10–P90" : "Spread"}: ${lo.toFixed(2)}–${hi.toFixed(2)} min${spread ? ` (estimates ${Math.round(spread)}% apart)` : ""}`,
   ].join("\n");
-  const y = 17;
+  const y = H / 2;
+  const dp = hi < 10 ? 2 : 1;
+  const inside = value >= lo && value <= hi;
   return (
     <span className={`rbar ${ready ? "ok" : "warn"}`} title={title}>
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title}>
         <line className="axis" x1={L} x2={R} y1={y} y2={y} />
         <rect className="band" x={x(lo) - 3} y={y - 5} width={Math.max(6, x(hi) - x(lo) + 6)} height={10} rx={5} />
-        {pts.map((p) => <circle key={p.k} className={`mk ${p.k[0]}`} cx={x(p.v)} cy={y} r={3.4} />)}
+        {pts.map((p) => <circle key={p.k} className={`mk ${p.k[0]}`} cx={x(p.v)} cy={y} r={3.2} />)}
         <g className="needle" transform={`translate(${x(value)},0)`}>
-          <line x1={0} x2={0} y1={y - 9} y2={y + 9} />
-          <path d={`M-3.5,${y - 12.5} L3.5,${y - 12.5} L0,${y - 8.5} Z`} />
+          <rect x={-1} y={y - 9} width={2} height={18} rx={1} />
         </g>
-        <text className="lbl lo" x={L} y={H - 0.5}>{d0.toFixed(d1 < 10 ? 2 : 1)}</text>
-        <text className="lbl hi" x={R} y={H - 0.5} textAnchor="end">{d1.toFixed(d1 < 10 ? 2 : 1)}</text>
-        <text className="lbl v" x={Math.min(R - 14, Math.max(L + 14, x(value)))} y={5.5} textAnchor="middle">{value.toFixed(d1 < 10 ? 2 : 1)}</text>
       </svg>
       <span className="rbar-side">
-        <span className="spread num">{spread > 0 ? `±${Math.round(spread / 2)}%` : "—"}</span>
-        <span className="dots">{pts.map((p) => <i key={p.k} className={p.k[0]} title={`${EST_LABEL[p.k]} ${p.v.toFixed(1)}`} />)}</span>
+        <span className="range num">{lo.toFixed(dp)}–{hi.toFixed(dp)}</span>
+        <span className={`spread num${inside ? "" : " out"}`}>{inside ? (spread > 0 ? `±${Math.round(spread / 2)}%` : "in range") : "outside"}</span>
       </span>
     </span>
   );

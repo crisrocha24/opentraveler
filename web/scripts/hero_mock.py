@@ -130,23 +130,35 @@ def draw_sheet(shape, part, geo, plan, path: Path):
     fw, fh = sz.get("front", (1, 1))
     tw, th = sz.get("top", (1, 1))
     rw, rh = sz.get("right", (1, 1))
-    gap = 34.0
+    gap = 28.0  # room for the balloon ring between views
     need_w = max(fw, tw) + rw + gap * 3
     need_h = th + fh + gap * 3
-    scale = min((area[2] - area[0]) * 0.72 / need_w, (area[3] - area[1]) / need_h)
+    # the orthographic views get the sheet; the iso takes whichever corner is left
+    scale = min((area[2] - area[0]) / need_w, (area[3] - area[1]) / need_h)
     nice = [5, 4, 3, 2.5, 2, 1.5, 1, 0.75, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1]
     scale = next((s for s in nice if s <= scale), scale)
 
     left = area[0] + gap
     col_w = max(fw, tw) * scale
+    front_bot = area[1] + gap * 1.6 + th * scale + fh * scale
     places = {
         "top": (left + col_w / 2, area[1] + gap * 0.6 + th * scale / 2),
-        "front": (left + col_w / 2, area[1] + gap * 1.6 + th * scale + fh * scale / 2),
-        "right": (left + col_w + gap + rw * scale / 2, area[1] + gap * 1.6 + th * scale + fh * scale / 2),
+        "front": (left + col_w / 2, front_bot - fh * scale / 2),
+        "right": (left + col_w + gap + rw * scale / 2, front_bot - fh * scale / 2),
     }
     iso_w, iso_h = sz.get("iso", (1, 1))
-    iso_room = (left + col_w + gap * 1.5, area[1] + 4, area[2] - 6, area[1] + gap * 1.6 + th * scale - 8)
-    iso_s = min((iso_room[2] - iso_room[0]) / iso_w, (iso_room[3] - iso_room[1]) / iso_h, scale * 1.2)
+    rooms = [
+        (left + col_w + gap * 1.5, area[1] + 4, area[2] - 6, area[1] + gap * 1.6 + th * scale - 8),  # top right
+        (left + col_w + gap * 1.5 + rw * scale + gap, area[1] + 4, area[2] - 6, area[3] - 6),  # right column
+        (area[0] + gap, front_bot + gap * 1.2, area[2] - 6, area[3] - 4),  # below the front view
+    ]
+
+    def fit(room):
+        w, h = room[2] - room[0], room[3] - room[1]
+        return min(w / iso_w, h / iso_h, scale * 1.1) if w > 30 and h > 30 else 0.0
+
+    iso_room = max(rooms, key=fit)
+    iso_s = fit(iso_room) or scale * 0.5
     places["iso"] = ((iso_room[0] + iso_room[2]) / 2, (iso_room[1] + iso_room[3]) / 2)
 
     def to_sheet(view, x, y, s=None):

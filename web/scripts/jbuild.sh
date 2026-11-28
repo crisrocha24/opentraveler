@@ -36,7 +36,16 @@ EOF
 # the remote script travels base64-encoded: stdin carries the tarball, and
 # cmd.exe on the far side mangles multi-line commands
 b64=$(printf %s "$remote" | base64 -w0)
-git ls-files -co --exclude-standard -z . | tar --null -T - -czf - \
-  | ssh -i ~/.ssh/id_ed25519_jeranaias -o BatchMode=yes Jesse@jeranaias \
+tgz=$(mktemp)
+trap 'rm -f "$tgz"' EXIT
+git ls-files -co --exclude-standard -z . | tar --null -T - -czf "$tgz"
+# jeranaias drops connections under load: retry the connection with backoff
+for i in 1 2 3 4 5 6; do
+  out=$(ssh -i ~/.ssh/id_ed25519_jeranaias -o BatchMode=yes -o ConnectTimeout=20 Jesse@jeranaias \
     "wsl -d Ubuntu-22.04 -- env MODE=$mode B64=$b64 bash -lc 'eval \"\$(echo \$B64 | base64 -d)\"'" \
-  2>&1 | grep -v -i "post-quantum\|store now\|server may need"
+    < "$tgz" 2>&1 | grep -v -i "post-quantum\|store now\|server may need") || true
+  printf '%s\n' "$out"
+  case "$out" in *"node v"*) break ;; esac
+  echo "connection attempt $i failed; retrying" >&2
+  sleep $((i * 45))
+done

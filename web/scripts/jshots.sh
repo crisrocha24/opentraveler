@@ -22,7 +22,16 @@ EOF
 )
 b64=$(printf %s "$remote" | base64 -w0)
 shots=$(gzip -9c < "$(dirname "$0")/shots.mjs" | base64 -w0)
-ssh -i ~/.ssh/id_ed25519_jeranaias -o BatchMode=yes Jesse@jeranaias \
-  "wsl -d Ubuntu-22.04 -- env B64=$b64 SHOTS=$shots bash -lc 'eval \"\$(echo \$B64 | base64 -d)\"'" \
-  2> >(grep -v -i "post-quantum\|store now\|server may need" >&2) | tar -xzf - -C "$out"
+tgz=$(mktemp)
+trap 'rm -f "$tgz"' EXIT
+# jeranaias drops connections under load: retry with backoff
+for i in 1 2 3 4 5 6; do
+  ssh -i ~/.ssh/id_ed25519_jeranaias -o BatchMode=yes -o ConnectTimeout=20 Jesse@jeranaias \
+    "wsl -d Ubuntu-22.04 -- env B64=$b64 SHOTS=$shots bash -lc 'eval \"\$(echo \$B64 | base64 -d)\"'" \
+    > "$tgz" 2> >(grep -v -i "post-quantum\|store now\|server may need" >&2) || true
+  [ -s "$tgz" ] && break
+  echo "connection attempt $i failed; retrying" >&2
+  sleep $((i * 45))
+done
+tar -xzf "$tgz" -C "$out"
 ls "$out"

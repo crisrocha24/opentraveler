@@ -54,7 +54,7 @@ await session("light", async (page) => {
   await key("c");
   await key("2");
   await shot("07-inspection", 2500);
-  await key("j");
+  await page.click("tr[data-key^=\"char:\"] >> nth=2");
   await shot("07b-inspection-selected", 900);
   await key("Enter");
   await shot("08-inspection-editing");
@@ -63,9 +63,9 @@ await session("light", async (page) => {
   await page.waitForSelector(".drawing .sheet svg");
   await shot("09a-drawing-drawin", 900);
   await page.waitForTimeout(3000);
-  await page.click('[data-balloon="5"]');
+  await page.click('.bl-row >> nth=4');
   await shot("09-drawing", 600);
-  await page.hover('[data-balloon="9"]');
+  await page.hover('.bl-row >> nth=8');
   await shot("10-drawing-hover", 300);
   await key("4");
   await shot("11-questions");
@@ -126,7 +126,7 @@ await session("dark", async (page) => {
   await key("3");
   await page.waitForSelector(".drawing .sheet svg");
   await page.waitForTimeout(3400);
-  await page.hover('[data-balloon="5"]');
+  await page.hover('.bl-row >> nth=6');
   await shot("03-drawing", 400);
   await key("2");
   await shot("04-inspection", 1500);

@@ -304,13 +304,17 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
     if (sel.kind === "op") {
       const o = draft.routing.operations.find((x) => x.seq === sel.seq);
       if (!o) return null;
-      const fs = o.feature_ids.map((f) => `${f} ${fmap.get(f)?.kind ?? ""}`).join(", ");
-      return `Op ${o.seq} · ${fs || "no features"}${faces.length ? ` · ${faces.length} faces` : ""}`;
+      const kinds = new Map<keyof typeof KIND_LABEL, number>();
+      for (const f of o.feature_ids) { const k = fmap.get(f)?.kind; if (k) kinds.set(k, (kinds.get(k) ?? 0) + 1); }
+      const top = [...kinds].sort((a, b) => b[1] - a[1]);
+      const fs = top.slice(0, 3).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}`).join(", ")
+        + (top.length > 3 ? `, ${top.slice(3).reduce((s, [, n]) => s + n, 0)} other` : "");
+      return `Op ${o.seq} ${o.work_center_id} · ${fs || "no features"}${faces.length ? ` · ${faces.length} faces` : ""}`;
     }
     const c = draft.inspection.characteristics.find((x) => x.id === sel.id);
     if (!c) return null;
     const f = c.feature_id ? fmap.get(c.feature_id) : null;
-    return `${c.id} ${c.description} · ${f ? `${f.id} ${f.kind}` : "no feature"}${faces.length ? ` · ${faces.length} faces` : ""}`;
+    return `${c.id} ${c.description} · ${f ? `${f.id} ${KIND_LABEL[f.kind].toLowerCase()}` : "whole part"}${faces.length ? ` · ${faces.length} faces` : ""}`;
   })();
 
   /** The line a face belongs to, preferring the table that is showing. */

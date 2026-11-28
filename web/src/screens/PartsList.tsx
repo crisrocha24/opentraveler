@@ -29,7 +29,7 @@ function Stat(props: { n: number; label: string; tone?: "warn" | "ok" | "accent"
 function cycle(r: DraftSummary): { v: string; l: string } | null {
   if (r.run_min == null || r.setup_min == null) return null;
   if (r.quantity) return { v: fmtMin(r.setup_min / r.quantity + r.run_min), l: `min/part at lot ${r.quantity}` };
-  return { v: fmtMin(r.run_min), l: "min/part run, lot not set" };
+  return { v: fmtMin(r.run_min), l: "min/part run" };
 }
 
 function PartCard(props: { r: DraftSummary; i: number }) {
