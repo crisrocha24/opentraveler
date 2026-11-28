@@ -8,6 +8,7 @@ import Drafting from '../components/Drafting.astro';
 import Pipeline from '../components/Pipeline.astro';
 import Marquee from '../components/Marquee.astro';
 import InProgress from '../components/InProgress.astro';
+import ShopDocs from '../components/ShopDocs.astro';
 import heroData from '../data/hero.json';
 import pipeline from '../data/pipeline.json';
 import story from '../data/story.json';
@@ -202,7 +203,14 @@ const showcase = [
 
   <section class="section">
     <div class="wrap">
-      <Dim n="04">Example parts</Dim>
+      <Dim n="04">Built for real shops</Dim>
+      <ShopDocs />
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <Dim n="05">Example parts</Dim>
     </div>
     <Marquee parts={hero} />
     <div class="wrap"><p class="note">Hover to pause. Every part has a page with its metadata, tolerances and drawing sheet: <a href={`${base}parts/`}>all parts</a>.</p></div>
@@ -211,7 +219,7 @@ const showcase = [
   <section class="section">
     <div class="wrap two">
       <div>
-        <Dim n="05">Testbench</Dim>
+        <Dim n="06">Testbench</Dim>
         {results.placeholder ? (
           <InProgress compact title="First testbench run" text="Releases, escaped errors and first-pass yield over parts with known answers." source="docs/status/testbench.json"><p class="ip-more"><a href={`${base}results/`}>Results page</a></p></InProgress>
         ) : (
@@ -219,7 +227,7 @@ const showcase = [
         )}
       </div>
       <div>
-        <Dim n="06">Revisions</Dim>
+        <Dim n="07">Revisions</Dim>
         <table class="data">
           <thead><tr><th>Rev</th><th>Description</th><th>Date</th></tr></thead>
           <tbody>{changelog.map((r: any) => <tr><td class="mono">{r.rev}</td><td>{r.description}</td><td class="mono nowrap">{r.date}</td></tr>)}</tbody>

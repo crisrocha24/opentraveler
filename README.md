@@ -76,6 +76,21 @@ CARBON_BACKEND=http CARBON_API_URL=https://carbon.example.com CARBON_API_KEY=crb
 
 More in [docs/QUICKSTART.md](docs/QUICKSTART.md): the HTTP flow step by step, every endpoint, local development without Docker, and the MCP server (`docker compose --profile mcp up`).
 
+## Built for real shops
+
+| | What it is |
+|---|---|
+| [Pilot playbook](docs/pilot-playbook.md) | Five parts you have already made, measured against your routings, prints and job actuals. You set the pass rule before you start. |
+| [Shop setup](docs/shop-setup.md) | Work centers, rates and materials as CSV, and job history exported from your ERP. Replaces the fictional demo shop. |
+| [AS9102 Forms 1-3](docs/exports.md#as9102) (.xlsx) | Form 3 has one row per characteristic, numbered by balloon. Serial, PO and signatures are left blank for you. |
+| [Shop-floor traveler](docs/exports.md#traveler) (PDF) | Operations, lot hours, sign-off columns, checks by operation and a barcode. Watermarked NOT APPROVED until approval. |
+| [QIF 3 characteristics](docs/exports.md#qif-3) | Seeds a CMM program's characteristic list. No product geometry or datum frame yet. |
+| [Quote sheet](docs/exports.md#quote) (CSV) | Setup and run cost per operation, cost per part at 1, 5, 25 and 100. Material and outside processing are left blank. |
+| [On-prem, air-gapped, ITAR / CUI](docs/on-prem-itar.md) | No telemetry, model calls or update checks. The only outbound connection is the Carbon backend you configure. Not legal advice. |
+| [Revisions and ECOs](docs/revision-eco.md) | Approval is signed with a content hash. Editing a released draft creates a new revision. Lists what an ECO process still needs. |
+
+**Units:** exports display inches today (`?units=in`; limits converted and rounded inward). Drafts, the review UI and drawings are in millimetres; full inch mode is [planned](docs/units-imperial.md).
+
 ## Pipeline
 
 ```mermaid
@@ -130,6 +145,8 @@ C014   Bore dia 47.000 +0.025/-0.000  bore gauge     every part   FLAGGED
 | API and MCP server | Works (part of the 43/43 above) |
 | Review web UI | Works in mock mode with sample data (screenshots above) |
 | Docker compose | Works (`docker compose up --build`) |
+| Exports: AS9102 Forms 1-3, traveler PDF, QIF 3, quote CSV | Work on any draft; unapproved drafts are marked. QIF has characteristics only |
+| Inch units | In exports today; full inch mode planned |
 | Testbench with published results | In progress; first results being scored |
 | Sheet metal flat patterns, weldments | Planned |
 | Learning from reviewer edits | Planned |
