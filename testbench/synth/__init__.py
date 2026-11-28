@@ -15,6 +15,9 @@ from pathlib import Path
 
 from testbench import TRUTH_SCHEMA
 
+# material codes stocked by mfgr.routing.shop.demo_shop() (kept here so synth needs no mfgr import)
+SHOP_MATERIALS = {"AL6061-T6", "AL7075-T6", "SS304", "CS1018", "AS4140", "A36", "POM"}
+
 FAMILY_ORDER = ["plate", "l_bracket", "housing", "shaft", "bushing", "sheet_bracket", "weldment"]
 
 
@@ -37,6 +40,28 @@ def build_truth(index: int, seed: int, family: str, spec: dict, rng: random.Rand
     size = tuple(r3(b - a) for a, b in zip(mn, mx))
     feats = spec["features"].items
     chars = characteristics(feats, size)
+    part_input = {
+        "part_number": pid,
+        "revision": "A",
+        "description": spec["description"],
+        "material": rng.choice(materials),
+        "quantity": rng.choice([1, 5, 10, 25, 50, 100]),
+        "finish": rng.choice(FINISHES) if family not in ("weldment",) else rng.choice([None, "paint"]),
+    }
+    ops = [dict(o) for o in spec["operations"]]
+    expected_questions = []
+    if part_input["material"] not in SHOP_MATERIALS:
+        expected_questions.append("material")
+    fin = part_input["finish"]
+    if fin and "anodize" in fin:
+        # the demo shop has an outside anodize work center: after deburr, before inspection
+        at = next(i for i, o in enumerate(ops) if o["kind"] == "inspect")
+        ops.insert(at, {"seq": 0, "kind": "outside", "description": f"Outside processing: {fin}",
+                        "setup_axis": None, "feature_ids": []})
+    elif fin:
+        expected_questions.append("finish")  # no work center for it: the draft must ask
+    for i, o in enumerate(ops):
+        o["seq"] = 10 * (i + 1)
     return {
         "schema": TRUTH_SCHEMA,
         "part_id": pid,
@@ -44,14 +69,8 @@ def build_truth(index: int, seed: int, family: str, spec: dict, rng: random.Rand
         "seed": seed,
         "family": family,
         "step_file": f"{pid}.step",
-        "part_input": {
-            "part_number": pid,
-            "revision": "A",
-            "description": spec["description"],
-            "material": rng.choice(materials),
-            "quantity": rng.choice([1, 5, 10, 25, 50, 100]),
-            "finish": rng.choice(FINISHES) if family not in ("weldment",) else rng.choice([None, "paint"]),
-        },
+        "part_input": part_input,
+        "expected_questions": expected_questions,
         "params": spec["params"],
         "bodies": spec["bodies"],
         "bbox": {"min": [r3(v) for v in mn], "max": [r3(v) for v in mx]},
@@ -63,7 +82,7 @@ def build_truth(index: int, seed: int, family: str, spec: dict, rng: random.Rand
         "sheet_thickness_mm": spec["sheet_thickness_mm"],
         "features": feats,
         "feature_counts": spec["features"].counts(),
-        "operations_expected": spec["operations"],
+        "operations_expected": ops,
         "characteristics_expected": chars,
         "characteristic_count": len(chars),
         "drawing_required_dims": drawing_dims(chars),

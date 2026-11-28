@@ -45,8 +45,9 @@ CTR = (Align.CENTER, Align.CENTER, Align.CENTER)
 CBORE = [(5.5, 10.0, 5.5), (6.6, 11.0, 6.5), (9.0, 15.0, 8.6), (11.0, 18.0, 10.8), (13.5, 20.0, 13.0)]
 DRILLS = [3.3, 4.2, 5.0, 5.5, 6.6, 6.8, 8.5, 9.0, 10.2, 11.0]
 PLATE_T = [6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0]
-MACH_MATERIALS = ["6061-T6", "6061-T6", "7075-T6", "1018 steel", "304 stainless"]
-SHEET_MATERIALS = ["5052-H32", "5052-H32", "CRS 1008", "304 stainless"]
+# Codes from the demo shop (mfgr.routing.shop); "5052-H32" is deliberately not stocked so some sheet parts must be flagged.
+MACH_MATERIALS = ["AL6061-T6", "AL6061-T6", "AL7075-T6", "CS1018", "SS304"]
+SHEET_MATERIALS = ["AL6061-T6", "CS1018", "SS304", "5052-H32"]
 FINISHES = [None, None, "clear anodize", "black anodize", "zinc plate", "powder coat"]
 
 
@@ -600,8 +601,8 @@ FAMILIES = {
     "plate": ("PLT", gen_plate, MACH_MATERIALS),
     "l_bracket": ("LBK", gen_l_bracket, MACH_MATERIALS),
     "housing": ("HSG", gen_housing, MACH_MATERIALS),
-    "shaft": ("SHF", gen_shaft, ["1018 steel", "4140 steel", "303 stainless", "6061-T6"]),
-    "bushing": ("BSH", gen_bushing, ["660 bronze", "6061-T6", "1018 steel", "303 stainless"]),
+    "shaft": ("SHF", gen_shaft, ["CS1018", "AS4140", "SS304", "AL6061-T6"]),
+    "bushing": ("BSH", gen_bushing, ["POM", "AL6061-T6", "CS1018", "SS304"]),
     "sheet_bracket": ("SMB", gen_sheet, SHEET_MATERIALS),
-    "weldment": ("WLD", gen_weldment, ["A36 steel", "A36 steel", "6061-T6"]),
+    "weldment": ("WLD", gen_weldment, ["A36", "A36", "AL6061-T6"]),
 }
