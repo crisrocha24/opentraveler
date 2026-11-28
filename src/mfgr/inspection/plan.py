@@ -560,6 +560,12 @@ def _merge_datums(eng: list[Datum], reserved: set[str], draft: list[Datum], reas
     on no real feature (an envelope edge) is not offered at all."""
     out = sorted(eng, key=lambda d: d.letter)
     used = set(reserved) | {d.letter for d in out}
+    if draft and draft[0].feature_id is None:
+        # no real primary: the draft's B / C were chosen square to it and mean nothing on
+        # their own (a bore would become a primary axis); the print sets the frame
+        reasons.append(f"no datum feature for the draft's primary ({draft[0].note or draft[0].kind}): no draft "
+                       "datums offered; the print must set the reference frame")
+        draft = []
     for d in draft:
         if d.feature_id is None:
             reasons.append(f"no datum feature for the draft's {d.note or d.kind}: not offered as a datum; the print "
@@ -1024,8 +1030,17 @@ def _candidates(geo: PartGeometry, units: list[list[Feature]]) -> list[_Draft]:
         if f0.kind == K.pocket and not (f0.params.get("through") or 0) > 0 and ai is not None:
             D = _p(f0, "depth")
             if D:
-                t = geo.bbox.size[ai] - D
                 for f in fs:
+                    # floor to the part face behind it (the floor sits in a web thinner
+                    # than the part: robot pockets 10 deep in a 16 web beside 28 hubs)
+                    if f.location is not None and f.axis is not None:
+                        up = _xyz(f.axis)[ai] > 0
+                        t = (_xyz(f.location)[ai] - _xyz(geo.bbox.min)[ai]) if up \
+                            else (_xyz(geo.bbox.max)[ai] - _xyz(f.location)[ai])
+                        if t >= geo.bbox.size[ai] - SAME_MM:
+                            t -= D  # located at its opening (on the envelope face), not its floor
+                    else:
+                        t = geo.bbox.size[ai] - D
                     out.append(_Draft(f, "height", f"{f.id} pocket floor thickness {t:.2f}", round(t, 4),
                                       feature_ids=[f.id], optional="thickness"))
     bores = [f for f in geo.features if f.kind in HOLE_KINDS and f.location is not None and f.axis is not None]

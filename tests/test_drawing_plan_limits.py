@@ -131,7 +131,7 @@ def test_print_datums_define_the_drf(tmp_path):
     assert all(x.feature_id for x in plan.datums)  # no envelope-edge datum without a feature
 
 
-@pytest.mark.parametrize("name", PARTS + ["robot_elbow_bracket", "welded_bracket"])
+@pytest.mark.parametrize("name", PARTS + ["robot_elbow_bracket", "welded_bracket", "sheet_enclosure"])
 def test_basic_locations_have_an_origin_and_print_rows_win(tmp_path, name):
     """S1: every basic location has an origin in the datums its frame cites, and no
     frame cites a draft datum. S2: a location the print tolerances carries no second
@@ -140,6 +140,10 @@ def test_basic_locations_have_an_origin_and_print_rows_win(tmp_path, name):
 
     _, geo, plan = _plan_only(name, tmp_path)
     src = {d.letter: d.source for d in plan.datums}
+    a = next((d for d in plan.datums if d.letter == "A"), None)
+    # a draft primary is the draft's own (a face; the axis of a turned part), never a
+    # secondary bore re-lettered after an assumed primary was dropped
+    assert a is None or a.source != "draft" or geo.is_rotational or a.kind == "plane", a
     drf = _DRF(datums=plan.datums, origin=(0.0, 0.0, 0.0), letters=[d.letter for d in plan.datums],
                feature_of={}, reasons=[])
     for c in plan.characteristics:
@@ -167,3 +171,12 @@ def test_coaxial_axes_give_no_axial_origin():
     keyseat = BasicLocation(feature_id="F002", x=0.0, y=0.0, z=288.0)
     assert not _drf_fixes(drf, ["A", "B"], keyseat)
     assert _drf_fixes(drf, ["A", "B", "C"], keyseat)
+
+
+def test_floor_thickness_is_taken_from_the_web(tmp_path):
+    """The robot's pockets are 10 deep in a 16 web (the hubs make the part 28 tall): the
+    print's floor thickness 6 lands on a pocket, not as an unlocated row."""
+    _, geo, plan = _plan_only("robot_elbow_bracket", tmp_path)
+    (row,) = [c for c in plan.characteristics if c.requirement == "Pocket floor thickness"]
+    assert row.nominal == 6.0 and row.feature_ids
+    assert {f.kind.value for f in geo.features if f.id in row.feature_ids} == {"pocket"}
