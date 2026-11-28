@@ -1,0 +1,980 @@
+"""In-memory mock of the Carbon API v1 operations our release path uses.
+
+Behaviour modelled on Carbon's published interface (operation names, request
+fields, enums, status codes) and on the documented rules: per-key and
+per-company rate limits with ``Retry-After``; parts auto-get a Draft make
+method v1; only Draft methods and Draft plans are editable; activation archives
+the previous Active version; a taken characteristic client id fails the save;
+a duplicate part number is a conflict.
+
+Faults can be injected per request: 429, 500/503 before or after the write is
+applied, timeouts before/after, and connections dropped before/after.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import itertools
+import json
+import math
+import random
+import re
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+# ------------------------------------------------------------------ request schemas (JSON Schema subset)
+
+FACTOR = ["Hours/Piece", "Hours/100 Pieces", "Hours/1000 Pieces", "Minutes/Piece", "Minutes/100 Pieces",
+          "Minutes/1000 Pieces", "Pieces/Hour", "Pieces/Minute", "Seconds/Piece", "Total Hours",
+          "Total Minutes"]
+OP_TYPES = ["Process", "Assembly", "Inspection", "Outside Processing"]
+STEP_TYPES = ["Value", "Measurement", "Checkbox", "Timestamp", "Person", "List", "File", "Task", "Inspection"]
+
+
+def _obj(props: dict, required: tuple = (), additional: bool = True) -> dict:
+    return {"type": "object", "properties": props, "required": list(required), "additionalProperties": additional}
+
+
+def _s(**kw) -> dict:
+    return {"type": "string", **kw}
+
+
+def _n(**kw) -> dict:
+    return {"type": "number", **kw}
+
+
+def _e(values: list) -> dict:
+    return {"type": "string", "enum": list(values)}
+
+
+def _null(s: dict) -> dict:
+    return {**s, "type": [s["type"], "null"], **({"enum": s["enum"] + [None]} if "enum" in s else {})}
+
+
+_SAMPLING = {
+    "samplingPlanType": _null(_e(["All", "First", "Percentage", "AQL"])),
+    "samplingSampleSize": _null({"type": "integer", "exclusiveMinimum": 0}),
+    "samplingPercentage": _null(_n(exclusiveMinimum=0, maximum=100)),
+    "samplingAql": _null(_n(exclusiveMinimum=0)),
+    "samplingInspectionLevel": _null(_e(["I", "II", "III", "S1", "S2", "S3", "S4"])),
+    "samplingSeverity": _null(_e(["Normal", "Tightened", "Reduced"])),
+    "gaugeTypeId": _null(_s(minLength=1)),
+}
+_FEATURE_TEXT = {k: _null(_s()) for k in ("description", "nominalValue", "tolerancePlus", "toleranceMinus", "unit")}
+_FEATURE_CREATE = _obj({
+    "id": _s(pattern=r"^[A-Za-z0-9_-]{8,64}$"), "tempId": _s(minLength=1),
+    "pageNumber": {"type": "integer", "minimum": 1}, "label": _s(minLength=1),
+    **_FEATURE_TEXT, "type": _e(STEP_TYPES), **_SAMPLING,
+}, ("pageNumber", "label"), additional=False)
+_FEATURE_UPDATE = _obj({
+    "id": _s(minLength=1), "pageNumber": {"type": "integer", "minimum": 1}, "label": _s(minLength=1),
+    **_FEATURE_TEXT, "type": _e(STEP_TYPES), **_SAMPLING,
+}, ("id",), additional=False)
+
+_METHOD_OP = {
+    "makeMethodId": _s(), "order": _n(minimum=0), "operationOrder": _e(["After Previous", "With Previous"]),
+    "operationType": _e(OP_TYPES), "processId": _s(minLength=1), "workCenterId": _s(), "procedureId": _s(),
+    "assemblyInstructionId": _s(), "inspectionDocumentId": _s(), "description": _s(),
+    "setupUnit": _e(FACTOR), "setupTime": _n(minimum=0), "laborUnit": _e(FACTOR), "laborTime": _n(minimum=0),
+    "machineUnit": _e(FACTOR), "machineTime": _n(minimum=0), "operationSupplierProcessId": _s(),
+    "operationMinimumCost": _n(minimum=0), "operationUnitCost": _n(minimum=0),
+    "operationLeadTime": _n(minimum=0), "customFields": {}, "id": _s(),
+}
+_METHOD_OP_REQ = ("makeMethodId", "order", "operationOrder", "operationType", "processId", "description")
+_EMPTY = _obj({})
+
+SPEC: dict[str, dict] = {
+    "items/getParts": _obj({"limit": {"type": "integer"}, "offset": {"type": "integer"},
+                            "search": _null(_s()), "supplierId": _null(_s())}),
+    "items/createPart": _obj({
+        "id": _s(minLength=1, maxLength=255), "revision": _s(minLength=1), "name": _s(minLength=1, maxLength=255),
+        "description": _s(), "readableId": _s(), "mpn": _s(),
+        "replenishmentSystem": _e(["Buy", "Make", "Buy and Make"]),
+        "defaultMethodType": _e(["Purchase to Order", "Pull from Inventory", "Make to Order"]),
+        "itemTrackingType": _e(["Inventory", "Non-Inventory", "Serial", "Batch"]),
+        "unitOfMeasureCode": _s(minLength=1), "postingGroupId": _s(), "unitCost": _n(minimum=0),
+        "lotSize": _n(minimum=0), "modelUploadId": _s(), "customFields": {},
+    }, ("id", "revision", "name", "replenishmentSystem", "defaultMethodType", "itemTrackingType",
+        "unitOfMeasureCode")),
+    "items/createRevision": _obj({"id": _s(), "type": _e(["Part", "Material", "Tool", "Consumable", "Service"]),
+                                  "copyFromId": _s(), "revision": _s(minLength=1)}, ("type", "revision")),
+    "items/getMakeMethods": _obj({"itemId": _s()}, ("itemId",)),
+    "items/createMethodVersion": _obj({"copyFromId": _s(minLength=1), "activeVersionId": _s(),
+                                       "version": _n(minimum=0)}, ("copyFromId", "version"), additional=False),
+    "items/activateMethodVersion": _obj({"id": _s()}, ("id",)),
+    "items/getMethodOperationsByMakeMethodId": _obj({"makeMethodId": _s()}, ("makeMethodId",)),
+    "items/createMethodOperation": _obj(_METHOD_OP, _METHOD_OP_REQ),
+    "items/updateMethodOperation": _obj(_METHOD_OP, _METHOD_OP_REQ + ("id",)),
+    "items/deleteMethodOperation": _obj({"id": _s()}, ("id",), additional=False),
+    "quality/getInspectionDocumentsForItem": _obj({"itemId": _s()}, ("itemId",)),
+    "quality/upsertInspectionDocument": _obj({
+        "name": _s(), "partId": _s(minLength=1), "pdfUrl": _s(), "annotations": _s(), "features": _s(),
+        "id": _s(), "pageCount": _n(), "defaultPageWidth": _n(), "defaultPageHeight": _n()}, ("partId",)),
+    "quality/createInspectionDocumentVersion": _obj({"copyFromId": _s()}, ("copyFromId",), additional=False),
+    "quality/saveInspectionDocument": _obj({
+        "inspectionDocumentId": _s(), "pdfUrl": _s(), "pageCount": _n(), "defaultPageWidth": _n(),
+        "defaultPageHeight": _n(),
+        "features": _obj({"create": {"type": "array", "items": _FEATURE_CREATE},
+                          "update": {"type": "array", "items": _FEATURE_UPDATE},
+                          "delete": {"type": "array", "items": _s(minLength=1)}}, additional=False),
+        "balloons": {}, "anchors": {}, "samplingDefault": {}, "parameters": {},
+    }, ("inspectionDocumentId",), additional=False),
+    "quality/getInspectionFeatures": _obj({"inspectionDocumentId": _s()}, ("inspectionDocumentId",)),
+    "quality/activateInspectionDocumentVersion": _obj({"id": _s()}, ("id",), additional=False),
+    "quality/getGaugeTypesList": _EMPTY,
+    "resources/getProcessesList": _EMPTY,
+    "resources/getWorkCentersList": _EMPTY,
+    "resources/getLocationsList": _EMPTY,
+    "resources/createProcess": _obj({
+        "id": _s(), "name": _s(minLength=1), "processType": _e(OP_TYPES), "defaultStandardFactor": _e(FACTOR),
+        "workCenters": {"type": "array", "items": _s(minLength=1)}, "completeAllOnScan": {"type": "boolean"},
+        "batchable": {"type": "boolean"}, "batchType": _e(["Sequential", "Simultaneous"]),
+        "requiresAbility": {"type": "boolean"}, "abilityPolicy": _e(["Warn", "Block"])}, ("name", "processType")),
+    "resources/createWorkCenter": _obj({
+        "id": _s(), "name": _s(minLength=1), "description": _s(), "defaultStandardFactor": _e(FACTOR),
+        "departmentId": _s(), "laborRate": _n(minimum=0), "locationId": _s(minLength=1),
+        "machineRate": _n(minimum=0), "overheadRate": _n(minimum=0),
+        "processes": {"type": "array", "items": _s(minLength=1)},
+        "shifts": {"type": "array", "items": _s(minLength=1)}, "alwaysOn": {"type": "boolean"},
+        "batchCapacity": {"type": "integer", "minimum": 1}, "minimumBatchQuantity": {"type": "integer", "minimum": 1},
+    }, ("name", "description", "defaultStandardFactor", "laborRate", "locationId", "machineRate", "overheadRate")),
+}
+
+PAGED = {"items/getParts"}
+
+
+def _type_ok(t: str, v: Any) -> bool:
+    if t == "null":
+        return v is None
+    if t == "string":
+        return isinstance(v, str)
+    if t == "boolean":
+        return isinstance(v, bool)
+    if t == "number":
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if t == "integer":
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer()
+    if t == "object":
+        return isinstance(v, dict)
+    if t == "array":
+        return isinstance(v, list)
+    return True
+
+
+def validate(schema: dict, value: Any, path: tuple = ()) -> list[dict]:
+    """A small JSON-Schema subset: type, enum, min/max, length, pattern, required, properties, items."""
+    issues: list[dict] = []
+
+    def bad(msg: str) -> list[dict]:
+        return [{"path": list(path), "message": msg}]
+
+    if not schema:
+        return issues
+    types = schema.get("type")
+    if types is not None:
+        types = [types] if isinstance(types, str) else types
+        if not any(_type_ok(t, value) for t in types):
+            return bad(f"expected {'/'.join(types)}")
+    if value is None:
+        return issues
+    if "enum" in schema and value not in schema["enum"]:
+        return bad(f"must be one of {schema['enum']}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            issues += bad(f"must be >= {schema['minimum']}")
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            issues += bad(f"must be > {schema['exclusiveMinimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            issues += bad(f"must be <= {schema['maximum']}")
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            issues += bad("too short")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            issues += bad("too long")
+        if "pattern" in schema and not re.fullmatch(schema["pattern"], value):
+            issues += bad(f"must match {schema['pattern']}")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        for r in schema.get("required", []):
+            if r not in value:
+                issues += [{"path": list(path) + [r], "message": "Required"}]
+        for k, v in value.items():
+            if k in props:
+                issues += validate(props[k], v, path + (k,))
+            elif schema.get("additionalProperties") is False:
+                issues += [{"path": list(path) + [k], "message": "Unrecognized key"}]
+    if isinstance(value, list) and "items" in schema:
+        for i, v in enumerate(value):
+            issues += validate(schema["items"], v, path + (i,))
+    return issues
+
+
+def openapi_spec() -> dict:
+    """An OpenAPI 3.1 document for the mocked operations (body ``{"args": ...}``)."""
+    err = {"$ref": "#/components/schemas/Error"}
+    paths = {}
+    for op, schema in SPEC.items():
+        module, name = op.split("/")
+        paths[f"/api/v1/{op}"] = {"post": {
+            "operationId": f"{module}_{name}", "tags": [module],
+            "requestBody": {"required": True, "content": {"application/json": {"schema": {
+                "type": "object", "properties": {"args": schema}, "required": ["args"]}}}},
+            "responses": {"200": {"description": "OK"},
+                          **{c: {"description": "error", "content": {"application/json": {"schema": err}}}
+                             for c in ("400", "404", "409", "422", "500")},
+                          "429": {"description": "Rate limited; wait for `Retry-After` seconds."}},
+        }}
+    return {"openapi": "3.1.0", "info": {"title": "Carbon API (mock)", "version": "mock"},
+            "paths": paths,
+            "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
+                           "schemas": {"Error": {"type": "object", "required": ["code", "status", "message"],
+                                                 "properties": {"code": _s(), "status": {"type": "integer"},
+                                                                "message": _s(), "data": {"type": "object"}}}}},
+            "security": [{"bearer": []}]}
+
+
+# ------------------------------------------------------------------ errors
+
+_CODES = {400: ("BAD_REQUEST", "validation"), 404: ("NOT_FOUND", "notFound"), 409: ("CONFLICT", "conflict"),
+          422: ("UNPROCESSABLE_CONTENT", "rule"), 500: ("INTERNAL_SERVER_ERROR", "internal"),
+          503: ("SERVICE_UNAVAILABLE", "unavailable")}
+
+
+class ApiRefusal(Exception):
+    def __init__(self, status: int, message: str, issues: list | None = None):
+        self.status, self.message, self.issues = status, message, issues
+
+    def body(self) -> dict:
+        code, cat = _CODES[self.status]
+        data: dict[str, Any] = {"category": cat}
+        if self.issues:
+            data["issues"] = self.issues
+        return {"defined": True, "code": code, "status": self.status, "message": self.message, "data": data}
+
+
+def _error_body(status: int, message: str) -> dict:
+    return ApiRefusal(status, message).body()
+
+
+# ------------------------------------------------------------------ faults + limits
+
+FAULT_KINDS = ("429", "500_before", "500_after", "503_before", "timeout_before", "timeout_after",
+               "drop_before", "drop_after")
+
+
+@dataclass
+class MockConfig:
+    api_keys: dict[str, str] = field(default_factory=lambda: {"crbn_test_key_a": "co_test",
+                                                               "crbn_test_key_b": "co_test",
+                                                               "crbn_test_key_other": "co_other"})
+    key_limit: int = 20
+    company_limit: int = 60
+    window_s: float = 60.0
+    latency_s: float = 0.0
+    timeout_sleep_s: float = 2.0  # how long a timeout fault stalls
+    fault_retry_after: str = "1"  # Retry-After on an injected 429
+    seed: int = 0
+
+
+class Faults:
+    """Random fault rates plus a FIFO of forced faults (``None`` = pass through)."""
+
+    def __init__(self, seed: int = 0):
+        self._lock = threading.Lock()
+        self.rng = random.Random(seed)
+        self.rates: dict[str, float] = {}
+        self.forced: deque[str | None] = deque()
+        self.only_ops: set[str] | None = None
+        self.injected: dict[str, int] = {k: 0 for k in FAULT_KINDS}
+
+    def set(self, rates: dict[str, float] | None = None, forced: list[str | None] | None = None,
+            only_ops: set[str] | None = None) -> None:
+        with self._lock:
+            for k in (rates or {}):
+                if k not in FAULT_KINDS:
+                    raise ValueError(f"unknown fault {k}")
+            self.rates = dict(rates or {})
+            self.forced = deque(forced or [])
+            self.only_ops = only_ops
+
+    def pick(self, op: str) -> str | None:
+        with self._lock:
+            if self.only_ops is not None and op not in self.only_ops:
+                return None
+            if self.forced:
+                f = self.forced.popleft()
+            else:
+                f = None
+                r = self.rng.random()
+                acc = 0.0
+                for k, p in self.rates.items():
+                    acc += p
+                    if r < acc:
+                        f = k
+                        break
+            if f is not None:
+                self.injected[f] += 1
+            return f
+
+
+class RateLimiter:
+    """Sliding-window log per key and per company."""
+
+    def __init__(self, cfg: MockConfig):
+        self.cfg = cfg
+        self._lock = threading.Lock()
+        self._keys: dict[str, deque[float]] = {}
+        self._companies: dict[str, deque[float]] = {}
+        self.refused = 0
+        self.max_in_window: dict[str, int] = {}
+
+    def check(self, key: str, company: str) -> tuple[float | None, dict[str, str]]:
+        now = time.monotonic()
+        w = self.cfg.window_s
+        with self._lock:
+            kq = self._keys.setdefault(key, deque())
+            cq = self._companies.setdefault(company, deque())
+            for q in (kq, cq):
+                while q and q[0] <= now - w:
+                    q.popleft()
+            for q, limit in ((kq, self.cfg.key_limit), (cq, self.cfg.company_limit)):
+                if len(q) >= limit:
+                    self.refused += 1
+                    retry = max(0.0, q[0] + w - now)
+                    return retry, {"Retry-After": str(max(1, math.ceil(retry))),
+                                   "X-RateLimit-Limit": str(limit), "X-RateLimit-Remaining": "0",
+                                   "X-RateLimit-Reset": str(math.ceil(retry))}
+            kq.append(now)
+            cq.append(now)
+            self.max_in_window[key] = max(self.max_in_window.get(key, 0), len(kq))
+            return None, {"X-RateLimit-Limit": str(self.cfg.key_limit),
+                          "X-RateLimit-Remaining": str(self.cfg.key_limit - len(kq))}
+
+
+# ------------------------------------------------------------------ state
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+class Company:
+    def __init__(self, cid: str):
+        self.id = cid
+        self.items: dict[str, dict] = {}
+        self.parts: dict[str, dict] = {}
+        self.methods: dict[str, dict] = {}
+        self.ops: dict[str, dict] = {}
+        self.docs: dict[str, dict] = {}
+        self.features: dict[str, dict] = {}
+        self.processes: dict[str, dict] = {}
+        self.work_centers: dict[str, dict] = {}
+        self.locations: dict[str, dict] = {}
+        self.gauge_types: dict[str, dict] = {}
+
+
+class CarbonState:
+    """All mocked records. Every public op runs under one lock (atomic like a DB transaction)."""
+
+    def __init__(self, cfg: MockConfig):
+        self.cfg = cfg
+        self.lock = threading.RLock()
+        self.companies: dict[str, Company] = {}
+        self._ids = itertools.count(1)
+        self._seq = itertools.count(1)  # createdAt order
+        self._event_ids = itertools.count(1000)
+        self.webhook_outbox: list[dict] = []
+        self.applied: dict[str, int] = {}
+
+    def _id(self, prefix: str) -> str:
+        return f"{prefix}_{next(self._ids):06d}"
+
+    def company(self, cid: str) -> Company:
+        with self.lock:
+            co = self.companies.get(cid)
+            if co is None:
+                co = self.companies[cid] = Company(cid)
+                loc = self._id("loc")
+                co.locations[loc] = {"id": loc, "name": "Main"}
+                for g in ("Caliper", "Micrometer", "Pin Gauge", "Bore Gauge", "CMM", "Height Gauge",
+                          "Thread Gauge"):
+                    gid = self._id("gty")
+                    co.gauge_types[gid] = {"id": gid, "name": g}
+            return co
+
+    def seed_shop(self, cid: str, processes: dict[str, str], work_centers: dict[str, str]) -> None:
+        """processes: name -> processType; work_centers: name -> process name."""
+        co = self.company(cid)
+        with self.lock:
+            by_name = {}
+            for name, ptype in processes.items():
+                pid = self._id("proc")
+                co.processes[pid] = {"id": pid, "name": name, "processType": ptype, "active": True}
+                by_name[name] = pid
+            loc = next(iter(co.locations))
+            for name, pname in work_centers.items():
+                wid = self._id("wc")
+                co.work_centers[wid] = {"id": wid, "name": name, "locationId": loc, "active": True,
+                                        "processes": [by_name[pname]]}
+
+    def emit(self, co: Company, type_: str, table: str, record: dict, old: dict | None = None) -> None:
+        self.webhook_outbox.append({"type": type_, "table": table, "companyId": co.id,
+                                    "eventId": str(next(self._event_ids)), "record": copy.deepcopy(record),
+                                    "old": copy.deepcopy(old)})
+
+    # -------------------------------------------------------------- dispatch
+
+    def dispatch(self, cid: str, op: str, body: Any) -> tuple[int, Any]:
+        schema = SPEC.get(op)
+        if schema is None:
+            return 404, {"error": "Operation not found"}
+        if not isinstance(body, dict) or not isinstance(body.get("args", {}), dict):
+            return 400, _error_body(400, 'body must be {"args": {...}}')
+        args = body.get("args", {})
+        issues = validate(schema, args)
+        if issues:
+            return 400, ApiRefusal(400, "Invalid input", issues).body()
+        fn = getattr(self, "op_" + op.replace("/", "_"))
+        with self.lock:
+            co = self.company(cid)
+            try:
+                result = fn(co, args)
+            except ApiRefusal as e:
+                return e.status, e.body()
+            self.applied[op] = self.applied.get(op, 0) + 1
+        return 200, result
+
+    # -------------------------------------------------------------- items
+
+    @staticmethod
+    def _rev(r: Any) -> str:
+        s = "" if r is None else str(r)
+        return "" if s in ("", "0") else s
+
+    def _part_row(self, co: Company, pn: str) -> dict:
+        items = sorted((i for i in co.items.values() if i["readableId"] == pn), key=lambda i: i["_seq"])
+        latest = items[-1]
+        return {"id": pn, "readableId": pn, "itemId": latest["id"], "revision": latest["revision"],
+                "name": latest["name"], "active": latest["active"],
+                "revisions": [{"id": i["id"], "revision": i["revision"], "active": i["active"]} for i in items]}
+
+    def op_items_getParts(self, co: Company, a: dict) -> dict:
+        s = (a.get("search") or "").casefold()
+        pns = sorted(pn for pn in co.parts if s in pn.casefold())
+        rows = [self._part_row(co, pn) for pn in pns]
+        off = int(a.get("offset") or 0)
+        lim = a.get("limit")
+        page = rows[off:] if lim is None else rows[off:off + int(lim)]
+        return {"results": page, "count": len(rows)}
+
+    def _new_item(self, co: Company, pn: str, rev: str, fields: dict) -> dict:
+        iid = self._id("item")
+        item = {"id": iid, "readableId": pn, "revision": rev, "type": "Part", "active": True,
+                "readableIdWithRevision": pn if self._rev(rev) == "" else f"{pn}.{rev}",
+                "_seq": next(self._seq), "createdAt": _now_iso(), **fields}
+        co.items[iid] = item
+        return item
+
+    def _new_method(self, co: Company, item_id: str, version: float, status: str = "Draft") -> dict:
+        mid = self._id("mm")
+        mm = {"id": mid, "itemId": item_id, "version": version, "status": status, "changeOrderId": None,
+              "_seq": next(self._seq)}
+        co.methods[mid] = mm
+        return mm
+
+    def _copy_ops(self, co: Company, src_mm: str, dst_mm: str) -> None:
+        for op in sorted((o for o in co.ops.values() if o["makeMethodId"] == src_mm), key=lambda o: o["_seq"]):
+            nid = self._id("mop")
+            co.ops[nid] = {**copy.deepcopy(op), "id": nid, "makeMethodId": dst_mm, "_seq": next(self._seq)}
+
+    def op_items_createPart(self, co: Company, a: dict) -> dict:
+        pn = a["id"]
+        if pn in co.parts or any(i["readableId"] == pn for i in co.items.values()):
+            raise ApiRefusal(409, f"Part {pn} already exists")
+        co.parts[pn] = {"id": pn, "customFields": a.get("customFields")}
+        fields = {k: a.get(k) for k in ("name", "description", "replenishmentSystem", "defaultMethodType",
+                                        "itemTrackingType", "unitOfMeasureCode", "lotSize", "customFields")}
+        item = self._new_item(co, pn, a["revision"], fields)
+        self._new_method(co, item["id"], 1)
+        self.emit(co, "INSERT", "item", {k: v for k, v in item.items() if not k.startswith("_")})
+        return {"id": item["id"]}
+
+    def op_items_createRevision(self, co: Company, a: dict) -> dict:
+        src = co.items.get(a.get("copyFromId") or a.get("id") or "")
+        if src is None:
+            raise ApiRefusal(404, "Item not found")
+        if src["type"] != a["type"]:
+            raise ApiRefusal(422, f"Item is a {src['type']}, not a {a['type']}")
+        if any(i["readableId"] == src["readableId"] and self._rev(i["revision"]) == self._rev(a["revision"])
+               for i in co.items.values()):
+            raise ApiRefusal(409, f"Revision {a['revision']} already exists")
+        fields = {k: v for k, v in src.items() if k not in ("id", "revision", "readableIdWithRevision", "_seq",
+                                                           "createdAt", "readableId", "type", "active")}
+        item = self._new_item(co, src["readableId"], a["revision"], fields)
+        mm = self._new_method(co, item["id"], 1)
+        srcs = [m for m in co.methods.values() if m["itemId"] == src["id"] and m["status"] != "Archived"]
+        if srcs:
+            best = max(srcs, key=lambda m: (m["status"] == "Active", m["version"]))
+            self._copy_ops(co, best["id"], mm["id"])
+        self.emit(co, "INSERT", "item", {k: v for k, v in item.items() if not k.startswith("_")})
+        return {"id": item["id"]}
+
+    @staticmethod
+    def _pub(row: dict) -> dict:
+        return {k: v for k, v in row.items() if not k.startswith("_")}
+
+    def op_items_getMakeMethods(self, co: Company, a: dict) -> list:
+        return [self._pub(m) for m in sorted(co.methods.values(), key=lambda m: m["version"])
+                if m["itemId"] == a["itemId"]]
+
+    def op_items_createMethodVersion(self, co: Company, a: dict) -> dict:
+        src = co.methods.get(a["copyFromId"])
+        if src is None:
+            raise ApiRefusal(404, "Make method not found")
+        if any(m["itemId"] == src["itemId"] and float(m["version"]) == float(a["version"])
+               for m in co.methods.values()):
+            raise ApiRefusal(409, f"Version {a['version']} already exists")
+        mm = self._new_method(co, src["itemId"], float(a["version"]))
+        self._copy_ops(co, src["id"], mm["id"])
+        return {"id": mm["id"], "version": mm["version"]}
+
+    def op_items_activateMethodVersion(self, co: Company, a: dict) -> dict:
+        mm = co.methods.get(a["id"])
+        if mm is None:
+            raise ApiRefusal(404, "Make method not found")
+        for m in co.methods.values():
+            if m["itemId"] == mm["itemId"] and m["status"] == "Active" and m["id"] != mm["id"]:
+                m["status"] = "Archived"
+        mm["status"] = "Active"
+        return {"id": mm["id"]}
+
+    def op_items_getMethodOperationsByMakeMethodId(self, co: Company, a: dict) -> list:
+        return [self._pub(o) for o in sorted(co.ops.values(), key=lambda o: (o["order"], o["_seq"]))
+                if o["makeMethodId"] == a["makeMethodId"]]
+
+    def _check_op(self, co: Company, a: dict) -> None:
+        mm = co.methods.get(a["makeMethodId"])
+        if mm is None:
+            raise ApiRefusal(404, "Make method not found")
+        if mm["status"] != "Draft":
+            raise ApiRefusal(422, "Only a Draft make method can be edited; create a new version")
+        if a["processId"] not in co.processes:
+            raise ApiRefusal(422, f"Process {a['processId']} does not exist")
+        if a.get("workCenterId") and a["workCenterId"] not in co.work_centers:
+            raise ApiRefusal(422, f"Work center {a['workCenterId']} does not exist")
+        if a["operationType"] == "Inspection":
+            doc = a.get("inspectionDocumentId")
+            if not doc:
+                raise ApiRefusal(422, "An Inspection operation needs an inspection plan")
+            if doc not in co.docs:
+                raise ApiRefusal(422, f"Inspection plan {doc} does not exist")
+        if a["operationType"] == "Process" and a.get("machineTime") is None:
+            raise ApiRefusal(422, "A Process operation needs a machine time")
+        if a["operationType"] != "Outside Processing" and (a.get("setupTime") is None or a.get("laborTime") is None):
+            raise ApiRefusal(422, "Setup and labor time are required")
+
+    _OP_FIELDS = tuple(k for k in _METHOD_OP if k != "id")
+
+    def _write_op(self, co: Company, oid: str, a: dict, seq: int | None = None) -> dict:
+        row = {k: a.get(k) for k in self._OP_FIELDS}
+        row["order"] = float(row["order"])
+        row["id"] = oid
+        row["_seq"] = seq if seq is not None else next(self._seq)
+        co.ops[oid] = row
+        return row
+
+    def op_items_createMethodOperation(self, co: Company, a: dict) -> dict:
+        self._check_op(co, a)
+        oid = a.get("id")
+        if oid and oid in co.ops:
+            old = co.ops[oid]
+            if co.methods[old["makeMethodId"]]["status"] != "Draft":
+                raise ApiRefusal(422, "Only a Draft make method can be edited")
+            self._write_op(co, oid, a, old["_seq"])
+        else:
+            oid = oid or self._id("mop")
+            self._write_op(co, oid, a)
+        return {"id": oid}
+
+    def op_items_updateMethodOperation(self, co: Company, a: dict) -> dict:
+        old = co.ops.get(a["id"])
+        if old is None:
+            raise ApiRefusal(404, "Method operation not found")
+        if co.methods[old["makeMethodId"]]["status"] != "Draft":
+            raise ApiRefusal(422, "Only a Draft make method can be edited")
+        self._check_op(co, a)
+        self._write_op(co, a["id"], a, old["_seq"])
+        return {"id": a["id"]}
+
+    def op_items_deleteMethodOperation(self, co: Company, a: dict) -> dict:
+        old = co.ops.get(a["id"])
+        if old is None:
+            raise ApiRefusal(404, "Method operation not found")
+        if co.methods[old["makeMethodId"]]["status"] != "Draft":
+            raise ApiRefusal(422, "Only a Draft make method can be edited")
+        del co.ops[a["id"]]
+        return {"id": a["id"]}
+
+    # -------------------------------------------------------------- quality
+
+    def op_quality_getInspectionDocumentsForItem(self, co: Company, a: dict) -> list:
+        return [self._pub(d) for d in sorted(co.docs.values(), key=lambda d: d["_seq"]) if d["partId"] == a["itemId"]]
+
+    def op_quality_upsertInspectionDocument(self, co: Company, a: dict) -> dict:
+        if a["partId"] not in co.items:
+            raise ApiRefusal(404, "Part not found")
+        if a.get("id"):
+            doc = co.docs.get(a["id"])
+            if doc is None:
+                raise ApiRefusal(404, "Inspection plan not found")
+            if doc["status"] != "Draft":
+                raise ApiRefusal(422, "Only a Draft inspection plan can be edited")
+            if "name" in a:
+                doc["name"] = a["name"]
+            return {"id": doc["id"]}
+        did = self._id("insp")
+        co.docs[did] = {"id": did, "name": a.get("name"), "partId": a["partId"], "version": 1, "status": "Draft",
+                        "rootInspectionDocumentId": None, "_seq": next(self._seq)}
+        return {"id": did}
+
+    def _group(self, co: Company, doc: dict) -> list[dict]:
+        root = doc["rootInspectionDocumentId"] or doc["id"]
+        return [d for d in co.docs.values() if (d["rootInspectionDocumentId"] or d["id"]) == root]
+
+    def op_quality_createInspectionDocumentVersion(self, co: Company, a: dict) -> dict:
+        src = co.docs.get(a["copyFromId"])
+        if src is None:
+            raise ApiRefusal(404, "Inspection plan not found")
+        group = self._group(co, src)
+        did = self._id("insp")
+        co.docs[did] = {"id": did, "name": src["name"], "partId": src["partId"],
+                        "version": max(d["version"] for d in group) + 1, "status": "Draft",
+                        "rootInspectionDocumentId": src["rootInspectionDocumentId"] or src["id"],
+                        "_seq": next(self._seq)}
+        for f in sorted((f for f in co.features.values() if f["inspectionDocumentId"] == src["id"]),
+                        key=lambda f: f["_seq"]):
+            fid = self._id("ift")
+            co.features[fid] = {**copy.deepcopy(f), "id": fid, "inspectionDocumentId": did, "_seq": next(self._seq)}
+        return {"id": did}
+
+    def op_quality_activateInspectionDocumentVersion(self, co: Company, a: dict) -> dict:
+        doc = co.docs.get(a["id"])
+        if doc is None:
+            raise ApiRefusal(404, "Inspection plan not found")
+        group = self._group(co, doc)
+        others = {d["id"] for d in group if d["id"] != doc["id"]}
+        for d in group:
+            if d["status"] == "Active" and d["id"] != doc["id"]:
+                d["status"] = "Archived"
+        doc["status"] = "Active"
+        for o in co.ops.values():
+            if o.get("inspectionDocumentId") in others:
+                o["inspectionDocumentId"] = doc["id"]
+        return {"id": doc["id"]}
+
+    _FEATURE_KEYS = ("pageNumber", "label", "description", "nominalValue", "tolerancePlus", "toleranceMinus",
+                     "unit", "type", *_SAMPLING)
+
+    def op_quality_saveInspectionDocument(self, co: Company, a: dict) -> dict:
+        doc = co.docs.get(a["inspectionDocumentId"])
+        if doc is None:
+            raise ApiRefusal(404, "Inspection plan not found")
+        if doc["status"] != "Draft":
+            raise ApiRefusal(422, "Only a Draft inspection plan can be edited; create a new version")
+        feats = a.get("features") or {}
+        creates, updates, deletes = feats.get("create", []), feats.get("update", []), feats.get("delete", [])
+        # validate everything first: the save is atomic
+        new_ids: list[str] = []
+        for c in creates:
+            if not c.get("id") and not c.get("tempId"):
+                raise ApiRefusal(400, "id or tempId is required", [{"path": ["features", "create"],
+                                                                     "message": "id or tempId is required"}])
+            if c.get("id"):
+                if c["id"] in co.features or c["id"] in new_ids:
+                    raise ApiRefusal(409, f"Characteristic id {c['id']} is taken")
+                new_ids.append(c["id"])
+            if c.get("gaugeTypeId") and c["gaugeTypeId"] not in co.gauge_types:
+                raise ApiRefusal(422, "Gauge type is not this company's")
+        for u in updates:
+            f = co.features.get(u["id"])
+            if f is None or f["inspectionDocumentId"] != doc["id"]:
+                raise ApiRefusal(404, f"Characteristic {u['id']} not found on this plan")
+            if u.get("gaugeTypeId") and u["gaugeTypeId"] not in co.gauge_types:
+                raise ApiRefusal(422, "Gauge type is not this company's")
+        id_map = {}
+        for d in deletes:
+            f = co.features.get(d)
+            if f is not None and f["inspectionDocumentId"] == doc["id"]:
+                del co.features[d]
+        for u in updates:
+            f = co.features[u["id"]]
+            for k in self._FEATURE_KEYS:
+                if k in u:
+                    f[k] = u[k]
+        for c in creates:
+            fid = c.get("id") or self._id("ift")
+            if c.get("tempId"):
+                id_map[c["tempId"]] = fid
+            row = {k: c.get(k) for k in self._FEATURE_KEYS}
+            co.features[fid] = {**row, "id": fid, "inspectionDocumentId": doc["id"], "_seq": next(self._seq)}
+        return {"inspectionDocumentId": doc["id"], "featureIdMap": id_map}
+
+    def op_quality_getInspectionFeatures(self, co: Company, a: dict) -> list:
+        return [self._pub(f) for f in sorted(co.features.values(), key=lambda f: f["_seq"])
+                if f["inspectionDocumentId"] == a["inspectionDocumentId"]]
+
+    def op_quality_getGaugeTypesList(self, co: Company, a: dict) -> list:
+        return [dict(g) for g in co.gauge_types.values()]
+
+    # -------------------------------------------------------------- resources
+
+    def op_resources_getProcessesList(self, co: Company, a: dict) -> list:
+        return [{"id": p["id"], "name": p["name"]} for p in co.processes.values()]
+
+    def op_resources_getWorkCentersList(self, co: Company, a: dict) -> list:
+        return [{"id": w["id"], "name": w["name"], "locationId": w["locationId"]} for w in co.work_centers.values()]
+
+    def op_resources_getLocationsList(self, co: Company, a: dict) -> list:
+        return [dict(loc) for loc in co.locations.values()]
+
+    def op_resources_createProcess(self, co: Company, a: dict) -> dict:
+        if any(p["name"].casefold() == a["name"].strip().casefold() for p in co.processes.values()):
+            raise ApiRefusal(409, f"A process named {a['name']} already exists")
+        pid = self._id("proc")
+        co.processes[pid] = {"id": pid, "name": a["name"].strip(), "processType": a["processType"], "active": True}
+        return {"id": pid}
+
+    def op_resources_createWorkCenter(self, co: Company, a: dict) -> dict:
+        if a["locationId"] not in co.locations:
+            raise ApiRefusal(422, "Location is not this company's")
+        for p in a.get("processes") or []:
+            if p not in co.processes:
+                raise ApiRefusal(422, f"Process {p} does not exist")
+        if any(w["name"] == a["name"] and w["locationId"] == a["locationId"] for w in co.work_centers.values()):
+            raise ApiRefusal(409, "A work center with this name exists at this location")
+        wid = self._id("wc")
+        co.work_centers[wid] = {"id": wid, "name": a["name"], "locationId": a["locationId"], "active": True,
+                                "processes": list(a.get("processes") or [])}
+        return {"id": wid}
+
+    # -------------------------------------------------------------- admin / checks
+
+    def add_model_upload(self, cid: str, item_id: str, name: str) -> dict:
+        co = self.company(cid)
+        with self.lock:
+            rec = {"id": self._id("mdl"), "name": name, "processingStatus": "Queued", "itemId": item_id}
+            self.emit(co, "INSERT", "modelUpload", rec)
+            old = dict(rec)
+            rec = {**rec, "processingStatus": "Success"}
+            self.emit(co, "UPDATE", "modelUpload", rec, old)
+            return rec
+
+    def problems(self, cid: str) -> list[str]:
+        """Anything a correct client would never leave behind (duplicates, stray drafts)."""
+        co = self.company(cid)
+        out: list[str] = []
+        with self.lock:
+            seen: dict[tuple, str] = {}
+            for i in co.items.values():
+                k = (i["readableId"], self._rev(i["revision"]))
+                if k in seen:
+                    out.append(f"duplicate item {k}")
+                seen[k] = i["id"]
+            for iid in co.items:
+                mms = [m for m in co.methods.values() if m["itemId"] == iid]
+                if sum(m["status"] == "Active" for m in mms) > 1:
+                    out.append(f"item {iid}: several Active make methods")
+                drafts = [m for m in mms if m["status"] == "Draft"]
+                if len(drafts) > 1:
+                    out.append(f"item {iid}: {len(drafts)} Draft make methods")
+                versions = sorted(float(m["version"]) for m in mms)
+                if versions != [float(v) for v in range(1, len(versions) + 1)]:
+                    out.append(f"item {iid}: make method versions {versions}")
+                for m in mms:
+                    orders = [o["order"] for o in co.ops.values() if o["makeMethodId"] == m["id"]]
+                    if len(orders) != len(set(orders)):
+                        out.append(f"make method {m['id']}: duplicate Op Nos {sorted(orders)}")
+                docs = [d for d in co.docs.values() if d["partId"] == iid]
+                roots = {d["rootInspectionDocumentId"] or d["id"] for d in docs}
+                if len(roots) > 1:
+                    out.append(f"item {iid}: {len(roots)} inspection plan groups")
+                if sum(d["status"] == "Draft" for d in docs) > 1:
+                    out.append(f"item {iid}: several Draft inspection plans")
+                if sum(d["status"] == "Active" for d in docs) > 1:
+                    out.append(f"item {iid}: several Active inspection plans")
+                for d in docs:
+                    labels = [f["label"] for f in co.features.values() if f["inspectionDocumentId"] == d["id"]]
+                    if len(labels) != len(set(labels)):
+                        out.append(f"plan {d['id']}: duplicate characteristic labels")
+        return out
+
+    def counts(self, cid: str, part_number: str) -> dict[str, int]:
+        co = self.company(cid)
+        with self.lock:
+            items = [i for i in co.items.values() if i["readableId"] == part_number]
+            ids = {i["id"] for i in items}
+            mms = [m for m in co.methods.values() if m["itemId"] in ids]
+            docs = [d for d in co.docs.values() if d["partId"] in ids]
+            mm_ids = {m["id"] for m in mms}
+            doc_ids = {d["id"] for d in docs}
+            return {"items": len(items), "make_methods": len(mms),
+                    "drafts": sum(m["status"] == "Draft" for m in mms),
+                    "operations": sum(o["makeMethodId"] in mm_ids for o in co.ops.values()),
+                    "plans": len(docs), "features": sum(f["inspectionDocumentId"] in doc_ids
+                                                         for f in co.features.values())}
+
+
+# ------------------------------------------------------------------ the server
+
+
+class CarbonMock:
+    """State + limits + faults, served by :meth:`asgi` (FastAPI wrapped in the fault layer)."""
+
+    def __init__(self, cfg: MockConfig | None = None):
+        self.cfg = cfg or MockConfig()
+        self.state = CarbonState(self.cfg)
+        self.limits = RateLimiter(self.cfg)
+        self.faults = Faults(self.cfg.seed)
+        self.requests = 0
+        self.fastapi = self._build_fastapi()
+        self.asgi = _FaultLayer(self.fastapi, self)
+
+    def reset(self) -> None:
+        self.state = CarbonState(self.cfg)
+        self.limits = RateLimiter(self.cfg)
+        self.faults = Faults(self.cfg.seed)
+
+    def _build_fastapi(self) -> FastAPI:
+        app = FastAPI(title="Carbon API mock", openapi_url=None, docs_url=None, redoc_url=None)
+        mock = self
+
+        @app.get("/api/v1/openapi.json")
+        def spec() -> JSONResponse:
+            return JSONResponse(openapi_spec())
+
+        @app.post("/api/v1/{module}/{operation}")
+        async def call(module: str, operation: str, request: Request):
+            company = request.scope["carbon.company"]
+            raw = await request.body()
+            try:
+                body = json.loads(raw) if raw else {}
+            except ValueError:
+                return JSONResponse(_error_body(400, "body is not JSON"), status_code=400)
+            status, result = mock.state.dispatch(company, f"{module}/{operation}", body)
+            if status == 200 and f"{module}/{operation}" in PAGED and not isinstance(result, dict):
+                result = {"results": result, "count": len(result)}
+            return JSONResponse(result, status_code=status)
+
+        @app.get("/_mock/state")
+        def state() -> JSONResponse:
+            with mock.state.lock:
+                return JSONResponse({cid: {k: list(v.values()) if isinstance(v, dict) else v
+                                           for k, v in vars(co).items() if k != "id"}
+                                     for cid, co in mock.state.companies.items()})
+
+        @app.get("/_mock/stats")
+        def stats() -> JSONResponse:
+            return JSONResponse({"requests": mock.requests, "rate_limited": mock.limits.refused,
+                                 "injected": mock.faults.injected, "applied": mock.state.applied})
+
+        @app.get("/_mock/webhooks")
+        def webhooks() -> JSONResponse:
+            return JSONResponse(mock.state.webhook_outbox)
+
+        @app.post("/_mock/faults")
+        async def faults(request: Request) -> JSONResponse:
+            body = await request.json()
+            mock.faults.set(body.get("rates"), body.get("forced"), set(body["only_ops"]) if body.get("only_ops") else None)
+            return JSONResponse({"ok": True})
+
+        return app
+
+
+class _FaultLayer:
+    """ASGI wrapper: auth, rate limits, latency and injected faults around the FastAPI app."""
+
+    def __init__(self, app, mock: CarbonMock):
+        self.app = app
+        self.mock = mock
+
+    @staticmethod
+    async def _text(send, status: int, text: str, headers: dict[str, str] | None = None) -> None:
+        body = text.encode()
+        hdrs = [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(body)).encode())]
+        hdrs += [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+        await send({"type": "http.response.start", "status": status, "headers": hdrs})
+        await send({"type": "http.response.body", "body": body})
+
+    @staticmethod
+    async def _json(send, status: int, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    @staticmethod
+    async def _drop(send) -> None:
+        """Start a response, send part of it, then return: the server closes the connection mid-body."""
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", b"4096")]})
+        await send({"type": "http.response.body", "body": b'{"trunc', "more_body": True})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or not scope["path"].startswith("/api/v1/"):
+            return await self.app(scope, receive, send)
+        mock = self.mock
+        mock.requests += 1
+        headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+        auth = headers.get("authorization", "")
+        key = auth[7:].strip() if auth.lower().startswith("bearer ") else headers.get("carbon-key", "")
+        company = mock.cfg.api_keys.get(key) if key.startswith("crbn_") else None
+        if company is None:
+            return await self._text(send, 401, "Invalid API key")
+        if mock.cfg.latency_s:
+            await asyncio.sleep(mock.cfg.latency_s)
+        retry, rl_headers = mock.limits.check(key, company)
+        if retry is not None:
+            return await self._text(send, 429, "Rate limit exceeded", rl_headers)
+        scope = {**scope, "carbon.company": company}
+        op = scope["path"][len("/api/v1/"):]
+        fault = mock.faults.pick(op)
+        if fault is None:
+            return await self.app(scope, receive, send)
+        if fault == "429":
+            return await self._text(send, 429, "Rate limit exceeded",
+                                    {"Retry-After": mock.cfg.fault_retry_after, "X-RateLimit-Remaining": "0"})
+        if fault == "500_before":
+            return await self._json(send, 500, _error_body(500, "Injected failure"))
+        if fault == "503_before":
+            return await self._json(send, 503, _error_body(503, "Injected outage"))
+        if fault == "timeout_before":
+            await asyncio.sleep(mock.cfg.timeout_sleep_s)
+            return await self._json(send, 503, _error_body(503, "Injected timeout"))
+        if fault == "drop_before":
+            return await self._drop(send)
+        captured: list[dict] = []
+
+        async def capture(message):
+            captured.append(message)
+
+        await self.app(scope, receive, capture)  # the write is applied
+        if fault == "500_after":
+            return await self._json(send, 500, _error_body(500, "Injected failure after commit"))
+        if fault == "drop_after":
+            return await self._drop(send)
+        if fault == "timeout_after":
+            await asyncio.sleep(mock.cfg.timeout_sleep_s)
+            try:
+                for m in captured:
+                    await send(m)
+            except Exception:
+                pass
+            return
+        raise RuntimeError(f"unhandled fault {fault}")  # pragma: no cover
