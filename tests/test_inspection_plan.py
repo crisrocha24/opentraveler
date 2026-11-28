@@ -372,6 +372,8 @@ def test_lug_holes_are_located_from_the_body_face():
     assert tp.pattern == {"count_x": 2.0, "pitch_x": 96.0, "count_y": 2.0, "pitch_y": 40.0}
     # the pattern centre from the -X body face at x = 12 (not the lug tip at 0): 52 - 12
     assert [(b.x, b.y) for b in tp.basic] == [(40.0, 30.0)]
+    # the body between its flat sides (x 12..92) is a size of its own beside the envelope
+    assert any(c.description.startswith("Body size X 80.00") and c.nominal == 80.0 for c in plan.characteristics)
 
 
 def test_a_square_on_a_round_pcd_stays_a_bolt_circle():

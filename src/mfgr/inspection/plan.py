@@ -920,6 +920,17 @@ def _overall(geo: PartGeometry) -> list[_Draft]:
     if geo.is_sheet_metal and geo.sheet_thickness_mm:
         out.append(_Draft(None, "outside_size", f"Sheet thickness {geo.sheet_thickness_mm:g}",
                           geo.sheet_thickness_mm))
+    # a body with lugs standing out: the body between its own flat sides is a size of its own
+    prof = next((f for f in geo.features if f.kind == K.outer_profile), None)
+    if prof is not None:
+        lo, hi = _xyz(geo.bbox.min), _xyz(geo.bbox.max)
+        for k, n in enumerate("xyz"):
+            a, b = prof.params.get(f"flat_min{n}"), prof.params.get(f"flat_max{n}")
+            if a is None or b is None or b - a <= SAME_MM:
+                continue
+            if abs(a - lo[k]) > SAME_MM or abs(b - hi[k]) > SAME_MM:
+                out.append(_Draft(None, "outside_size", f"Body size {n.upper()} {b - a:.2f} (between body faces)",
+                                  b - a))
     return out
 
 
