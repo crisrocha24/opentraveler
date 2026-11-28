@@ -10,8 +10,8 @@
   "geometry_matches_features": true
  },
  "reasons": [
-  "O18: '138.076' has more than 2 decimals; not a design value (construction point or bounding box)",
-  "O34: '139.319' has more than 2 decimals; not a design value (construction point or bounding box)"
+  "O19: '138.076' has more than 2 decimals; not a design value (construction point or bounding box)",
+  "O35: '139.319' has more than 2 decimals; not a design value (construction point or bounding box)"
  ],
  "scale": 0.5,
  "characteristics": 90,
