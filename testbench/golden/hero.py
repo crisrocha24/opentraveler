@@ -41,7 +41,6 @@ def build_step(name: str, out: Path) -> Path:
 
 
 def run_part(name: str, out: Path, features: bool = False, step_path: str | None = None) -> dict:
-    from mfgr.model import PartInput
     from mfgr.pipeline import PipelineError, load_shop, run
 
     from testbench.e2e import _placeholder_drawing
@@ -55,9 +54,9 @@ def run_part(name: str, out: Path, features: bool = False, step_path: str | None
     d = out / name
     d.mkdir(parents=True, exist_ok=True)
     step = Path(step_path) if step_path else build_step(name, d)
-    part = PartInput(part_number=meta["part_number"], revision=meta.get("revision", "A"),
-                     description=meta.get("description", ""), material=meta.get("material"),
-                     quantity=meta.get("quantity"), finish=meta.get("finish"), step_path=str(step))
+    from mfgr.pipeline import part_from_meta
+
+    part = part_from_meta(meta, str(step))
     from mfgr.pipeline import Stages
 
     st = Stages()
@@ -87,6 +86,18 @@ def run_part(name: str, out: Path, features: bool = False, step_path: str | None
         "features": len(geo.features),
         "has_pmi": geo.has_pmi,
         "routing_reasons": sorted({x for r in rows for x in r["reasons"]}),
+        "ready_ops": sum(1 for r in rows if r["ready"]),
+        "critical_characteristics": sum(c.critical for c in chars),
+        "requirements": len(part.requirements),
+        "requirements_carried": sum(1 for r in part.requirements
+                                    if any(c.requirement == r.feature and abs(c.plus - r.plus) < 1e-9
+                                           and abs(c.minus - r.minus) < 1e-9 for c in chars)),
+        "requirements_unlocated": [c.requirement for c in chars
+                                   if c.requirement and c.feature_id is None and not c.feature_ids],
+        "datums": [f"{d.letter} {d.kind} {d.feature_id or '-'} ({d.note})" for d in dr.inspection.datums],
+        "alternatives": [f"{'*' if a.chosen else ' '} {a.label}: {a.setups} setups, {a.machine_min_per_part} min, "
+                         f"{a.cost_per_part}/part @ {a.lot_quantity}" for a in dr.routing.alternatives],
+        "bodies": geo.bodies,
     }
     if features:
         res["feature_list"] = [
@@ -124,6 +135,12 @@ def main(argv=None) -> int:
         print(f"  stock {r['stock']}; setups {r['machining_setups']}; machine {r['machine_min']} min; "
               f"chars {r['characteristics']} ({r['ready_characteristics']} ready); features {r['features']}; "
               f"pmi {r['has_pmi']}")
+        print(f"  critical {r['critical_characteristics']}; requirements {r['requirements_carried']}/"
+              f"{r['requirements']} carried; unlocated {r['requirements_unlocated']}; bodies {r['bodies']}; "
+              f"ready ops {r['ready_ops']}")
+        print("  DRF:", "; ".join(r["datums"]))
+        for x in r["alternatives"]:
+            print("  alt", x)
         for o in r["ops"]:
             print("   ", o)
         for q in r["questions"]:

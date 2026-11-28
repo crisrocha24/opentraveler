@@ -6,8 +6,12 @@ What gets a characteristic (the way an inspector reads a drawing):
 * overall size;
 * each feature's sizes; repeated features (same kind, size and tolerance on the same
   axis) are one pattern: "4X hole dia 4.50", listing every feature it covers;
-* locations: one characteristic per distinct coordinate from the datum, a pitch for
-  an evenly spaced row, a PCD for a bolt circle;
+* locations: a datum reference frame (A, B, C: PMI datums, else the largest face and
+  the functional bores), and one true-position characteristic per feature or pattern
+  with its basic locations from the DRF origin;
+* print requirements (PartInput.requirements) set the limits and critical flag of the
+  characteristic they constrain; a PCD, centre distance or floor thickness joins the
+  plan only when a requirement names it;
 * countersinks: diameter and included angle;
 * untoleranced edge breaks (chamfers, fillets) are not ballooned one by one: one
   "per general note" characteristic per kind covers them all.
@@ -21,8 +25,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from mfgr.model import (Characteristic, Confidence, Feature, FeatureKind, InspectionPlan, PartGeometry, PartInput,
-                        Routing, SamplingRule, Tolerance)
+from mfgr.model import (BasicLocation, Characteristic, Confidence, Datum, Feature, FeatureKind, InspectionPlan,
+                        PartGeometry, PartInput, Requirement, Routing, SamplingRule, Tolerance, Vec3)
 
 from . import gauges, tolerances
 
@@ -48,6 +52,14 @@ class _Draft:
     default_kind: str = "linear"  # linear | edge | angle | sheet_angle | none
     feature_ids: list[str] = field(default_factory=list)  # every feature covered (pattern)
     reasons: list[str] = field(default_factory=list)
+    zone: str | None = None  # "diameter" for a cylindrical tolerance zone
+    datum_refs: list[str] = field(default_factory=list)
+    basic: list = field(default_factory=list)  # BasicLocation per feature (true position)
+    ref_size: float | None = None  # size the default zone is read for (distance from the DRF origin)
+    requirement: str | None = None  # the print requirement it carries
+    critical: bool | None = None  # set by a print requirement
+    optional: str | None = None  # candidate kept only when a requirement claims it (pcd, distance, thickness)
+    count: int | None = None  # pattern size (one characteristic, n features)
 
     def fids(self) -> list[str]:
         if self.feature_ids:
@@ -80,11 +92,6 @@ def _label(f: Feature) -> str:
 
 def _xyz(v) -> tuple[float, float, float]:
     return (v.x, v.y, v.z)
-
-
-def _on_turning_axis(geo: PartGeometry, i: int, value: float) -> bool:
-    lo, hi = _xyz(geo.bbox.min), _xyz(geo.bbox.max)
-    return geo.is_rotational and abs(value - (lo[i] + hi[i]) / 2) < 0.01
 
 
 # ---------------------------------------------------------------- sizes
@@ -162,13 +169,6 @@ def _countersink_drafts(f: Feature) -> list[_Draft]:
 
 # ---------------------------------------------------------------- locations
 
-def _even_pitch(vals: list[float]) -> float | None:
-    if len(vals) < 3:
-        return None
-    steps = [b - a for a, b in zip(vals, vals[1:])]
-    return steps[0] if max(steps) - min(steps) <= SAME_MM else None
-
-
 def _circle(pts: list[tuple[float, float]]) -> tuple[tuple[float, float], float] | None:
     """Bolt circle: three or more points equidistant from their centroid."""
     if len(pts) < 3:
@@ -181,60 +181,289 @@ def _circle(pts: list[tuple[float, float]]) -> tuple[tuple[float, float], float]
     xs = {round(p[0] / SAME_MM) for p in pts}
     ys = {round(p[1] / SAME_MM) for p in pts}
     if len(xs) * len(ys) == len(pts):
-        return None  # an axis-aligned grid (a rectangle's corners are on a circle too): dimension X / Y
+        return None  # an axis-aligned grid (a rectangle's corners are on a circle too)
     return (cx, cy), sum(r) / len(r)
 
 
-def _location_drafts(fs: list[Feature], geo: PartGeometry, name: str) -> list[_Draft]:
-    """Locations of one feature or a pattern from the datum corner (bbox min): each
-    distinct coordinate once, a pitch for an even row, a PCD for a bolt circle."""
+# ---------------------------------------------------------------- datum reference frame
+
+@dataclass
+class _DRF:
+    datums: list[Datum]
+    origin: tuple[float, float, float]
+    letters: list[str]
+    feature_of: dict[str, str]  # letter -> feature id
+    reasons: list[str]  # why positions to this DRF are not final
+
+
+def _unit_vec(v) -> tuple[float, float, float] | None:
+    if v is None:
+        return None
+    a = _xyz(v) if not isinstance(v, tuple) else v
+    n = math.sqrt(sum(x * x for x in a))
+    return None if n < 1e-12 else (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _dot(a, b) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _v3(t) -> Vec3:
+    return Vec3(x=round(t[0], 4), y=round(t[1], 4), z=round(t[2], 4))
+
+
+def _req_hits(f: Feature, reqs: list[Requirement]) -> list[Requirement]:
+    d = _p(f, "diameter")
+    return [r for r in reqs if d and r.unit == "mm" and abs(r.nominal - d) <= SAME_MM]
+
+
+def _fnum(f: Feature) -> int:
+    return int(f.id[1:]) if f.id[1:].isdigit() else 0
+
+
+def _select_drf(geo: PartGeometry, part: PartInput) -> _DRF:
+    """Datums: the model's PMI datums when it has them; else primary A = the largest
+    functional face (rotational: the turning axis), secondary B = the most functional
+    bore square to A (a print requirement on it, then its tolerance, then size), tertiary
+    C = a second bore that clocks the part. Positions are basic dimensions from the
+    origin (B's axis on A's plane)."""
+    feats = {f.id: f for f in geo.features}
+    reasons: list[str] = []
+    datums: list[Datum] = []
+    pmi_d = [a for a in geo.pmi if a.kind == "datum" and a.name and a.feature_ids]
+    lo, hi = _xyz(geo.bbox.min), _xyz(geo.bbox.max)
+    centre = tuple((a + b) / 2 for a, b in zip(lo, hi))
+    if pmi_d:
+        for a in sorted(pmi_d, key=lambda a: a.name)[:3]:
+            f = feats.get(a.feature_ids[0])
+            if f is None:
+                continue
+            kind = "axis" if f.kind in HOLE_KINDS | {K.turned_diameter} else "plane"
+            datums.append(Datum(letter=a.name, kind=kind, feature_id=f.id, origin=f.location, direction=f.axis,
+                                source="pmi", note=f"{f.kind.value} {f.id}"))
+    elif geo.is_rotational:
+        tds = sorted((f for f in geo.features if f.kind == K.turned_diameter),
+                     key=lambda f: -((_p(f, "length") or 0) * (_p(f, "diameter") or 0)))
+        ax = _unit_vec(tds[0].axis) if tds else None
+        if ax is None:
+            i = max(range(3), key=lambda k: hi[k] - lo[k])
+            ax = tuple(1.0 if k == i else 0.0 for k in range(3))
+        datums.append(Datum(letter="A", kind="axis", feature_id=tds[0].id if tds else None, origin=_v3(centre),
+                            direction=_v3(ax), note="turning axis (largest turned diameter)"))
+        ends = [f for f in geo.features if f.kind == K.planar_face and f.location is not None
+                and (u := _unit_vec(f.axis)) is not None and abs(_dot(u, ax)) > 0.999]
+        if ends:
+            b = max(ends, key=lambda f: _p(f, "area") or 0)
+            datums.append(Datum(letter="B", kind="plane", feature_id=b.id, origin=b.location, direction=b.axis,
+                                note="end face"))
+        reasons.append("datum reference frame chosen by the draft (A turning axis, B end face); confirm on the print")
+    else:
+        faces = [f for f in geo.features if f.kind == K.planar_face and f.axis is not None and f.location is not None]
+        a_face = max(faces, key=lambda f: (_p(f, "area") or 0, -_fnum(f)), default=None)
+        n = _unit_vec(a_face.axis) if a_face is not None else (0.0, 0.0, 1.0)
+        if a_face is not None:
+            datums.append(Datum(letter="A", kind="plane", feature_id=a_face.id, origin=a_face.location,
+                                direction=a_face.axis, note="largest face"))
+        else:
+            datums.append(Datum(letter="A", kind="plane", origin=_v3(lo), direction=_v3(n),
+                                note="no planar face recognised: part bottom assumed"))
+            reasons.append("datum A assumed at the part bottom (no planar face recognised)")
+        bores = [f for f in geo.features if f.kind in HOLE_KINDS and f.location is not None
+                 and (u := _unit_vec(f.axis)) is not None and abs(_dot(u, n)) > 0.999]
+
+        def rank(f: Feature):
+            hits = _req_hits(f, part.requirements)
+            tol = f.tolerance
+            band = (tol.plus + tol.minus) if tol is not None else (min(r.plus + r.minus for r in hits) if hits else 9.0)
+            return (-int(any(r.critical for r in hits)), -int(bool(hits) or tol is not None), band,
+                    -(_p(f, "diameter") or 0.0), _fnum(f))
+
+        bores.sort(key=rank)
+        if bores:
+            b = bores[0]
+            datums.append(Datum(letter="B", kind="axis", feature_id=b.id, origin=b.location, direction=b.axis,
+                                note=f"bore dia {_p(b, 'diameter') or 0:g}"))
+            far = [f for f in bores[1:] if math.dist(_xyz(f.location), _xyz(b.location)) > 1.0]
+            if far:
+                c = sorted(far, key=lambda f: (rank(f)[:3], -math.dist(_xyz(f.location), _xyz(b.location))))[0]
+                datums.append(Datum(letter="C", kind="axis", feature_id=c.id, origin=c.location, direction=c.axis,
+                                    note=f"clocking bore dia {_p(c, 'diameter') or 0:g}"))
+            reasons.append("datum reference frame chosen by the draft (A largest face, B/C functional bores); "
+                           "confirm on the print")
+        else:
+            reasons.append("no bore square to datum A: B and C assumed at the part edges (envelope corner); "
+                           "confirm on the print")
+            for letter, k in (("B", 0), ("C", 1)):
+                d = [0.0, 0.0, 0.0]
+                d[k] = -1.0
+                datums.append(Datum(letter=letter, kind="plane", origin=_v3(lo), direction=_v3(d),
+                                    note=f"part edge (envelope {'XYZ'[k]} min), assumed"))
+    # origin: B's axis (or the turning axis / envelope corner) on A
+    origin = list(lo)
+    a = next((d for d in datums if d.letter == "A"), datums[0] if datums else None)
+    b = next((d for d in datums if d.letter == "B"), None)
+    if b is not None and b.kind == "axis" and b.origin is not None:
+        origin = list(_xyz(b.origin))
+    elif a is not None and a.kind == "axis" and a.origin is not None:
+        origin = list(_xyz(a.origin))
+    for pl in (a, b):  # project the origin onto each datum plane
+        if pl is None or pl.kind != "plane" or pl.origin is None:
+            continue
+        nv = _unit_vec(pl.direction)
+        if nv is None:
+            continue
+        t = _dot([o - p for o, p in zip(origin, _xyz(pl.origin))], nv)
+        origin = [o - t * k for o, k in zip(origin, nv)]
+    return _DRF(datums=datums, origin=tuple(origin), letters=[d.letter for d in datums],  # type: ignore[arg-type]
+                feature_of={d.letter: d.feature_id for d in datums if d.feature_id}, reasons=reasons)
+
+
+def _basic(fs: list[Feature], drf: _DRF) -> list[BasicLocation]:
+    out = []
+    for f in fs:
+        if f.location is None:
+            continue
+        x, y, z = (round(v - o, 3) for v, o in zip(_xyz(f.location), drf.origin))
+        out.append(BasicLocation(feature_id=f.id, x=x, y=y, z=z))
+    return out
+
+
+def _on_axis(geo: PartGeometry, f: Feature) -> bool:
+    lo, hi = _xyz(geo.bbox.min), _xyz(geo.bbox.max)
+    c = [(a + b) / 2 for a, b in zip(lo, hi)]
+    ai = _axis_index(f)
+    loc = _xyz(f.location)
+    return ai is not None and all(abs(loc[k] - c[k]) < 0.01 for k in range(3) if k != ai)
+
+
+def _position_drafts(fs: list[Feature], geo: PartGeometry, name: str, drf: _DRF) -> list[_Draft]:
+    """One true-position characteristic per feature or pattern, to the DRF, with the
+    basic locations from the DRF origin. A datum feature is not positioned to itself or
+    to a later datum; features on a turning axis are located by the lathe."""
     f0 = fs[0]
     if any(f.location is None for f in fs):
         return []
-    ai = _axis_index(f0)
-    if ai is None:  # compound axis: true position on the CMM
-        return [_Draft(f0, "profile", f"{name} true position (compound axis)", 0.0,
-                       feature_ids=[f.id for f in fs])]
-    lo = _xyz(geo.bbox.min)
-    plane = [i for i in range(3) if i != ai]
+    ids = {f.id for f in fs}
+    own = sorted(L for L, fid in drf.feature_of.items() if fid in ids)
+    if own and own[0] in ("A", "B"):
+        return []
+    refs = [L for L in drf.letters if L not in own and not (own and L > own[0])]
+    if geo.is_rotational and all(_on_axis(geo, f) for f in fs):
+        return []
+    dist = max(math.dist(_xyz(f.location), drf.origin) for f in fs)
+    zone = "diameter" if f0.kind in HOLE_KINDS else None
+    sym = "dia " if zone else ""
+    zone_val = round(2 * tolerances.linear(dist), 4)
+    compound = _axis_index(f0) is None
+    tail = " (compound axis)" if compound else ""
+    d = _Draft(f0, "profile" if compound else "position", f"{name} true position {sym}{zone_val:g} | {' | '.join(refs)}{tail}", 0.0,
+               default_kind="zone", feature_ids=[f.id for f in fs], zone=zone, datum_refs=refs,
+               basic=_basic(fs, drf), ref_size=dist, count=len(fs) if len(fs) > 1 else None)
+    d.reasons += drf.reasons
+    return [d]
+
+
+# ---------------------------------------------------------------- requirement candidates
+
+def _candidates(geo: PartGeometry, units: list[list[Feature]]) -> list[_Draft]:
+    """Dimensions a print may tolerance that the plan does not balloon unless a
+    requirement asks for them: a bolt-circle PCD, centre distances between bores,
+    pocket floor thickness."""
     out: list[_Draft] = []
-    pts = [tuple(_xyz(f.location)[i] - lo[i] for i in plane) for f in fs]
-    circ = _circle(pts)  # type: ignore[arg-type]
-    if circ is not None:
-        (cx, cy), r = circ
-        out.append(_Draft(f0, "position", f"{name} on PCD {2 * r:.2f}", round(2 * r, 4),
-                          feature_ids=[f.id for f in fs]))
-        for i, c in zip(plane, (cx, cy)):
-            if not _on_turning_axis(geo, i, c + lo[i]):
-                out.append(_Draft(f0, "position", f"{name} PCD center {'XYZ'[i]} {c:.2f} from datum", round(c, 4),
-                                  feature_ids=[f.id for f in fs]))
-        return out
-    for k, i in enumerate(plane):
-        coords: list[tuple[float, list[str]]] = []
-        for f, p in zip(fs, pts):
-            v = p[k]
-            if _on_turning_axis(geo, i, v + lo[i]):
-                continue  # on the turning axis: located by the lathe
-            for c in coords:
-                if abs(c[0] - v) <= SAME_MM:
-                    c[1].append(f.id)
-                    break
-            else:
-                coords.append((v, [f.id]))
-        coords.sort(key=lambda c: c[0])
-        vals = [c[0] for c in coords]
-        pitch = _even_pitch(vals)
-        ax = "XYZ"[i]
-        if pitch is not None:
-            out.append(_Draft(f0, "position", f"{name} position {ax} {vals[0]:.2f} from datum", round(vals[0], 4),
-                              feature_ids=coords[0][1]))
-            out.append(_Draft(f0, "position", f"{name} pitch {ax} {len(vals) - 1}X {pitch:.2f}", round(pitch, 4),
-                              feature_ids=[x for c in coords for x in c[1]]))
-            continue
-        for v, ids in coords:
-            out.append(_Draft(f0, "position", f"{name} position {ax} {v:.2f} from datum", round(v, 4),
-                              feature_ids=ids))
+    for fs in units:
+        f0 = fs[0]
+        ai = _axis_index(f0)
+        if f0.kind in HOLE_KINDS and len(fs) >= 3 and ai is not None:
+            plane = [i for i in range(3) if i != ai]
+            pts = [tuple(_xyz(f.location)[i] for i in plane) for f in fs if f.location is not None]
+            circ = _circle(pts) if len(pts) == len(fs) else None  # type: ignore[arg-type]
+            if circ is not None:
+                dia = 2 * circ[1]
+                out.append(_Draft(f0, "position", f"{f0.id}..{fs[-1].id} {len(fs)}X {_label(f0)} PCD {dia:.2f}",
+                                  round(dia, 4), feature_ids=[f.id for f in fs], optional="pcd"))
+        if f0.kind == K.pocket and not (f0.params.get("through") or 0) > 0 and ai is not None:
+            D = _p(f0, "depth")
+            if D:
+                t = geo.bbox.size[ai] - D
+                for f in fs:
+                    out.append(_Draft(f, "height", f"{f.id} pocket floor thickness {t:.2f}", round(t, 4),
+                                      feature_ids=[f.id], optional="thickness"))
+    bores = [f for f in geo.features if f.kind in HOLE_KINDS and f.location is not None and f.axis is not None]
+    bores = sorted(bores, key=lambda f: (-(_p(f, "diameter") or 0), _fnum(f)))[:40]
+    for i, a in enumerate(bores):
+        for b in bores[i + 1:]:
+            ua, ub = _unit_vec(a.axis), _unit_vec(b.axis)
+            if ua is None or ub is None or abs(_dot(ua, ub)) < 0.999:
+                continue
+            d = _line_dist(a, b)
+            if d is None or d < 1.0:
+                continue
+            out.append(_Draft(a, "position", f"{a.id}-{b.id} centre distance {d:.2f}", round(d, 4),
+                              feature_ids=[a.id, b.id], optional="distance"))
     return out
+
+
+_FAMILY = (
+    (("pcd", "bolt circle", "pitch circle"), {"pcd"}),
+    (("distance", "centre", "center", "spacing"), {"distance"}),
+    (("thickness", "floor", "wall"), {"thickness", "outside_size", "height"}),
+    (("depth",), {"depth"}),
+    (("dia", "diameter", "bore", "seat", "hole", "od", "id"), {"hole_diameter", "outside_diameter"}),
+    (("radius",), {"radius"}),
+    (("angle",), {"angle"}),
+    (("width", "length", "size"), {"inside_size", "outside_size", "height"}),
+)
+
+
+def _families(label: str) -> set[str]:
+    """The kind of dimension a requirement names, from its wording (most specific first)."""
+    words = set(label.lower().replace("(", " ").replace(")", " ").replace("-", " ").split())
+    for keys, fam in _FAMILY:
+        if any(k in words or (" " in k and k in label.lower()) for k in keys):
+            return fam
+    return set()
+
+
+def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: list[_Draft]) -> list[_Draft]:
+    """Each print requirement claims the one characteristic it constrains (same value,
+    same kind of dimension) and sets its limits and critical flag; a candidate it claims
+    joins the plan; a requirement that matches no model dimension becomes its own
+    characteristic, flagged."""
+    extra: list[_Draft] = []
+    taken: set[int] = set()
+    for r in reqs:
+        fam = _families(r.feature)
+        best, best_score = None, -1
+        for pool, bonus in ((drafts, 1), (cands, 0)):
+            for d in pool:
+                if id(d) in taken or d.nominal is None or d.unit != r.unit or d.requirement:
+                    continue
+                v = d.nominal
+                if not (abs(v - r.nominal) <= SAME_MM
+                        or (d.char_type == "radius" and abs(2 * v - r.nominal) <= SAME_MM)):
+                    continue
+                kind = d.optional or d.char_type
+                fit = 2 if kind in fam else (1 if not fam else 0)
+                if fit == 0:
+                    continue
+                score = fit * 2 + bonus
+                if score > best_score:
+                    best, best_score = d, score
+        tol = Tolerance(plus=abs(r.plus), minus=abs(r.minus), source=r.source)
+        tag = r.feature + (f" {r.note}" if r.note else "")
+        if best is not None:
+            taken.add(id(best))
+            best.tol, best.requirement, best.critical = tol, r.feature, r.critical
+            best.description += f" [{tag}]"
+            if best.optional:
+                best.optional = None
+                extra.append(best)
+        else:
+            extra.append(_Draft(None, "outside_size" if r.unit == "mm" else "angle", f"{tag} {r.nominal:g}",
+                                r.nominal, unit=r.unit, tol=tol, requirement=r.feature, critical=r.critical,
+                                reasons=["print requirement not located on a model feature; locate and balloon "
+                                         "it on the drawing"]))
+    return extra
 
 
 # ---------------------------------------------------------------- grouping
@@ -309,7 +538,7 @@ def _feature_units(geo: PartGeometry) -> tuple[list[list[Feature]], dict[K, list
     return units, general
 
 
-def _unit_drafts(fs: list[Feature], geo: PartGeometry, csk: set[str]) -> list[_Draft]:
+def _unit_drafts(fs: list[Feature], geo: PartGeometry, csk: set[str], drf: _DRF) -> list[_Draft]:
     f0 = fs[0]
     n = len(fs)
     prefix = f"{n}X " if n > 1 else ""
@@ -320,9 +549,10 @@ def _unit_drafts(fs: list[Feature], geo: PartGeometry, csk: set[str]) -> list[_D
     for d in sizes:
         d.description = f"{head} {prefix}{d.description}"
         d.feature_ids = ids
+        d.count = n if n > 1 else None
         out.append(d)
     if f0.kind in HOLE_KINDS | {K.pocket, K.slot} and f0.id not in csk:
-        out += _location_drafts(fs, geo, f"{head} {prefix}{_label(f0)}")
+        out += _position_drafts(fs, geo, f"{head} {prefix}{_label(f0)}", drf)
     return out
 
 
@@ -339,7 +569,8 @@ def _general_note_drafts(general: dict[K, list[Feature]]) -> list[_Draft]:
         d = _Draft(fs[0], "chamfer" if kind == K.chamfer else "radius",
                    f"{len(fs)}X {what} untoleranced, per general note"
                    + (f" (typ {nominal:g})" if nominal else ""),
-                   nominal if nominal else 0.0, primary=False, default_kind="edge", feature_ids=[f.id for f in fs])
+                   nominal if nominal else 0.0, primary=False, default_kind="edge", feature_ids=[f.id for f in fs],
+                   count=len(fs))
         if not nominal:
             d.reasons.append("edge-break size not read from the geometry; the general note governs")
         out.append(d)
@@ -447,14 +678,16 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
     """Draft the inspection plan. Also writes each characteristic id onto the routing
     operations that make or re-check it (`Operation.inspection_characteristic_ids`)."""
     made_by, last_op = _making_ops(routing)
+    drf = _select_drf(geo, part)
     pmi = _pmi_drafts(geo)
     csk = _countersinks(geo)
     units, general = _feature_units(geo)
     derived: list[_Draft] = []
     for fs in units:
-        derived += _unit_drafts(fs, geo, csk)
+        derived += _unit_drafts(fs, geo, csk, drf)
     derived += _general_note_drafts(general)
     drafts = pmi + _overall(geo) + [d for d in derived if not _covered_by_pmi(d, pmi)]
+    drafts += _apply_requirements(part.requirements, drafts, _candidates(geo, units))
 
     chars: list[Characteristic] = []
     for i, dr in enumerate(drafts, start=1):
@@ -471,7 +704,9 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
             plus, minus, source = abs(f.tolerance.plus), abs(f.tolerance.minus), f.tolerance.source
         else:
             source = "default"
-            if dr.char_type == "profile":
+            if dr.default_kind == "zone":
+                dev = 0.0
+            elif dr.char_type == "profile":
                 dev = 0.25  # default profile/position zone (half-width)
             elif dr.default_kind == "edge":
                 dev = tolerances.edge(nominal)
@@ -482,11 +717,15 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
             else:
                 dev = tolerances.linear(nominal)
             plus = minus = dev
+            if dr.default_kind == "zone":  # true position: total zone, nothing below zero
+                plus, minus = 2 * tolerances.linear(dr.ref_size or 50.0), 0.0
         if source not in CONFIRMED_SOURCES:
             reasons.append("default general tolerance; engineer must confirm")
         band = plus + minus
         half = band / 2.0
         critical = (source in CONFIRMED_SOURCES and dr.char_type != "thread" and half <= CRITICAL_HALF_BAND_MM + 1e-12)
+        if dr.critical is not None:
+            critical = dr.critical or critical  # a print requirement's critical flag is kept
         gauge, why = gauges.select(dr.char_type, nominal, band if dr.char_type != "thread" else 1.0)
         if why:
             reasons.append(why)
@@ -519,10 +758,14 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
             confidence=Confidence(score=score, ready=ready, reasons=reasons,
                                   estimates={"band": round(band, 4)}),
             feature_ids=fids, source=source,  # type: ignore[arg-type]
+            count=dr.count,
+            kind=dr.char_type, zone=dr.zone, datum_refs=list(dr.datum_refs),  # type: ignore[arg-type]
+            basic=list(dr.basic), requirement=dr.requirement,
         ))
 
     _link_routing(routing, chars)
-    return InspectionPlan(part_number=part.part_number, revision=part.revision, characteristics=chars)
+    return InspectionPlan(part_number=part.part_number, revision=part.revision, characteristics=chars,
+                          datums=drf.datums)
 
 
 def _covers(c: Characteristic) -> list[str]:
@@ -547,10 +790,18 @@ def _link_routing(routing: Routing, chars: list[Characteristic]) -> None:
                 by_seq[s].inspection_characteristic_ids.append(c.id)
 
 
-def coverage_gaps(geo: PartGeometry, plan: InspectionPlan) -> list[str]:
+def coverage_gaps(geo: PartGeometry, plan: InspectionPlan, part: PartInput | None = None) -> list[str]:
     """Every toleranced feature (and every dimensional feature) has a characteristic,
-    and an explicit tolerance is carried onto one of them."""
+    an explicit tolerance is carried onto one of them, and every print requirement is
+    carried by a characteristic with its limits and critical flag."""
     gaps = []
+    for r in (part.requirements if part is not None else []):
+        cs = [c for c in plan.characteristics if c.requirement == r.feature]
+        if not cs:
+            gaps.append(f"requirement '{r.feature}' has no characteristic")
+        elif not any(abs(c.plus - abs(r.plus)) < 1e-9 and abs(c.minus - abs(r.minus)) < 1e-9
+                     and (c.critical or not r.critical) for c in cs):
+            gaps.append(f"requirement '{r.feature}' limits or critical flag not carried")
     by_feat: dict[str, list[Characteristic]] = {}
     for c in plan.characteristics:
         for fid in _covers(c):

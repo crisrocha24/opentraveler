@@ -7,7 +7,7 @@ from test_routing_parts import bracket, compound_block, pmi, shaft, sheet_bracke
 
 from mfgr.inspection import coverage_gaps, draft_plan
 from mfgr.inspection import gauges, tolerances
-from mfgr.model import BBox, Feature, FeatureKind, PmiAnnotation, Routing
+from mfgr.model import BBox, Feature, FeatureKind, PmiAnnotation, Requirement, Routing
 from mfgr.routing import draft_routing
 from mfgr.routing.shop import demo_shop
 
@@ -52,13 +52,18 @@ def test_bracket_characteristics():
     overall = [c for c in plan.characteristics if c.feature_id is None]
     assert [c.nominal for c in overall] == [100.0, 60.0, 20.0]
     assert [c.id for c in overall] == ["C001", "C002", "C003"]
-    # hole: diameter + two positions in the plane normal to its axis
+    # DRF: A = the top face, B = the toleranced bore F003, C = the bore F002 that clocks it
+    assert [(d.letter, d.feature_id) for d in plan.datums] == [("A", "F001"), ("B", "F003"), ("C", "F002")]
+    assert not any("true position" in c.description for c in chars_of(plan, "F003"))  # B is the origin
+    # hole: diameter + one true position to the DRF (C is located to A | B only)
     f2 = chars_of(plan, "F002")
-    assert [c.nominal for c in f2] == [6.6, 10.0, 10.0]
-    assert "dia" in f2[0].description and "position X" in f2[1].description and "position Y" in f2[2].description
-    # side hole (axis X) is located in Y and Z
+    assert [c.nominal for c in f2] == [6.6, 0.0]
+    assert "dia" in f2[0].description and "true position" in f2[1].description
+    assert f2[1].datum_refs == ["A", "B"] and f2[1].zone == "diameter" and f2[1].minus == 0
+    assert [(b.x, b.y) for b in f2[1].basic] == [(-80.0, 0.0)]  # basic dims from B's axis
+    # side hole (axis X): true position to A | B | C, basic location from the origin
     f6 = chars_of(plan, "F006")
-    assert "position Y" in f6[1].description and "position Z" in f6[2].description
+    assert f6[1].datum_refs == ["A", "B", "C"] and f6[1].basic[0].z == -10.0
     # blind hole has a depth
     assert any("depth" in c.description and c.nominal == 10 for c in chars_of(plan, "F007"))
     # thread is an attribute check with a thread gauge
@@ -191,8 +196,10 @@ def test_compound_axis_hole_gets_true_position():
 
 def test_rotational_center_hole_has_no_radial_position():
     part, geo, r, plan = plan_for(shaft)
+    assert [d.letter for d in plan.datums] == ["A", "B"] and plan.datums[0].kind == "axis"
     assert not any("position" in c.description for c in chars_of(plan, "F004"))
-    assert any("position X" in c.description for c in chars_of(plan, "F005"))  # cross hole along the axis
+    cross = [c for c in chars_of(plan, "F005") if "true position" in c.description]
+    assert len(cross) == 1 and cross[0].datum_refs == ["A", "B"]
 
 
 def _with(geo, *feats):
@@ -211,9 +218,10 @@ def test_hole_pattern_is_one_size_characteristic():
     plan = _plan(part, _with(geo, *holes))
     size = [c for c in plan.characteristics if "4X hole dia 4.50" in c.description]
     assert len(size) == 1 and size[0].feature_ids == ["F10", "F11", "F12", "F13"]
-    pos = [c for c in plan.characteristics if "4X through hole position" in c.description]
-    # each distinct coordinate once: X 20 / 80, Y 15 / 45 (not 8 positions)
-    assert sorted(c.nominal for c in pos) == [15.0, 20.0, 45.0, 80.0]
+    assert size[0].count == 4
+    pos = [c for c in plan.characteristics if "4X through hole true position" in c.description]
+    # one true position for the pattern, four basic locations (not 8 coordinate checks)
+    assert len(pos) == 1 and len(pos[0].basic) == 4 and pos[0].count == 4
     assert coverage_gaps(_with(geo, *holes), plan) == []
 
 
@@ -224,8 +232,12 @@ def test_bolt_circle_gets_a_pcd():
                      location=v(50 + 15 * m.cos(m.radians(a)), 30 + 15 * m.sin(m.radians(a)), 20))
              for i, a in enumerate((0, 90, 180, 270))]
     plan = _plan(part, _with(geo, *holes))
+    assert not any("PCD" in c.description for c in plan.characteristics)  # basic unless the print tolerances it
+    part = part.model_copy(update={"requirements": [Requirement(feature="Bolt circle PCD", nominal=30.0, plus=0.1,
+                                                                minus=0.1)]})
+    plan = _plan(part, _with(geo, *holes))
     pcd = [c for c in plan.characteristics if "PCD 30.00" in c.description]
-    assert len(pcd) == 1 and pcd[0].nominal == 30.0
+    assert len(pcd) == 1 and pcd[0].nominal == 30.0 and pcd[0].plus == 0.1 and pcd[0].source == "engineer"
 
 
 def test_untoleranced_edge_breaks_go_to_the_general_note():
@@ -279,3 +291,31 @@ def test_bushing_overall_length_is_along_the_axis():
     plan = _plan(part, geo)
     over = {c.description.split()[1]: c.nominal for c in plan.characteristics if c.description.startswith("Overall")}
     assert over == {"length": 20.0, "dia": 60.0}
+
+
+def test_print_requirements_drive_the_plan():
+    part, geo = bracket()
+    reqs = [Requirement(feature="Bore dia", nominal=6.6, plus=0.015, minus=0.0, critical=True, note="H7"),
+            Requirement(feature="Bore-to-bore centre distance", nominal=80.0, plus=0.02, minus=0.02, critical=True),
+            Requirement(feature="Pocket depth", nominal=8.0, plus=0.05, minus=0.0),
+            Requirement(feature="Pocket floor thickness", nominal=12.0, plus=0.1, minus=0.1),
+            Requirement(feature="Mystery slot", nominal=77.7, plus=0.1, minus=0.1)]
+    part = part.model_copy(update={"requirements": reqs})
+    plan = _plan(part, geo)
+    by = {c.requirement: c for c in plan.characteristics if c.requirement}
+    assert set(by) == {r.feature for r in reqs}
+    bore = by["Bore dia"]
+    assert (bore.plus, bore.minus, bore.critical, bore.source) == (0.015, 0.0, True, "engineer")
+    assert "hole dia" in bore.description and "H7" in bore.description and bore.sampling.kind == "all"
+    dist = by["Bore-to-bore centre distance"]
+    assert dist.nominal == 80.0 and set(dist.feature_ids) == {"F002", "F003"} and dist.critical
+    assert by["Pocket depth"].feature_id == "F005" and "depth" in by["Pocket depth"].description
+    assert by["Pocket floor thickness"].nominal == 12.0
+    lost = by["Mystery slot"]
+    assert not lost.confidence.ready and any("not located" in x for x in lost.confidence.reasons)
+    assert coverage_gaps(geo, plan, part) == []
+    # a plan that lost a requirement's limits is a gap
+    worse = plan.model_copy(update={"characteristics": [
+        c.model_copy(update={"plus": 0.15, "minus": 0.15}) if c.requirement == "Bore dia" else c
+        for c in plan.characteristics]})
+    assert any("Bore dia" in g for g in coverage_gaps(geo, worse, part))

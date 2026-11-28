@@ -28,6 +28,7 @@ from mfgr.model import (
     InspectionPlan,
     PartGeometry,
     PartInput,
+    Requirement,
     Routing,
     ShopConfig,
 )
@@ -83,6 +84,19 @@ def _draft_drawing(part: PartInput, step_path: str, geo: PartGeometry,
     from mfgr.drawing import draft_drawing
 
     return draft_drawing(part, step_path, geo, plan, out_dir)
+
+
+def part_from_meta(meta: dict, step_path: str) -> PartInput:
+    """A part meta file (examples/hero/*.meta.json shape) as the PartInput: its print
+    tolerances become `requirements`, its notes `notes`."""
+    reqs = [Requirement(feature=t["feature"], nominal=float(t["nominal"]), plus=float(t.get("plus", 0.0)),
+                        minus=float(t.get("minus", 0.0)), unit=t.get("unit", "mm"), critical=bool(t.get("critical")),
+                        note=t.get("note"))
+            for t in meta.get("tolerances", []) if t.get("nominal") is not None]
+    return PartInput(part_number=meta["part_number"], revision=meta.get("revision", "A"),
+                     description=meta.get("description", ""), material=meta.get("material"),
+                     quantity=meta.get("quantity"), finish=meta.get("finish"), step_path=str(step_path),
+                     requirements=reqs, notes=[str(n) for n in meta.get("notes", [])])
 
 
 def load_shop() -> ShopConfig:
