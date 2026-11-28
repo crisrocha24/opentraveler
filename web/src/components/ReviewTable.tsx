@@ -19,6 +19,8 @@ export interface ColSpec<T> {
   render: (row: T) => ReactNode;
   edit?: Editor;
   title?: string;
+  /** unit shown after the header in lighter text */
+  unit?: string;
 }
 
 type Values = Record<string, unknown>;
@@ -71,6 +73,8 @@ export function ReviewTable<T>(props: {
   detail: (row: T) => ReactNode | null;
   expanded: Set<string>;
   empty?: string;
+  hoveredKey?: string | null;
+  onHover?: (key: string | null) => void;
 }) {
   const { columns, editingKey } = props;
   const [edit, setEdit] = useState<{ key: string | null; vals: Values }>({ key: null, vals: {} });
@@ -130,7 +134,7 @@ export function ReviewTable<T>(props: {
 
   const defs = useMemo<ColumnDef<T>[]>(() => columns.map((c) => ({
     id: c.id,
-    header: c.header,
+    header: () => <>{c.header}{c.unit && <span className="unit">{c.unit}</span>}</>,
     size: c.width,
     cell: (info) => c.render(info.row.original),
   })), [columns]);
@@ -190,7 +194,9 @@ export function ReviewTable<T>(props: {
             <Fragment key={key}>
               <tr
                 data-key={key}
-                className={["clickable", sel && "selected", props.flagged(r) && "flagged"].filter(Boolean).join(" ")}
+                className={["clickable", sel && "selected", key === props.hoveredKey && "hovered", props.flagged(r) && "flagged"].filter(Boolean).join(" ")}
+                onMouseEnter={() => props.onHover?.(key)}
+                onMouseLeave={() => props.onHover?.(null)}
                 onClick={() => props.onSelect(key)}
               >
                 {row.getVisibleCells().map((cell, i) => {

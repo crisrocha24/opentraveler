@@ -147,16 +147,11 @@ export function normalizeJob(id: string, x: Record<string, unknown>): JobState {
   const result = (x.result ?? null) as ReleaseResult | null;
   const error = (x.error as string | undefined) ?? (result && !result.ok ? result.error ?? "Release failed" : null);
   const final = result && !result.ok ? "failed" : state;
-  let step = Number(x.step ?? x.progress ?? 0);
-  let total = Number(x.total ?? x.steps ?? 0);
-  let label = String(x.message ?? x.label ?? "");
-  let steps: string[] | null = Array.isArray(x.step_labels) ? (x.step_labels as string[]) : null;
-  if (!total) {
-    steps = ["Queued", "Writing to Carbon and reading back", "Compared with draft"];
-    total = steps.length;
-    step = final === "queued" ? 1 : final === "running" ? 2 : 3;
-    label = steps[step - 1];
-  }
+  // GET /jobs/{id} currently reports state only; step/total/step_labels are used when present
+  const step = Number(x.step ?? x.progress ?? 0);
+  const total = Number(x.total ?? 0);
+  const label = String(x.message ?? x.label ?? final);
+  const steps = Array.isArray(x.step_labels) ? (x.step_labels as string[]) : null;
   return { id, state: final, step, total, label, steps, result, error: error ?? null };
 }
 

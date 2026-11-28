@@ -35,19 +35,11 @@ for (const d of [sampleDraft(), ...otherDrafts()]) {
   if (d.status === "released") log(d.id, "system", "released", "status", "releasing", "released", d.approved_at ?? now());
 }
 
-const RELEASE_STEPS = [
-  "Create item",
-  "Create make method",
-  "Create operations",
-  "Create inspection plan",
-  "Attach drawing",
-  "Read back from Carbon",
-  "Compare with draft",
-];
+const RELEASE_STEPS = ["Part", "Make method", "Operations", "Inspection plan", "Activate", "Read-back"];
 
 interface MockJob { draftId: string; started: number }
 const jobs = new Map<string, MockJob>();
-const STEP_MS = 650;
+const STEP_MS = 520;
 
 function err(status: number, msg: string): Error {
   return new Error(`${status}: ${msg}`);

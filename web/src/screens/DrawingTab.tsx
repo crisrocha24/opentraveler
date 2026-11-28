@@ -38,6 +38,8 @@ const SHEET_W = 1200; // css px at zoom 1
 export function DrawingTab(props: {
   draft: Draft;
   selectedCharId: string | null;
+  hoverCharIds?: string[];
+  onHoverChar?: (id: string | null) => void;
   onSelectChar: (id: string) => void;
 }) {
   const { draft } = props;
@@ -57,6 +59,8 @@ export function DrawingTab(props: {
     return m;
   }, [draft.drawing.dimensions]);
   const charToBalloon = useMemo(() => new Map([...balloonToChar].map(([b, c]) => [c, b])), [balloonToChar]);
+  const charOf = (g: Element) => g.getAttribute("data-characteristic-id") ?? balloonToChar.get(g.getAttribute("data-balloon") ?? "") ?? null;
+  const hovKey = (props.hoverCharIds ?? []).join(",");
 
   useEffect(() => {
     let cancelled = false;
@@ -94,12 +98,14 @@ export function DrawingTab(props: {
   useEffect(() => {
     if (state !== "ready" || !sheet.current) return;
     const flagged = new Set(draft.inspection.characteristics.filter((c) => !c.confidence.ready).map((c) => c.id));
+    const hov = new Set(props.hoverCharIds ?? []);
     sheet.current.querySelectorAll<SVGGElement>("[data-balloon]").forEach((g) => {
       const cid = g.getAttribute("data-characteristic-id") ?? balloonToChar.get(g.getAttribute("data-balloon") ?? "");
       g.classList.toggle("sel", !!cid && cid === props.selectedCharId);
       g.classList.toggle("flag", !!cid && flagged.has(cid));
+      g.classList.toggle("hov", !!cid && hov.has(cid));
     });
-  }, [state, props.selectedCharId, draft.inspection.characteristics, balloonToChar]);
+  }, [state, props.selectedCharId, draft.inspection.characteristics, balloonToChar, hovKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // wheel zoom around the cursor (non-passive so the page does not scroll)
   useEffect(() => {
@@ -163,6 +169,8 @@ export function DrawingTab(props: {
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
+          onPointerOver={(e) => { const g = (e.target as Element).closest?.("[data-balloon]"); if (g) props.onHoverChar?.(charOf(g)); }}
+          onPointerOut={(e) => { if ((e.target as Element).closest?.("[data-balloon]")) props.onHoverChar?.(null); }}
           onDoubleClick={(e) => { if (!(e.target as Element).closest("[data-balloon]")) fit(); }}
         >
           <div

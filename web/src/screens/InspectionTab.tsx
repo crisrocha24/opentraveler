@@ -18,6 +18,8 @@ export function InspectionTab(props: {
   onToggleExpand: (key: string) => void;
   onPatch: (id: string, patch: CharacteristicPatch) => Promise<void>;
   onAccept: (key: string) => void;
+  hoveredKey: string | null;
+  onHover: (key: string | null) => void;
   locked: boolean;
 }) {
   const { draft, expanded, onToggleExpand, locked } = props;
@@ -47,16 +49,16 @@ export function InspectionTab(props: {
       edit: locked ? undefined : { type: "text" },
     },
     {
-      id: "nominal", header: "Nominal", align: "r", width: 76, get: (c) => c.nominal,
+      id: "nominal", header: "Nominal", unit: "mm", align: "r", width: 96, get: (c) => c.nominal,
       render: (c) => <span className="num">{fmt(c.nominal, c.unit === "deg" ? 1 : 2)}{c.unit === "deg" ? "°" : ""}</span>,
       edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "plus", header: "+", align: "r", width: 58, title: "Upper tolerance", get: (c) => c.plus,
+      id: "plus", header: "+", align: "r", width: 60, title: "Upper tolerance", get: (c) => c.plus,
       render: (c) => <span className="num">{fmt(c.plus, 3).replace(/0$/, "")}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "minus", header: "−", align: "r", width: 58, title: "Lower tolerance (positive number, applied as nominal − minus)", get: (c) => c.minus,
+      id: "minus", header: "−", align: "r", width: 60, title: "Lower tolerance (positive number, applied as nominal − minus)", get: (c) => c.minus,
       render: (c) => <span className="num" title={fmtTol(c.plus, c.minus, 3)}>{fmt(c.minus, 3).replace(/0$/, "")}</span>,
       edit: locked ? undefined : { type: "number" },
     },
@@ -97,11 +99,13 @@ export function InspectionTab(props: {
           }}
           flagged={(c) => !c.confidence.ready}
           expanded={expanded}
+          hoveredKey={props.hoveredKey}
+          onHover={props.onHover}
           empty="No characteristics."
           detail={(c) => (
             <div className="detail-grid">
               {!c.confidence.ready && c.confidence.reasons.length > 0 && (
-                <div>
+                <div className="grow">
                   <div className="muted" style={{ marginBottom: 2 }}>Flagged because</div>
                   <ul className="reasons">{c.confidence.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
                 </div>

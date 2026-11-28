@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { Draft, Operation, OperationPatch } from "../types";
-import { ConfidenceChip, Estimates } from "../components/Chips";
+import { ConfidenceChip, Estimates, RangeBar } from "../components/Chips";
 import { ReviewTable, type ColSpec } from "../components/ReviewTable";
 import { fmtMin } from "../format";
 
@@ -16,6 +16,8 @@ export function RoutingTab(props: {
   onToggleExpand: (key: string) => void;
   onPatch: (seq: number, patch: OperationPatch) => Promise<void>;
   onAccept: (key: string) => void;
+  hoveredKey: string | null;
+  onHover: (key: string | null) => void;
   locked: boolean;
 }) {
   const { draft, expanded, onToggleExpand, locked } = props;
@@ -32,20 +34,23 @@ export function RoutingTab(props: {
     },
     { id: "description", header: "Description", get: (o) => o.description, render: (o) => o.description, edit: locked ? undefined : { type: "text" } },
     {
-      id: "setup_min", header: "Setup", align: "r", width: 66, title: "Setup, min", get: (o) => o.setup_min,
+      id: "setup_min", header: "Setup", unit: "min", align: "r", width: 78, title: "Setup, min", get: (o) => o.setup_min,
       render: (o) => <span className="num">{fmtMin(o.setup_min)}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "run_min_per_part", header: "Run", align: "r", width: 62, title: "Labor run per part, min", get: (o) => o.run_min_per_part,
+      id: "run_min_per_part", header: "Run", unit: "min", align: "r", width: 72, title: "Labor run per part, min", get: (o) => o.run_min_per_part,
       render: (o) => <span className="num">{fmtMin(o.run_min_per_part)}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "machine_min_per_part", header: "Machine", align: "r", width: 72, title: "Machine time per part, min", get: (o) => o.machine_min_per_part,
+      id: "machine_min_per_part", header: "Machine", unit: "min", align: "r", width: 92, title: "Machine time per part, min", get: (o) => o.machine_min_per_part,
       render: (o) => <span className="num">{fmtMin(o.machine_min_per_part)}</span>, edit: locked ? undefined : { type: "number" },
     },
     {
-      id: "estimates", header: "Estimates (min)", width: 190, title: "Independent machine-time estimates: physics, shop history, nearest past part",
-      get: (o) => o.confidence.estimates, render: (o) => <Estimates e={o.confidence.estimates} />,
+      id: "estimates", header: "Estimates", unit: "min", width: 214, title: "Independent machine-time estimates: physics, shop history, nearest past part",
+      get: (o) => o.confidence.estimates,
+      render: (o) => (o.confidence.ready
+        ? <Estimates e={o.confidence.estimates} />
+        : <RangeBar e={o.confidence.estimates} value={o.machine_min_per_part > 0 ? o.machine_min_per_part : o.run_min_per_part} />),
     },
     {
       id: "conf", header: "Status", width: 92, get: (o) => o.confidence.ready,
@@ -69,11 +74,13 @@ export function RoutingTab(props: {
           onCommit={(o, patch) => props.onPatch(o.seq, patch as OperationPatch)}
           flagged={(o) => !o.confidence.ready}
           expanded={expanded}
+          hoveredKey={props.hoveredKey}
+          onHover={props.onHover}
           empty="No operations."
           detail={(o) => (
             <div className="detail-grid">
               {!o.confidence.ready && o.confidence.reasons.length > 0 && (
-                <div>
+                <div className="grow">
                   <div className="muted" style={{ marginBottom: 2 }}>Flagged because</div>
                   <ul className="reasons">{o.confidence.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
                 </div>

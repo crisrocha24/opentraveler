@@ -12,6 +12,8 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
     ["Enter", "Edit the selected line (Enter again saves)"],
     ["Esc", "Cancel edit, clear selection, close dialog"],
     ["a", "Accept the selected flagged line"],
+    ["s", "Setup view: the part as it sits for each machining setup"],
+    ["← / →", "Previous / next setup (in setup view)"],
     ["1 – 5", "Routing, Inspection, Drawing, Questions, History"],
     ["?", "This list"],
   ];
@@ -24,7 +26,7 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
           ))}
         </tbody>
       </table>
-      <p className="muted" style={{ marginBottom: 0 }}>Double-click a cell to edit that row. Click a balloon on the drawing to select its characteristic.</p>
+      <p className="muted" style={{ marginBottom: 0 }}>Double-click a cell to edit that row. Hover a row, a face or a balloon to see the linked items; click to select.</p>
     </Dialog>
   );
 }
@@ -101,14 +103,19 @@ export function ApproveDialog(props: {
   );
 }
 
-const POLL_MS = 500;
+const POLL_MS = 400;
+
+/** What a release does, in order. The job API may report its own step labels. */
+export const RELEASE_STEPS = ["Part", "Make method", "Operations", "Inspection plan", "Activate", "Read-back"];
+
+/** VITE_CARBON_ITEM_URL, e.g. "https://carbon.example.com/x/part/{id}"; no link when unset. */
+const CARBON_ITEM_URL = (import.meta.env.VITE_CARBON_ITEM_URL as string | undefined) ?? "";
 
 export function ReleaseDialog(props: { draft: Draft; onClose: () => void; onDone: () => void }) {
   const { draft } = props;
   const [job, setJob] = useState<JobState | null>(null);
   const [started, setStarted] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const labels = useRef<string[]>([]);
   const onDone = useRef(props.onDone);
   onDone.current = props.onDone;
 
@@ -130,74 +137,84 @@ export function ReleaseDialog(props: { draft: Draft; onClose: () => void; onDone
   useEffect(() => {
     if (!jobId || !running) return;
     let stop = false;
+    let t = 0;
     const tick = async () => {
       try {
         const j = await (await api()).getJob(jobId);
         if (stop) return;
-        if (j.step > 0 && j.label) labels.current[j.step - 1] = j.label;
         setJob(j);
         if (j.state === "done" || j.state === "failed") onDone.current();
-        else setTimeout(tick, POLL_MS);
+        else t = window.setTimeout(tick, POLL_MS);
       } catch (e) {
-        if (!stop) { setErr(String((e as Error).message ?? e)); setTimeout(tick, POLL_MS * 4); }
+        if (!stop) { setErr(String((e as Error).message ?? e)); t = window.setTimeout(tick, POLL_MS * 4); }
       }
     };
-    const t = setTimeout(tick, POLL_MS / 2);
+    t = window.setTimeout(tick, POLL_MS / 2);
     return () => { stop = true; clearTimeout(t); };
   }, [jobId, running]);
 
   const r = job?.result;
-  const pct = job && job.total ? Math.round((job.step / job.total) * 100) : 0;
   const done = job?.state === "done" && (!r || r.ok);
   const failed = job?.state === "failed";
+  // step labels: from the job when it reports them, else the fixed release order
+  const labels = job?.steps && job.steps.length === job.total ? job.steps : RELEASE_STEPS;
+  const known = !!job?.steps && job.steps.length === job.total; // the job reports which step it is on
+  const cur = known ? job!.step - 1 : -1;
+  const link = done && r?.carbon_item_id && CARBON_ITEM_URL ? CARBON_ITEM_URL.replace("{id}", encodeURIComponent(r.carbon_item_id)) : null;
 
   return (
     <Dialog
-      title={done ? "Released to Carbon" : failed ? "Release failed" : "Release to Carbon"}
+      title={done ? "Released to Carbon" : failed ? "Release failed" : started ? "Releasing to Carbon" : "Release to Carbon"}
       onClose={props.onClose}
       footer={!started
         ? <><button className="btn" onClick={props.onClose}>Cancel</button><button className="btn primary" onClick={start}>Release</button></>
-        : <button className="btn" onClick={props.onClose}>{done || failed ? "Close" : "Hide"}</button>}
+        : <>
+          {link && <a className="btn" href={link} target="_blank" rel="noreferrer">Open in Carbon</a>}
+          <button className="btn" onClick={props.onClose}>{done || failed ? "Close" : "Hide"}</button>
+        </>}
     >
       {err && <div className="err-box">{err}</div>}
       {!started && (
         <p style={{ marginTop: 0 }}>
-          Writes {draft.part.part_number} rev {draft.part.revision} to Carbon: item, make method,
-          {" "}{draft.routing.operations.length} operations and an inspection plan with {draft.inspection.characteristics.length} characteristics.
-          The result is read back and compared with the draft.
+          Writes {draft.part.part_number} rev {draft.part.revision} to Carbon: part, make method,
+          {" "}{draft.routing.operations.length} operations and an inspection plan with {draft.inspection.characteristics.length} characteristics,
+          then reads it back and compares it with the approved draft.
         </p>
       )}
       {job && (
         <>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <span>{done ? "Done" : failed ? "Stopped" : job.label || "Starting"}</span>
-            {job.total > 0 && <span className="num">step {job.step} of {job.total}</span>}
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }} className="muted">
+            <span>{done ? "Complete" : failed ? "Stopped" : known ? labels[cur] : job.state === "queued" ? "Queued" : "Writing to Carbon"}</span>
+            {known && <span className="num">step {Math.min(job.step, job.total)} of {job.total}</span>}
           </div>
-          <div className="bar"><div style={{ width: `${done ? 100 : pct}%`, background: failed ? "var(--err)" : undefined }} /></div>
-          {job.total > 0 && (
-            <ul className="steps">
-              {Array.from({ length: job.total }, (_, i) => {
-                const st = done || i < job.step - 1 ? "done" : i === job.step - 1 && !failed ? "cur" : "";
-                return (
-                  <li key={i} className={st}>
-                    <span className="mark">{st === "done" ? "✓" : st === "cur" ? "›" : "·"}</span>
-                    {job.steps?.[i] ?? labels.current[i] ?? `Step ${i + 1}`}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          <ul className="steps">
+            {labels.map((label, i) => {
+              const st = done ? "done"
+                : failed ? (known && i < cur ? "done" : known && i === cur ? "fail" : "")
+                  : known ? (i < cur ? "done" : i === cur ? "cur" : "") : "";
+              return (
+                <li key={label} className={st}>
+                  <span className="mark">{st === "done" ? "✓" : st === "fail" ? "!" : ""}</span>
+                  {label}
+                  {i === 2 && <span className="faint num">{draft.routing.operations.length}</span>}
+                  {i === 3 && <span className="faint num">{draft.inspection.characteristics.length}</span>}
+                </li>
+              );
+            })}
+          </ul>
+          {!known && running && <div className="bar"><div style={{ width: job.state === "queued" ? "8%" : "55%" }} /></div>}
         </>
       )}
       {failed && <div className="err-box" style={{ marginTop: 10 }}>{job?.error ?? r?.error ?? "Release failed"}</div>}
+      {done && <div className="released-head">✓ Released to Carbon</div>}
       {r && (
         <dl className="ids">
-          <dt>Item</dt><dd>{r.carbon_item_id ?? "—"}</dd>
+          <dt>Part</dt><dd>{r.carbon_item_id ?? "—"}</dd>
           <dt>Make method</dt><dd>{r.carbon_make_method_id ?? "—"}</dd>
           <dt>Operations</dt><dd>{r.carbon_operation_ids.length ? r.carbon_operation_ids.join(", ") : "—"}</dd>
           <dt>Inspection plan</dt><dd>{r.carbon_inspection_plan_id ?? "—"}</dd>
           <dt>API calls</dt><dd>{r.calls}</dd>
-          <dt>Read-back</dt><dd style={{ fontFamily: "inherit" }}>{r.readback_diff.length === 0 ? "Matches draft" : (
+          <dt>Read-back</dt><dd style={{ fontFamily: "inherit" }}>{r.readback_diff.length === 0 ? "Matches the draft" : (
             <ul className="reasons" style={{ color: "var(--err)" }}>{r.readback_diff.map((x, i) => <li key={i}>{x}</li>)}</ul>
           )}</dd>
         </dl>

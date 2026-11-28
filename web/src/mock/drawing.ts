@@ -43,7 +43,7 @@ export function sampleSvg(d: Draft): string {
   // Front view (X right, Z up)
   const fx = tx, fz = (z: number) => 240 - z * S;
   // Right view (looking from +X: Y right-to-left becomes left-to-right, Z up)
-  const rx = (y: number) => 300 + y * S, rz = fz;
+  const rx = (y: number) => 262 + y * S, rz = fz;
 
   const L = `stroke="${INK}" stroke-width="0.5" fill="none"`;
   const H = `stroke="${INK}" stroke-width="0.25" stroke-dasharray="2 1" fill="none"`;

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DraftPending, api, fileName } from "../api";
-import type { CharacteristicPatch, Draft, OperationPatch } from "../types";
+import type { CharacteristicPatch, Draft, OperationPatch, Vec3 } from "../types";
 import { countFlags, facesFor, flaggedLines, lineKey, type LineRef } from "../flags";
 import { Viewer } from "../components/Viewer";
 import { StatusChip } from "../components/Chips";
@@ -21,6 +21,40 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "questions", label: "Questions" },
   { id: "history", label: "History" },
 ];
+
+function axisName(a: Vec3): string {
+  const comps: [string, number][] = [["X", a.x], ["Y", a.y], ["Z", a.z]];
+  const [n, v] = comps.reduce((best, c) => (Math.abs(c[1]) > Math.abs(best[1]) ? c : best));
+  return `${v < 0 ? "−" : "+"}${n}`;
+}
+
+/** Flag count that counts down (or up) to its new value and pulses on change. */
+function FlagCounter(props: { n: number }) {
+  const [shown, setShown] = useState(props.n);
+  const [pulse, setPulse] = useState(false);
+  const from = useRef(props.n);
+  useEffect(() => {
+    if (props.n === from.current) return;
+    const a = from.current, b = props.n, t0 = performance.now(), ms = 320;
+    from.current = b;
+    setPulse(false);
+    requestAnimationFrame(() => setPulse(true));
+    let raf = 0;
+    const tick = (t: number) => {
+      const k = Math.min(1, (t - t0) / ms);
+      setShown(Math.round(a + (b - a) * k));
+      if (k < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [props.n]);
+  return (
+    <span className={`flagcount ${props.n ? "has" : "none"}${pulse ? " pulse" : ""}`} title="Flagged lines (routing + inspection + drawing)"
+      onAnimationEnd={() => setPulse(false)}>
+      {props.n || shown ? <><span className="n">{shown}</span> flagged</> : "No flags"}
+    </span>
+  );
+}
 
 function parseKey(k: string | null): LineRef | null {
   if (!k) return null;
@@ -64,6 +98,30 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const flagged = useMemo(() => (draft ? flaggedLines(draft) : []), [draft]);
   const sel = parseKey(selected);
   const faces = useMemo(() => (draft ? facesFor(draft, sel) : []), [draft, selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [hovered, setHovered] = useState<string | null>(null);
+  const hoverFaces = useMemo(() => (draft ? facesFor(draft, parseKey(hovered)) : []), [draft, hovered]);
+  const [setupMode, setSetupMode] = useState(false);
+  const [setupIdx, setSetupIdx] = useState(0);
+  /** Machining setups: operations whose features carry an approach axis. */
+  const setups = useMemo(() => {
+    if (!draft) return [];
+    const byId = new Map(draft.geometry.features.map((f) => [f.id, f]));
+    return draft.routing.operations.flatMap((op) => {
+      const axis = op.feature_ids.map((f) => byId.get(f)?.axis).find((a) => a);
+      return axis ? [{ op, axis }] : [];
+    });
+  }, [draft]);
+  const stepSetup = useCallback((d: -1 | 0 | 1) => {
+    if (!setups.length) return;
+    setSetupIdx((i) => {
+      const n = d === 0 ? Math.min(i, setups.length - 1) : (i + d + setups.length) % setups.length;
+      const key = `op:${setups[n].op.seq}`;
+      setSelected(key);
+      setTab("routing");
+      return n;
+    });
+  }, [setups]);
+
   // The API lets an approved draft be edited (the approval is revoked); a draft
   // being released, or already released, is frozen here.
   const locked = !draft || ["releasing", "released"].includes(draft.status);
@@ -144,7 +202,10 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           } else return;
           break;
         case "a": if (selected) void accept(selected); else return; break;
-        case "Escape": if (selected) setSelected(null); else return; break;
+        case "s": if (setups.length) { setSetupMode((m) => !m); stepSetup(0); } else return; break;
+        case "ArrowLeft": if (setupMode) stepSetup(-1); else return; break;
+        case "ArrowRight": if (setupMode) stepSetup(1); else return; break;
+        case "Escape": if (setupMode) setSetupMode(false); else if (selected) setSelected(null); else return; break;
         case "?": setDialog("keys"); break;
         case "1": case "2": case "3": case "4": case "5": setTab(TABS[Number(e.key) - 1].id); break;
         default: return;
@@ -153,7 +214,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [draft, flagged, selected, tab, locked, goto, accept]);
+  }, [draft, flagged, selected, tab, locked, goto, accept, setups, setupMode, stepSetup]);
 
   if (loadErr) return <div className="page"><div className="err-box">Could not load draft {id}: {loadErr}</div><a href="#/">Back to parts</a></div>;
   if (pending) {
@@ -191,16 +252,25 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
     return `${c.id} ${c.description} · ${f ? `${f.id} ${f.kind}` : "no feature"}${faces.length ? ` · ${faces.length} faces` : ""}`;
   })();
 
-  const onPickFace = (face: number) => {
+  /** The line a face belongs to, preferring the table that is showing. */
+  const lineForFace = (face: number): LineRef | null => {
     const feat = draft.geometry.features.find((f) => f.face_ids.includes(face));
-    if (!feat) return;
+    if (!feat) return null;
     if (tab === "inspection" || tab === "drawing") {
       const c = draft.inspection.characteristics.find((x) => x.feature_id === feat.id);
-      if (c) { goto({ kind: "char", id: c.id }); return; }
+      if (c) return { kind: "char", id: c.id };
     }
     const o = draft.routing.operations.find((x) => x.feature_ids.includes(feat.id));
-    if (o) goto({ kind: "op", seq: o.seq });
+    return o ? { kind: "op", seq: o.seq } : null;
   };
+  const onPickFace = (face: number) => { const l = lineForFace(face); if (l) goto(l); };
+  const onHoverFace = (face: number | null) => { const l = face == null ? null : lineForFace(face); setHovered(l ? lineKey(l) : null); };
+
+  const setup = setupMode && setups[setupIdx] ? setups[setupIdx] : null;
+  const setupView = setup ? {
+    axis: setup.axis,
+    label: `Op ${setup.op.seq} · ${setup.op.work_center_id} · setup ${setupIdx + 1} of ${setups.length} · tool along ${axisName(setup.axis)}`,
+  } : null;
 
   const tabCount = (t: Tab): { n: number; warn: boolean } | null => {
     if (t === "routing") return { n: flags.ops || draft.routing.operations.length, warn: flags.ops > 0 };
@@ -214,7 +284,13 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
   const tabProps = {
     draft, selectedKey: selected, onSelect: select, editingKey: editing, onEditingChange: setEditing,
     expanded, onToggleExpand: toggleExpand, onAccept: (k: string) => void accept(k), locked,
+    hoveredKey: hovered, onHover: setHovered,
   };
+
+  // drawing: balloons linked to the hovered line (a characteristic, or an op's checks)
+  const hov = parseKey(hovered);
+  const hoverChars = !hov ? [] : hov.kind === "char" ? [hov.id]
+    : draft.routing.operations.find((o) => o.seq === hov.seq)?.inspection_characteristic_ids ?? [];
 
   return (
     <div className="review">
@@ -229,9 +305,7 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
         <StatusChip s={draft.status} />
         {draft.approved_by && <span className="muted" style={{ fontSize: 12 }}>by {draft.approved_by} {fmtTime(draft.approved_at)}</span>}
         <div className="spacer" />
-        <span className={`flagcount ${flags.total ? "has" : "none"}`} title="Flagged lines (routing + inspection + drawing)">
-          {flags.total ? `${flags.total} flagged` : "No flags"}
-        </span>
+        <FlagCounter n={flags.total} />
         {flags.questions > 0 && <span className="flagcount has" title="Open questions">{flags.questions} question{flags.questions > 1 ? "s" : ""}</span>}
         <button className="btn ghost" title="Keyboard shortcuts (?)" onClick={() => setDialog("keys")}><kbd>?</kbd></button>
         {(draft.status === "drafted" || draft.status === "in_review") && (
@@ -254,10 +328,29 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           <Viewer
             draftId={draft.id}
             glbName={draft.geometry.glb_path ? fileName(draft.geometry.glb_path) : null}
-            highlight={faces}
+            highlight={hovered ? hoverFaces : faces}
+            frame={faces}
             label={selLabel}
+            setup={setupView}
             onPickFace={onPickFace}
+            onHoverFace={onHoverFace}
           />
+          {setups.length > 0 && (
+            <div className="setup-bar">
+              {setupMode ? (
+                <>
+                  <button className="btn small icon" title="Previous setup (←)" onClick={() => stepSetup(-1)}>‹</button>
+                  <span className="num">Setup {setupIdx + 1}/{setups.length}</span>
+                  <button className="btn small icon" title="Next setup (→)" onClick={() => stepSetup(1)}>›</button>
+                  <button className="btn small" onClick={() => setSetupMode(false)} title="Back to the free view (Esc)">Done</button>
+                </>
+              ) : (
+                <button className="btn small" onClick={() => { setSetupMode(true); stepSetup(0); }} title="Show each setup as the part sits on the machine (s)">
+                  Setups <span className="faint">{setups.length}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div className="right">
           <div className="tabs" role="tablist">
@@ -275,6 +368,8 @@ export function DraftReview(props: { id: string; reviewer: string; toast: (msg: 
           {tab === "inspection" && <InspectionTab {...tabProps} onPatch={patchChar} />}
           {tab === "drawing" && (
             <DrawingTab draft={draft} selectedCharId={sel?.kind === "char" ? sel.id : null}
+              hoverCharIds={hoverChars}
+              onHoverChar={(cid) => setHovered(cid ? `char:${cid}` : null)}
               onSelectChar={(cid) => select(`char:${cid}`)} />
           )}
           {tab === "questions" && (

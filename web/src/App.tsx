@@ -19,7 +19,29 @@ function loadReviewer(): string {
   try { return localStorage.getItem(REVIEWER_KEY) || "engineer"; } catch { return "engineer"; }
 }
 
+type Theme = "system" | "light" | "dark";
+const THEME_KEY = "mfgr.theme";
+function loadTheme(): Theme {
+  try { const t = localStorage.getItem(THEME_KEY); return t === "light" || t === "dark" ? t : "system"; } catch { return "system"; }
+}
+function applyTheme(t: Theme) {
+  if (t === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  window.dispatchEvent(new Event("themechange"));
+}
+
+// set before first paint so there is no light flash in dark mode
+{ const t = loadTheme(); if (t !== "system") document.documentElement.dataset.theme = t; }
+
 export function App() {
+  const [theme, setTheme] = useState<Theme>(loadTheme);
+  useEffect(() => { applyTheme(theme); try { localStorage.setItem(THEME_KEY, theme); } catch { /* storage unavailable */ } }, [theme]);
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const on = () => window.dispatchEvent(new Event("themechange"));
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
   const hash = useHash();
   const m = /^#\/drafts\/([^/?]+)/.exec(hash);
   const draftId = m ? decodeURIComponent(m[1]) : null;
@@ -46,6 +68,10 @@ export function App() {
         {draftId && <span className="crumb">/ {draftId}</span>}
         <div className="spacer" />
         {MOCK && <span className="mode" title="Sample data, no backend">Sample data</span>}
+        <button className="theme-toggle" title="Theme: system, light or dark"
+          onClick={() => setTheme((t) => (t === "system" ? "light" : t === "light" ? "dark" : "system"))}>
+          {theme === "system" ? "Theme: system" : theme === "light" ? "Theme: light" : "Theme: dark"}
+        </button>
         <label className="who">
           Reviewer
           <input value={reviewer} onChange={(e) => saveReviewer(e.target.value)}
