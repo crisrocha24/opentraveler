@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, Literal
 
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ValidationError
 
 SIGNATURE_HEADER = "Carbon-Signature"
@@ -224,7 +225,6 @@ class WebhookInbox:
 
 def make_router(inbox: WebhookInbox, path: str = "/webhooks/carbon"):
     """A FastAPI router exposing ``inbox`` at ``path`` (401 bad signature, 400 bad body)."""
-    from fastapi import APIRouter, Request, Response
 
     router = APIRouter()
 
