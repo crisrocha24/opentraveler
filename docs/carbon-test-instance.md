@@ -174,8 +174,23 @@ starts with none.
   migrations are applied and the seed ran, so the admin account `admin@test.invalid` exists.
 - **Reachable.** The ERP login page answers at `http://jeranaias:3010`. The sign-in mail
   (6-digit code plus magic link) arrives in the catcher at `http://jeranaias:54324`.
-- **No company yet.** Onboarding needs a person to sign in with the one-time code from the
-  catcher and finish Carbon's onboarding screens. The DB tests skip until a company exists.
+- **Company onboarded** through Carbon's own screens: "OpenTraveler Test Shop", no demo data.
+- **DB tests.** 100/100 releases pass (`docs/status/carbon_db.json` has the timings).
+- **Hero part released.** `testbench/carbon/release_hero.py` takes `examples/hero/robot_elbow_bracket`
+  through the real pipeline (STEP, geometry, routing, inspection), answers the two routing
+  questions as the reviewer, and releases it with DbBackend. The result is OT-1001 rev A, 11
+  operations and a 95-characteristic inspection plan, with an empty read-back diff. To view it,
+  open `/x/part/<item id>/details` and `/x/part/<item id>/make/<make method id>`; the script
+  prints both ids.
+  - The drawing generator is not on this branch, so the drawing record is a marked stub.
+    Carbon does not store drawings.
+  - The two routing questions point at gaps in the routing parser:
+    - the material spelling "aluminium" is not one of the 6061 aliases;
+    - a comma inside the finish splits "MIL-A-8625 Type II Class 1" off as an unknown finish,
+      although the anodize operation is routed.
+- **Time precision.** Carbon stores `setupTime`, `laborTime` and `machineTime` as
+  NUMERIC(10,2), so `release.diff` compares operation times at 2 decimals. Without that, a
+  3-decimal estimate shows as a read-back difference and forces a new version on every release.
 
 **Carbon version pin (2026-11-27, 20:52).** `up.sh` checks out Carbon `78c72afe1`
 (2026-11-24), the commit before Carbon's page-level permissions change (`11b0839da`,
