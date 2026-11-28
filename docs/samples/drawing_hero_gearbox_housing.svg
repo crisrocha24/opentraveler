@@ -1369,8 +1369,8 @@
 <g class="balloon" data-balloon="71-73" data-characteristic-id="C061 C062 C063"><polygon points="288.382,306.253 289.366,306.124 290.282,305.744 291.069,305.140 291.673,304.353 292.053,303.437 292.182,302.453 292.053,301.470 291.673,300.553 291.069,299.766 290.282,299.162 289.366,298.783 288.382,298.653 281.333,298.653 280.349,298.783 279.433,299.162 278.646,299.766 278.042,300.553 277.662,301.470 277.533,302.453 277.662,303.437 278.042,304.353 278.646,305.140 279.433,305.744 280.349,306.124 281.333,306.253" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="280.383" y="303.503" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">71-73</text>
 </g>
-<g class="balloon" data-balloon="74-75" data-characteristic-id="C072 C071"><polygon points="221.900,266.429 222.883,266.299 223.800,265.919 224.587,265.316 225.191,264.529 225.570,263.612 225.700,262.629 225.570,261.645 225.191,260.729 224.587,259.942 223.800,259.338 222.883,258.958 221.900,258.829 214.850,258.829 213.867,258.958 212.950,259.338 212.163,259.942 211.559,260.729 211.180,261.645 211.050,262.629 211.180,263.612 211.559,264.529 212.163,265.316 212.950,265.919 213.867,266.299 214.850,266.429" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
-<text x="213.900" y="263.679" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">74-75</text>
+<g class="balloon" data-balloon="74-75" data-characteristic-id="C072 C071"><polygon points="227.157,266.429 228.140,266.299 229.057,265.919 229.844,265.316 230.448,264.529 230.827,263.612 230.957,262.629 230.827,261.645 230.448,260.729 229.844,259.942 229.057,259.338 228.140,258.958 227.157,258.829 220.107,258.829 219.124,258.958 218.207,259.338 217.420,259.942 216.816,260.729 216.437,261.645 216.307,262.629 216.437,263.612 216.816,264.529 217.420,265.316 218.207,265.919 219.124,266.299 220.107,266.429" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
+<text x="219.157" y="263.679" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">74-75</text>
 </g>
 <g class="balloon" data-balloon="4" data-characteristic-id="C089"><circle cx="36.927" cy="242.700" r="3.800" fill="#ffffff" stroke="#111111" stroke-width="0.35"/>
 <text x="35.954" y="243.750" font-size="3.50" fill="#111111" font-family="Helvetica, Arial, Liberation Sans, sans-serif">4</text>
@@ -1501,7 +1501,7 @@
 <polyline points="254.581,307.878 255.351,308.928 256.121,307.878" fill="none" stroke="#111111" stroke-width="0.315"/>
 <text x="257.276" y="308.928" font-size="3.50" xml:space="preserve">14</text>
 <text x="248.309" y="314.353" font-size="3.50" xml:space="preserve">EQ SP ON Ø86 PCD</text>
-<text x="183.986" y="263.679" font-size="3.50" xml:space="preserve">150 WIDE STEP</text>
+<text x="183.986" y="263.679" font-size="3.50" xml:space="preserve">240 X 150 RECESS</text>
 <polyline points="184.266,266.584 186.506,266.584" fill="none" stroke="#111111" stroke-width="0.315"/>
 <polyline points="185.386,266.584 185.386,269.104" fill="none" stroke="#111111" stroke-width="0.315"/>
 <polyline points="184.616,268.054 185.386,269.104 186.156,268.054" fill="none" stroke="#111111" stroke-width="0.315"/>

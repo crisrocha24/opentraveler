@@ -12,6 +12,7 @@
  "reasons": [
   "F008: hole is hidden in the front view; dimensioned to hidden lines",
   "F009: hole is hidden in the front view; dimensioned to hidden lines",
+  "L7: '41.887' has more than 2 decimals; not a design value (construction point or bounding box)",
   "L7: '31.866' has more than 2 decimals; not a design value (construction point or bounding box)",
   "D8: '44.081' has more than 2 decimals; not a design value (construction point or bounding box)",
   "L12: '2.541' has more than 2 decimals; not a design value (construction point or bounding box)"
