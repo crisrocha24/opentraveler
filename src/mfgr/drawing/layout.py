@@ -790,6 +790,8 @@ class Layout:
         passes = [(True, self.ANGLES), (True, self.FINE_ANGLES), (False, self.ANGLES + self.FINE_ANGLES)]
         outline = self._outline_grid(v)
         relaxed_best = None
+        sh_datum = any(lines[k].count("│") == 2 and not lines[k - 1].strip() and "│" not in lines[k - 2]
+                       for k in range(2, n))
         for strict, angles in passes:
             for d in [4 + 3 * k for k in range(45)]:
                 if relaxed_best is not None and d >= relaxed_best[0]:
@@ -814,6 +816,9 @@ class Layout:
                     if nb:  # balloons are taller than the text line they sit on
                         block = (block[0], min(block[1], el[1] - BALLOON_R - 0.5), block[2],
                                  max(block[3], el[1] + BALLOON_R + 0.5))
+                    if sh_datum:  # the datum box hangs under the leader shoulder
+                        block = (min(block[0], min(el[0], sh[0]) - 3.5), block[1],
+                                 max(block[2], max(el[0], sh[0]) + 3.5), block[3])
                     if not self.free(block, pad=1.0):
                         no("s:block" if strict else "block:" + self._blocker(block, 1.0))
                         continue

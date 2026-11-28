@@ -1019,6 +1019,19 @@ class Builder:
             return out
         cx, cy = view.project(pat.center)
         r = pat.diameter / 2
+        side = pat.diameter / math.sqrt(2.0)
+        if (pat.count == 4 and pat.equal and abs(side - round(side, 1)) < 0.01
+                and abs(pat.diameter - round(pat.diameter, 1)) > 0.01):
+            angs = [math.degrees(math.atan2(*reversed(np.subtract(view.project(_vec(ft.location)), (cx, cy))))) % 90.0
+                    for ft in g]
+            if all(abs(a - 45.0) < 0.5 for a in angs):
+                # four holes on the corners of a square: the square's side is the design
+                # value (its diagonal, the bolt circle, is derived)
+                self.centermarks.append((view.name, cx, cy, 0.0))
+                if self.o.family != "rotational" and not any(math.hypot(q[0] - cx, q[1] - cy) < 0.02 for q in pos_pts):
+                    pos_pts.append((cx, cy, 0.0, ()))
+                return [["ON ", Val(round(side, 1), feature_ids=ids), " X ", Val(round(side, 1), feature_ids=ids),
+                         " SQUARE"]]
         self.pcd_circles.append((view.name, cx, cy, r))
         self.centermarks.append((view.name, cx, cy, 0.0))
         out = [[("EQ SP ON " if pat.count >= 3 and pat.equal else "ON "), Val(pat.diameter, feature_ids=ids,
