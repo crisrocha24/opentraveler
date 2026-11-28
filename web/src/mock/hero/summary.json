@@ -1,0 +1,25 @@
+{
+ "robot_elbow_bracket": {
+  "faces": 120,
+  "features": 54,
+  "ops": 11,
+  "chars": 95,
+  "flagged_ops": 11,
+  "flagged_chars": 95,
+  "questions": 1,
+  "views": [
+   "top",
+   "front",
+   "right",
+   "iso"
+  ],
+  "scale": 0.5,
+  "glb_kb": 329,
+  "s": {
+   "geometry": 1.34,
+   "routing+plan": 3.15,
+   "drawing": 0.9,
+   "total": 19.8
+  }
+ }
+}
