@@ -52,9 +52,12 @@ def backend():
         pytest.skip(f"Carbon Postgres not reachable: {e}")
     if not ok:
         pytest.skip("Carbon migrations not applied on this database")
-    from mfgr.carbon.db_backend import DbBackend
+    from mfgr.carbon.db_backend import CarbonReleaseError, DbBackend
 
-    b = DbBackend(dsn, env.get("CARBON_COMPANY_ID") or None, env.get("CARBON_USER_ID") or None)
+    try:
+        b = DbBackend(dsn, env.get("CARBON_COMPANY_ID") or None, env.get("CARBON_USER_ID") or None)
+    except CarbonReleaseError as e:  # no company onboarded yet
+        pytest.skip(f"Carbon instance has no usable company/user: {e}")
     yield b
     b.close()
 
