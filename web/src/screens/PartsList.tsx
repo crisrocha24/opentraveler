@@ -1,88 +1,90 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable,
-  type ColumnDef, type SortingState,
-} from "@tanstack/react-table";
-import { api, type UploadFields } from "../api";
+import { api } from "../api";
 import type { DraftSummary } from "../types";
 import { StatusChip } from "../components/Chips";
-import { Dialog } from "../components/Dialog";
-import { fmtAgo, fmtTime } from "../format";
+import { Thumb } from "../components/Thumb";
+import { useCountUp } from "../components/theme";
+import { fmtAgo, fmtMin, fmtTime } from "../format";
+import { UploadDialog } from "./UploadDialog";
 
-const STEP_RE = /\.(step|stp)$/i;
+type Filter = "all" | "review" | "approved" | "released";
+const FILTERS: { id: Filter; label: string; test: (r: DraftSummary) => boolean }[] = [
+  { id: "all", label: "All", test: () => true },
+  { id: "review", label: "To review", test: (r) => r.status === "drafted" || r.status === "in_review" || !!r.pending },
+  { id: "approved", label: "Approved", test: (r) => r.status === "approved" || r.status === "releasing" },
+  { id: "released", label: "Released", test: (r) => r.status === "released" },
+];
+type Sort = "updated" | "part" | "flags";
 
-function UploadDialog(props: { onClose: () => void; onUploaded: (id: string | null) => void; initialFile?: File | null }) {
-  const [file, setFile] = useState<File | null>(null);
-  const [f, setF] = useState({ part_number: "", revision: "A", description: "", material: "", quantity: "" });
-  const [over, setOver] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-
-  const take = (fl: File | undefined) => {
-    if (!fl) return;
-    if (!STEP_RE.test(fl.name)) { setErr(`${fl.name} is not a STEP file (.step, .stp).`); return; }
-    setErr(null);
-    setFile(fl);
-    if (!f.part_number) {
-      const base = fl.name.replace(STEP_RE, "");
-      const m = /^(.*?)[_ -]+(?:rev)?([A-Z]{1,2})$/i.exec(base);
-      setF((s) => ({ ...s, part_number: m ? m[1] : base, revision: m ? m[2].toUpperCase() : s.revision }));
-    }
-  };
-
-  // a file dropped on the page opens this dialog with it
-  const initial = useRef(props.initialFile);
-  useEffect(() => { if (initial.current) take(initial.current); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const valid = !!file && f.part_number.trim() !== "" && (f.quantity === "" || /^\d+$/.test(f.quantity));
-  const submit = async () => {
-    if (!valid || !file) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      const fields: UploadFields = { file, ...f, part_number: f.part_number.trim(), revision: f.revision.trim() || "A" };
-      const r = await (await api()).uploadPart(fields);
-      props.onUploaded(r.id);
-    } catch (e) {
-      setErr(String((e as Error).message ?? e));
-    } finally { setBusy(false); }
-  };
-
-  const field = (k: keyof typeof f, label: string, extra?: React.InputHTMLAttributes<HTMLInputElement>, full = false) => (
-    <label className={full ? "full" : undefined}>
-      {label}
-      <input value={f[k]} onChange={(e) => setF((s) => ({ ...s, [k]: e.target.value }))} disabled={busy}
-        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void submit(); } }} {...extra} />
-    </label>
-  );
-
+function Stat(props: { n: number; label: string; tone?: "warn" | "ok" | "accent" }) {
+  const v = useCountUp(props.n, 650);
   return (
-    <Dialog title="New part" onClose={props.onClose}
-      footer={<>
-        <button className="btn" onClick={props.onClose}>Cancel</button>
-        <button className="btn primary" disabled={!valid || busy} onClick={submit}>{busy ? "Uploading…" : "Upload and draft"}</button>
-      </>}>
-      {err && <div className="err-box">{err}</div>}
-      <div className="form">
-        <div
-          className={`drop${over ? " over" : ""}${file ? " has" : ""}`}
-          onClick={() => input.current?.click()}
-          onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-          onDragLeave={() => setOver(false)}
-          onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files[0]); }}
-        >
-          {file ? <><b>{file.name}</b> <span className="muted">{(file.size / 1024).toFixed(0)} KB · click to replace</span></>
-            : <>Drop a STEP file here, or click to choose</>}
-          <input ref={input} type="file" accept=".step,.stp" hidden onChange={(e) => take(e.target.files?.[0])} />
-        </div>
-        {field("part_number", "Part number *", { autoFocus: true })}
-        {field("revision", "Revision")}
-        {field("description", "Description", undefined, true)}
-        {field("material", "Material", { placeholder: "e.g. 6061-T6 (leave blank to be asked)" })}
-        {field("quantity", "Typical lot size", { inputMode: "numeric", placeholder: "pcs" })}
+    <div className={`stat${props.tone ? ` ${props.tone}` : ""}`}>
+      <span className="v num">{Math.round(v)}</span>
+      <span className="l">{props.label}</span>
+    </div>
+  );
+}
+
+function cycle(r: DraftSummary): { v: string; l: string } | null {
+  if (r.run_min == null || r.setup_min == null) return null;
+  if (r.quantity) return { v: fmtMin(r.setup_min / r.quantity + r.run_min), l: `min/part at lot ${r.quantity}` };
+  return { v: fmtMin(r.run_min), l: "min/part run, lot not set" };
+}
+
+function PartCard(props: { r: DraftSummary; i: number }) {
+  const { r } = props;
+  const href = `#/drafts/${encodeURIComponent(r.id)}`;
+  const c = cycle(r);
+  const open = r.status === "drafted" || r.status === "in_review";
+  return (
+    <a className={`pcard s-${r.status}${r.pending ? " pending" : ""}`} href={href} style={{ animationDelay: `${Math.min(props.i, 12) * 35}ms` }}
+      data-card={r.id}>
+      <div className="pc-media">
+        {r.pending ? <div className="thumb sk" /> : <Thumb draftId={r.id} thumb={r.thumb} alt={r.part_number} />}
+        <span className="pc-status">
+          {r.pending
+            ? (r.pending.state === "failed" ? <span className="chip err" title={r.pending.error ?? ""}>Drafting failed</span> : <span className="chip accent">Drafting…</span>)
+            : <StatusChip s={r.status} />}
+        </span>
+        {open && r.flags != null && !r.pending && (
+          <span className={`pc-flags${r.flags ? " has" : ""}`} title="Flagged lines">
+            <span className="dot" />{r.flags ? `${r.flags} flagged` : "No flags"}
+          </span>
+        )}
       </div>
-    </Dialog>
+      <div className="pc-body">
+        <div className="pc-title">
+          <span className="pn num">{r.part_number}</span>
+          {r.revision && <span className="rev">rev {r.revision}</span>}
+          <span className="spacer" />
+          <span className="faint ago" title={fmtTime(r.updated_at)}>{fmtAgo(r.updated_at)}</span>
+        </div>
+        <div className="pc-desc">{r.description || <span className="faint">No description</span>}</div>
+        {r.material && <div className="pc-mat" title={r.material}>{r.material}</div>}
+        <div className="pc-stats">
+          {c && <span className="cyc" title="Labor minutes per part: setup spread over the lot, plus run"><b className="num">{c.v}</b><i>{c.l}</i></span>}
+          <span className="spacer" />
+          {r.ops != null && <span title="Operations"><b className="num">{r.ops}</b> ops</span>}
+          {r.chars != null && <span title="Inspection characteristics"><b className="num">{r.chars}</b> checks</span>}
+        </div>
+        {!!r.questions && open && <div className="pc-q">{r.questions} open question{r.questions > 1 ? "s" : ""}</div>}
+      </div>
+    </a>
+  );
+}
+
+function SkeletonCard(props: { i: number }) {
+  return (
+    <div className="pcard skel" style={{ animationDelay: `${props.i * 35}ms` }} aria-hidden="true">
+      <div className="pc-media"><div className="thumb sk" /></div>
+      <div className="pc-body">
+        <div className="sk-line" style={{ width: "46%" }} />
+        <div className="sk-line" style={{ width: "88%" }} />
+        <div className="sk-line" style={{ width: "62%" }} />
+        <div className="sk-line" style={{ width: "100%", marginTop: 10 }} />
+      </div>
+    </div>
   );
 }
 
@@ -90,9 +92,12 @@ export function PartsList(props: { toast: (m: string, err?: boolean) => void }) 
   const [rows, setRows] = useState<DraftSummary[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ file: File | null } | null>(null);
-  const [sorting, setSorting] = useState<SortingState>([{ id: "updated_at", desc: true }]);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<Sort>("updated");
+  const [q, setQ] = useState("");
   const [pageDrag, setPageDrag] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try { setRows(await (await api()).listDrafts()); setErr(null); }
@@ -100,42 +105,55 @@ export function PartsList(props: { toast: (m: string, err?: boolean) => void }) 
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  const columns = useMemo<ColumnDef<DraftSummary>[]>(() => [
-    { accessorKey: "part_number", header: "Part number", cell: (c) => <a href={`#/drafts/${encodeURIComponent(c.row.original.id)}`}><b>{c.getValue<string>()}</b></a> },
-    { accessorKey: "revision", header: "Rev", cell: (c) => <span className="num">{c.getValue<string>()}</span> },
-    { accessorKey: "description", header: "Description", cell: (c) => <span className="muted">{c.getValue<string>()}</span> },
-    {
-      accessorKey: "status", header: "Status", cell: (c) => {
-        const pend = c.row.original.pending;
-        if (!pend) return <StatusChip s={c.row.original.status} />;
-        return pend.state === "failed"
-          ? <span className="chip err" title={pend.error ?? ""}>Drafting failed</span>
-          : <span className="chip neutral">Drafting…</span>;
-      },
-    },
-    {
-      accessorKey: "flags", header: "Flags", cell: (c) => {
-        const r = c.row.original;
-        if (r.status === "released" || r.status === "approved" || r.flags == null || r.pending) return <span className="faint">—</span>;
-        return (
-          <span style={{ display: "inline-flex", gap: 4 }}>
-            {r.flags > 0 ? <span className="chip warn" style={{ cursor: "inherit" }}>{r.flags} flagged</span> : <span className="chip ok">0</span>}
-            {!!r.questions && <span className="chip neutral">{r.questions} question{r.questions > 1 ? "s" : ""}</span>}
-          </span>
-        );
-      },
-    },
-    {
-      accessorKey: "updated_at", header: "Updated", sortingFn: "alphanumeric",
-      cell: (c) => <span title={fmtTime(c.getValue<string | null>())}><span className="num">{fmtTime(c.getValue<string | null>())}</span> <span className="faint">{fmtAgo(c.getValue<string | null>())}</span></span>,
-    },
-  ], []);
+  const shown = useMemo(() => {
+    if (!rows) return null;
+    const t = q.trim().toLowerCase();
+    const f = FILTERS.find((x) => x.id === filter)!;
+    const list = rows.filter((r) => f.test(r) && (!t || [r.part_number, r.description, r.material ?? ""].some((s) => s.toLowerCase().includes(t))));
+    const by: Record<Sort, (a: DraftSummary, b: DraftSummary) => number> = {
+      updated: (a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""),
+      part: (a, b) => a.part_number.localeCompare(b.part_number),
+      flags: (a, b) => (b.flags ?? -1) - (a.flags ?? -1),
+    };
+    return list.sort(by[sort]);
+  }, [rows, filter, sort, q]);
 
-  const table = useReactTable({
-    data: rows ?? [], columns, state: { sorting, globalFilter: filter },
-    onSortingChange: setSorting, onGlobalFilterChange: setFilter,
-    getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(), getFilteredRowModel: getFilteredRowModel(),
-  });
+  const counts = useMemo(() => {
+    const r = rows ?? [];
+    const open = r.filter((x) => x.status === "drafted" || x.status === "in_review");
+    return {
+      total: r.length,
+      review: open.length,
+      flags: open.reduce((a, x) => a + (x.flags ?? 0), 0),
+      approved: r.filter((x) => x.status === "approved").length,
+      released: r.filter((x) => x.status === "released").length,
+    };
+  }, [rows]);
+
+  // keyboard: / filter, u upload, arrows (or j/k) move between cards, Enter opens
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || upload) return;
+      const t = e.target as HTMLElement;
+      const typing = t && ["INPUT", "SELECT", "TEXTAREA"].includes(t.tagName);
+      if (e.key === "/" && !typing) { e.preventDefault(); search.current?.focus(); return; }
+      if (typing) return;
+      if (e.key === "u") { e.preventDefault(); setUpload({ file: null }); return; }
+      const moves: Record<string, number> = { ArrowRight: 1, j: 1, ArrowLeft: -1, k: -1 };
+      const cards = [...(grid.current?.querySelectorAll<HTMLAnchorElement>("a.pcard") ?? [])];
+      if (!cards.length) return;
+      const cols = Math.max(1, Math.round((grid.current!.clientWidth + 16) / (cards[0].offsetWidth + 16)));
+      moves.ArrowDown = cols; moves.ArrowUp = -cols;
+      const d = moves[e.key];
+      if (d == null) return;
+      const i = cards.indexOf(document.activeElement as HTMLAnchorElement);
+      const n = i < 0 ? 0 : Math.min(cards.length - 1, Math.max(0, i + d));
+      e.preventDefault();
+      cards[n].focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [upload]);
 
   const onUploaded = (id: string | null) => {
     setUpload(null);
@@ -145,52 +163,67 @@ export function PartsList(props: { toast: (m: string, err?: boolean) => void }) 
   };
 
   return (
-    <div className="page"
+    <div className={`page parts${pageDrag ? " dragging" : ""}`}
       onDragOver={(e) => { if (!upload && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setPageDrag(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setPageDrag(false); }}
       onDrop={(e) => { e.preventDefault(); setPageDrag(false); const fl = e.dataTransfer.files[0]; if (fl) setUpload({ file: fl }); }}
     >
       <div className="page-head">
-        <h1>Parts</h1>
-        <span className="muted">{rows ? `${rows.length} drafts` : ""}</span>
+        <div className="ph-title">
+          <h1>Parts</h1>
+          <span className="muted">Drafts from STEP: routing, inspection plan and drawing, each awaiting review before release.</span>
+        </div>
+        <div className="stats">
+          <Stat n={counts.total} label="Drafts" />
+          <Stat n={counts.review} label="To review" tone="accent" />
+          <Stat n={counts.flags} label="Flagged lines" tone="warn" />
+          <Stat n={counts.approved} label="Approved" tone="ok" />
+          <Stat n={counts.released} label="Released" tone="ok" />
+        </div>
+      </div>
+      <div className="toolbar">
+        <div className="seg" role="tablist" aria-label="Filter by status">
+          {FILTERS.map((f) => (
+            <button key={f.id} role="tab" aria-selected={filter === f.id} className={filter === f.id ? "on" : ""} onClick={() => setFilter(f.id)}>
+              {f.label}
+              {rows && <span className="n num">{rows.filter(f.test).length}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="searchbox">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" fill="none" /><path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+          <input ref={search} placeholder="Part number, description, material" value={q} onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") { setQ(""); (e.target as HTMLInputElement).blur(); }
+              if (e.key === "Enter") grid.current?.querySelector<HTMLAnchorElement>("a.pcard")?.focus();
+            }} />
+          <kbd>/</kbd>
+        </div>
+        <select className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Sort">
+          <option value="updated">Recently updated</option>
+          <option value="part">Part number</option>
+          <option value="flags">Most flags</option>
+        </select>
         <div className="spacer" />
-        <input className="search" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Escape") setFilter(""); }} />
-        <button className="btn" onClick={() => void load()}>Refresh</button>
-        <button className="btn primary" onClick={() => setUpload({ file: null })}>Upload STEP…</button>
+        <button className="btn ghost" onClick={() => void load()} title="Refresh">Refresh</button>
+        <button className="btn primary" onClick={() => setUpload({ file: null })} title="Upload a STEP file (u)">
+          <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5M2 12.5h10" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          Upload STEP…
+        </button>
       </div>
       {err && <div className="err-box">Could not load drafts: {err}</div>}
-      <div className="card" style={pageDrag ? { outline: "2px dashed var(--accent)", outlineOffset: 2 } : undefined}>
-        <table className="grid">
-          <thead>
-            {table.getHeaderGroups().map((hg) => (
-              <tr key={hg.id}>
-                {hg.headers.map((h) => (
-                  <th key={h.id} className="sortable" onClick={h.column.getToggleSortingHandler()}>
-                    {flexRender(h.column.columnDef.header, h.getContext())}
-                    {({ asc: " ▴", desc: " ▾" } as Record<string, string>)[h.column.getIsSorted() as string] ?? ""}
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          <tbody>
-            {table.getRowModel().rows.map((r) => (
-              <tr key={r.id} className="clickable" onClick={(e) => {
-                if ((e.target as HTMLElement).closest("a")) return;
-                location.hash = `#/drafts/${encodeURIComponent(r.original.id)}`;
-              }}>
-                {r.getVisibleCells().map((c) => <td key={c.id}>{flexRender(c.column.columnDef.cell, c.getContext())}</td>)}
-              </tr>
-            ))}
-            {rows && rows.length === 0 && (
-              <tr><td colSpan={columns.length} className="empty">No drafts. Upload a STEP file to create one.</td></tr>
-            )}
-            {!rows && !err && <tr><td colSpan={columns.length} className="empty">Loading…</td></tr>}
-          </tbody>
-        </table>
+      <div className="cards" ref={grid}>
+        {!shown && !err && Array.from({ length: 8 }, (_, i) => <SkeletonCard key={i} i={i} />)}
+        {shown?.map((r, i) => <PartCard key={r.id} r={r} i={i} />)}
+        {shown && (
+          <button className="pcard drop-card" onClick={() => setUpload({ file: null })}>
+            <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 19V8M9 12.5L14 7.5l5 5M6 22h16" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            <span>Drop a STEP file anywhere on this page, or click to upload</span>
+            <span className="faint num">.step · .stp</span>
+          </button>
+        )}
       </div>
-      <p className="faint" style={{ fontSize: 12 }}>Drop a STEP file anywhere on this page to upload it.</p>
+      {shown && shown.length === 0 && rows && rows.length > 0 && <div className="empty">No drafts match.</div>}
       {upload && <UploadDialog initialFile={upload.file} onClose={() => setUpload(null)} onUploaded={onUploaded} />}
     </div>
   );
