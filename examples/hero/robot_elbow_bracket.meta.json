@@ -56,6 +56,15 @@
       "minus": 0.1,
       "unit": "mm",
       "critical": false
+    },
+    {
+      "feature": "Thread M4x0.7-6H, 4X bearing cover holes",
+      "nominal": 4.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge; full thread 8 deep; tap drill 3.3 x 10"
     }
   ],
   "notes": [

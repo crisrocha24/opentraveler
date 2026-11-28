@@ -68,6 +68,24 @@
       "unit": "mm",
       "critical": true,
       "note": "perpendicularity 0.02 to datum A"
+    },
+    {
+      "feature": "Thread M6x1-6H, 10X bearing cap holes",
+      "nominal": 6.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge; 4X on input bore, 6X on output bore; full thread 11 deep; tap drill 5.0 x 14"
+    },
+    {
+      "feature": "Thread M5x0.8-6H, 4X cover holes",
+      "nominal": 5.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge; full thread 8 deep; tap drill 4.2 x 10"
     }
   ],
   "notes": [

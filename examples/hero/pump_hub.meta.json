@@ -66,6 +66,24 @@
       "unit": "mm",
       "critical": true,
       "note": "axial runout 0.02 to datum A"
+    },
+    {
+      "feature": "Thread M10x1.5-6H, 2X jacking holes",
+      "nominal": 10.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge; through flange; tap drill 8.5"
+    },
+    {
+      "feature": "Thread M8x1.25-6H, set screw over key",
+      "nominal": 8.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge; radial, through to bore; tap drill 6.8"
     }
   ],
   "notes": [

@@ -47,6 +47,15 @@
       "minus": 0.1,
       "unit": "mm",
       "critical": true
+    },
+    {
+      "feature": "Thread M3x0.5-6H, 4X device holes",
+      "nominal": 3.0,
+      "plus": 0.0,
+      "minus": 0.0,
+      "unit": "mm",
+      "critical": false,
+      "note": "thread gauge; full thread 4.5 deep; tap drill 2.5 x 6"
     }
   ],
   "notes": [
