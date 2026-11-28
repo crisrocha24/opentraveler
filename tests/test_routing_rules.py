@@ -198,6 +198,24 @@ def test_sheet_part_laser_and_brake():
     assert "deburr" in ks
 
 
+def test_unrecognised_wall_opening_flags_the_laser_line_and_its_plan_rows():
+    from mfgr.inspection import draft_plan
+
+    shop = demo_shop()
+    part, geo = sheet_bracket()
+    odd = Feature(id="F020", kind=FeatureKind.pocket, axis=v(1, 0, 0), location=v(33, 30, 16),
+                  params={"length": 6.8, "width": 6.8, "depth": 2.0, "through": 1.0, "unrecognised": 1.0})
+    geo = geo.model_copy(update={"features": [*geo.features, odd]})
+    r = draft_routing(part, geo, shop)
+    laser = r.operations[0]
+    assert "F020" in laser.feature_ids and not laser.confidence.ready
+    assert any("F020" in x and "does not recognise" in x for x in laser.confidence.reasons)
+    plan = draft_plan(part, geo, r)
+    rows = [c for c in plan.characteristics if c.feature_id == "F020"]
+    assert rows and all(not c.confidence.ready for c in rows)
+    assert any("through opening" in c.description for c in rows)
+
+
 def test_compound_axis_goes_to_five_axis():
     shop = fixed_plan_shop()
     part, geo = compound_block()

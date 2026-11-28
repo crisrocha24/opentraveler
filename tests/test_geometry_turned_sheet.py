@@ -88,3 +88,39 @@ def test_bracket(bracket):
     assert bracket.stock == StockKind.sheet
     # flat blank: 30 + 36 + 30 + 2 bends * pi/2 * (r + 0.44 t) = 105.05 -> + 10 border
     assert bracket.stock_size_mm == (116.0, 50.0, 2.0)
+
+
+@pytest.fixture(scope="module")
+def walled(tmp_path_factory):
+    """The bent bracket with openings in its web (the wall at x 32..34): an obround slot,
+    a rectangular cutout and a tilted rectangle (an opening of no recognised shape)."""
+    tmp = tmp_path_factory.mktemp("walled")
+    t, r, w = 2.0, 2.0, 40.0
+    ring = Rot(90, 0, 0) * (Cylinder(r + t, w) - Cylinder(r, w))
+    part = (Box(30, w, t, align=MIN)
+            + ((Pos(30, w / 2, t + r) * ring) & (Pos(30, 0, 0) * Box(r + t, w, r + t, align=MIN)))
+            + Pos(30 + r, 0, t + r) * Box(t, w, 36, align=MIN)
+            + ((Pos(36, w / 2, 40) * ring) & (Pos(32, 0, 40) * Box(r + t, w, r + t, align=MIN)))
+            + Pos(36, 0, 42) * Box(30, w, t, align=MIN))
+    part -= Pos(10, 12, 1) * Cylinder(3, 10)
+    rx = Rot(0, 90, 0)
+    part -= Pos(33, 12, 12) * rx * Cylinder(2, 10) + Pos(33, 12, 20) * rx * Cylinder(2, 10) + Pos(33, 12, 16) * Box(10, 4, 8)
+    part -= Pos(33, 28, 30) * Box(10, 8, 6)
+    part -= Pos(33, 30, 16) * Rot(30, 0, 0) * Box(10, 5, 5)
+    return _run(part, tmp, "walled")
+
+
+def test_sheet_wall_openings_are_features(walled):
+    assert walled.is_sheet_metal
+    k = Counter(f.kind for f in walled.features)
+    assert k[K.bend] == 2 and k[K.through_hole] == 1
+    (slot,) = [f for f in walled.features if f.kind == K.slot]
+    assert slot.params["width"] == pytest.approx(4.0, abs=1e-3)
+    assert slot.params["length"] == pytest.approx(12.0, abs=1e-3)
+    assert abs(slot.axis.x) == pytest.approx(1.0)
+    pockets = [f for f in walled.features if f.kind == K.pocket]
+    (cut,) = [f for f in pockets if f.params.get("cutout")]
+    assert (cut.params["length"], cut.params["width"]) == (pytest.approx(8.0, abs=1e-3), pytest.approx(6.0, abs=1e-3))
+    assert cut.location.y == pytest.approx(28.0, abs=1e-3) and cut.location.z == pytest.approx(30.0, abs=1e-3)
+    (odd,) = [f for f in pockets if f.params.get("unrecognised")]
+    assert odd.params["through"] == 1.0

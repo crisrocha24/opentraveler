@@ -683,8 +683,32 @@ def find_outer_profile(ctx: Ctx) -> None:
     a, b = sorted((float(s[other[0]]), float(s[other[1]])), reverse=True)
     params = {"length": _r(a), "width": _r(b), "height": _r(float(np.dot(s, ax))), "perimeter": _r(perim)}
     params["clamp_flats"] = 1.0 if _clamp_flats(ctx, ids, ax) else 0.0
+    params.update(_body_flats(ctx, ids, ax))
     center = 0.5 * (ctx.bb_min + ctx.bb_max)
     ctx.add(RawFeature(FeatureKind.outer_profile, ids, params, ax.copy(), center))
+
+
+def _body_flats(ctx: Ctx, ids: list[int], ax: np.ndarray) -> dict[str, float]:
+    """The largest flat side face facing each in-plane direction (-X, +X, -Y, ...): its
+    position along that axis and its area. Datums and ordinates start from these body
+    faces, not from a lug tip at the envelope extreme."""
+    out: dict[str, float] = {}
+    best: dict[str, tuple[float, float]] = {}
+    for i in ids:
+        F = ctx.recs[i]
+        if F.stype != "plane":
+            continue
+        n = unit(F.normal)
+        k = int(np.argmax(np.abs(n)))
+        if abs(n[k]) < 1 - 1e-6 or abs(ax[k]) > 0.5:
+            continue
+        key = ("min" if n[k] < 0 else "max") + "xyz"[k]
+        if key not in best or F.area > best[key][1]:
+            best[key] = (float(F.point[k]), float(F.area))
+    for key, (pos, area) in best.items():
+        out[f"flat_{key}"] = _r(pos)
+        out[f"flat_{key}_area"] = _r(area)
+    return out
 
 
 def _clamp_flats(ctx: Ctx, ids: list[int], ax: np.ndarray) -> bool:
@@ -822,6 +846,87 @@ def find_bends(ctx: Ctx, info: SheetInfo) -> None:
             "length": _r(t1 - t0),
         }
         ctx.add(RawFeature(FeatureKind.bend, [i, o], params, I.axis.dv, I.axis.at(0.5 * (t0 + t1))))
+
+
+def _in_plane_axes(n: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Two in-plane directions, global axes when the plane is square to one."""
+    k = int(np.argmax(np.abs(n)))
+    if abs(n[k]) > 1 - 1e-6:
+        a, b = [i for i in range(3) if i != k]
+        u, v = np.zeros(3), np.zeros(3)
+        u[a], v[b] = 1.0, 1.0
+        return u, v
+    u = unit(np.cross(n, [0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.cross(n, [1.0, 0.0, 0.0]))
+    return u, unit(np.cross(n, u))
+
+
+def find_sheet_openings(ctx: Ctx, info: SheetInfo) -> None:
+    """Through openings in a sheet wall that are not round holes: every inner loop of a
+    wall face is an opening. Obround (2 parallel lines + 2 arcs of half the width) is a
+    slot; 4 lines square to each other (corner radii allowed) is a rectangular cutout;
+    any other loop is still emitted, marked unrecognised, so routing and the plan flag
+    it instead of dropping it."""
+    bends = {i for b in info.bends for i in b}
+    done: set[int] = set()
+    for a, b in info.pairs:
+        A = ctx.recs[a]
+        if A.stype != "plane":
+            continue
+        inner = [e for e in A.edges if e not in set(A.outer_edges) and e in ctx.edges]
+        cut_of: dict[int, set[int]] = {}
+        for e in inner:
+            for f in ctx.edges[e].faces:
+                if f not in (a, b) and f not in bends:
+                    cut_of.setdefault(f, set()).add(e)
+        seen: set[int] = set()
+        for start in sorted(cut_of):
+            if start in seen:
+                continue
+            comp, todo = [], [start]
+            seen.add(start)
+            while todo:
+                i = todo.pop()
+                comp.append(i)
+                for j in ctx.nb[i]:
+                    if j in cut_of and j not in seen:
+                        seen.add(j)
+                        todo.append(j)
+            if all(i in ctx.used for i in comp) or any(i in done for i in comp):
+                continue  # a round hole (already a feature) or seen from the other side
+            done.update(comp)
+            es = [ctx.edges[e] for i in comp for e in cut_of[i]]
+            es = list({id(e): e for e in es}.values())
+            pts = [p for e in es for p in (e.samples or ([e.mid] if e.mid is not None else []))]
+            if not pts:
+                continue
+            u, v = _in_plane_axes(A.normal)
+            pu, pv = [float(np.dot(p, u)) for p in pts], [float(np.dot(p, v)) for p in pts]
+            du, dv = max(pu) - min(pu), max(pv) - min(pv)
+            lines = [e for e in es if e.kind == "line"]
+            arcs = [e for e in es if e.kind == "circle" and e.circle_radius]
+            other = [e for e in es if e.kind not in ("line", "circle", "degenerate")]
+            length, width = max(du, dv), min(du, dv)
+            params = {"length": _r(length), "width": _r(width), "depth": _r(info.thickness), "through": 1.0}
+            kind = FeatureKind.pocket
+            if (len(lines) == 2 and len(arcs) == 2 and not other
+                    and parallel(lines[0].direction, lines[1].direction, 1e-3)
+                    and all(abs(c.circle_radius - width / 2) < 2 * LIN_TOL for c in arcs)):
+                kind = FeatureKind.slot
+                params["radius"] = _r(width / 2)
+                params["area"] = _r((length - width) * width + math.pi * width * width / 4.0)
+            elif (len(lines) == 4 and not other and len(arcs) in (0, 4)
+                  and all(perpendicular(x.direction, u, 1e-3) or perpendicular(x.direction, v, 1e-3) for x in lines)
+                  and all(c.circle_radius < 0.5 * width for c in arcs)):
+                params["cutout"] = 1.0
+                if arcs:
+                    params["radius"] = _r(min(c.circle_radius for c in arcs))
+                params["area"] = _r(du * dv)
+            else:
+                params["unrecognised"] = 1.0
+                params["area"] = _r(du * dv)
+            params["perimeter"] = _r(sum(e.length for e in es))
+            c =np.mean(np.array(pts), axis=0)
+            ctx.add(RawFeature(kind, sorted(comp), params, A.normal.copy(), c))
 
 
 def find_sheet_profile(ctx: Ctx, info: SheetInfo) -> None:

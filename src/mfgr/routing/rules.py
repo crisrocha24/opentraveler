@@ -231,12 +231,14 @@ def single_body_doubts(part: PartInput, geo: PartGeometry) -> list[str]:
     out: list[str] = []
     tag = "possible weldment / multi-body: route needs engineer"
     if geo.bodies > 1:
-        out.append(f"{tag} ({geo.bodies} solid bodies in the model)")
+        hw = sum(1 for m in geo.members if m.kind == "hardware")
+        extra = f", {hw} small enough to be hardware" if hw else ""
+        out.append(f"{tag} ({geo.bodies} solid bodies in the model{extra})")
     text = " ".join([part.description or "", part.finish or "", *part.notes,
                      *(a.name for a in geo.pmi)]).lower()
     if any(w in text for w in WELD_WORDS):
         out.append(f"{tag} (weld called out on the part or its notes)")
-    if not geo.is_sheet_metal and geo.stock.value in ("plate", "bar_rect", "bar_round") and geo.bodies <= 1:
+    if not geo.is_sheet_metal and geo.stock.value in ("plate", "bar_rect", "bar_round") and fab_bodies(geo) <= 1:
         s = stock_dims(geo)
         stock_vol = s[0] * s[1] * s[2] * (math.pi / 4 if geo.stock.value == "bar_round" else 1.0)
         if stock_vol > 0 and geo.removed_volume_mm3 / stock_vol > MAX_REMOVED_SHARE:
@@ -249,6 +251,14 @@ def single_body_doubts(part: PartInput, geo: PartGeometry) -> list[str]:
             if share > MAX_UNCLAIMED_FACES:
                 out.append(f"{tag} ({share:.0%} of the faces match no recognised feature)")
     return out
+
+
+def fab_bodies(geo: PartGeometry) -> int:
+    """Bodies that are parts of the fabrication (hardware bodies beside a dominant one do
+    not count: the main body is machined, the hardware is fitted)."""
+    if geo.bodies <= 1 or not geo.members:
+        return geo.bodies
+    return max(1, sum(1 for m in geo.members if m.kind != "hardware"))
 
 
 def _contacts(geo: PartGeometry) -> list[tuple[int, int, float]]:
@@ -575,9 +585,13 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
                 if geo.sheet_thickness_mm is None:
                     op.blockers.append("sheet thickness not reported by geometry; using smallest stock dimension")
                 op.ctx["thickness"] = t
+                odd = [f.id for f in lf if f.params.get("unrecognised")]
+                if odd:
+                    op.blockers.append(f"through opening(s) {', '.join(odd)} of a shape the geometry does not "
+                                       "recognise: cut path and time are from the envelope; confirm on the print")
                 cut_ops.append(op)
                 used |= {f.id for f in lf}
-    elif geo.bodies > 1 and geo.members:
+    elif fab_bodies(geo) > 1 and geo.members:
         plates = [m for m in geo.members if m.kind == "plate"]
         others = [m for m in geo.members if m.kind != "plate"]
         if plates:
@@ -643,8 +657,9 @@ def plan_operations(part: PartInput, geo: PartGeometry, shop: ShopConfig, materi
     # ---- milling: the fewest setups a shop would use ----------------------
     mill_feats = [f for f in feats if f.id not in used and f.kind != K.bend
                   and not (geo.is_sheet_metal and f.kind == K.chamfer)
-                  and not (geo.bodies > 1 and f.kind in (K.planar_face, K.outer_profile, K.chamfer, K.fillet))]
-    prismatic = not geo.is_sheet_metal and not machining and geo.bodies <= 1
+                  and not (fab_bodies(geo) > 1 and f.kind in (K.planar_face, K.outer_profile, K.chamfer,
+                                                              K.fillet))]
+    prismatic = not geo.is_sheet_metal and not machining and fab_bodies(geo) <= 1
     mill_ops, deburr_feats = plan_setups(geo, shop, mill_feats, prismatic, on, need, questions, gblock,
                                          pdims if machining else stock_dims(geo))
     machining += mill_ops

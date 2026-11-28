@@ -123,10 +123,15 @@ def _attach_pmi(feats: list[Feature], pmi: list[PmiItem]) -> list[PmiAnnotation]
     return out
 
 
+DOMINANT_SHARE = 0.85  # one body with this share of the volume ...
+HARDWARE_SIZE = 0.25  # ... and the others no longer than this share of it: hardware (inserts, pins)
+
+
 def _members(shape) -> list[Member]:
     """Each solid of a multi-body model with its envelope and a coarse kind: a plate is
     thin (a rectangle or a profile such as a gusset), a bar is full and not thin, a tube
-    is a long hollow section."""
+    is a long hollow section. When one body holds DOMINANT_SHARE of the volume the small
+    ones are 'hardware' (inserts, pins, fasteners modelled in place), not weld members."""
     from OCP.TopAbs import TopAbs_SOLID
 
     out: list[Member] = []
@@ -149,7 +154,34 @@ def _members(shape) -> list[Member]:
             kind = "other"
         out.append(Member(index=i, kind=kind, bbox=BBox(min=_v(lo), max=_v(hi)), volume_mm3=round(v, 3),
                           thickness_mm=round(dims[0], 4)))
-    return out
+    return _mark_hardware(out)
+
+
+def _mark_hardware(ms: list[Member]) -> list[Member]:
+    total = sum(m.volume_mm3 for m in ms)
+    if len(ms) < 2 or total <= 0:
+        return ms
+    big = max(ms, key=lambda m: m.volume_mm3)
+    if big.volume_mm3 < DOMINANT_SHARE * total:
+        return ms
+
+    def span(m: Member) -> float:
+        return max(m.bbox.max.x - m.bbox.min.x, m.bbox.max.y - m.bbox.min.y, m.bbox.max.z - m.bbox.min.z)
+
+    if any(span(m) > HARDWARE_SIZE * span(big) for m in ms if m is not big):
+        return ms  # a gusset or rib beside a big base plate is a weld member, not hardware
+    return [m if m is big else m.model_copy(update={"kind": "hardware"}) for m in ms]
+
+
+def _dominant_solid(shape, members: list[Member]):
+    """The one body to analyse when the others are hardware, else None."""
+    from OCP.TopAbs import TopAbs_SOLID
+
+    if not members or not any(m.kind == "hardware" for m in members):
+        return None
+    big = next(m for m in members if m.kind != "hardware")
+    sols = sub_shapes(shape, TopAbs_SOLID)
+    return sols[big.index] if big.index < len(sols) else None
 
 
 def _mesh_only(step_path: str, out_dir: str, shape, lo, hi, n_solids: int, warnings: list[str],
@@ -193,6 +225,15 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
     lo, hi = bbox(shape)
     if mesh_only_share(shape) > 0.5:
         return _mesh_only(step_path, out_dir, shape, lo, hi, n_solids, warnings, write_glb)
+    members = _members(shape) if n_solids > 1 else []
+    full_shape = shape
+    main = _dominant_solid(shape, members)
+    if main is not None:  # features and stock from the main body; the small bodies are listed as hardware
+        hw = [m for m in members if m.kind == "hardware"]
+        warnings.append(f"{len(hw)} small solid bod{'y' if len(hw) == 1 else 'ies'} beside the main body "
+                        f"(inserts / pins / fasteners?) were left out of the feature analysis; confirm on the print")
+        shape = main
+        lo, hi = bbox(shape)
     vol = abs(volume(shape))
     recs, edges = build_records(shape)
     ctx = fx.Ctx(shape=shape, recs=recs, edges=edges, bb_min=lo, bb_max=hi)
@@ -213,6 +254,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         fx.find_planar_extremes(ctx, rot_axis.dv)
     elif is_sheet:
         fx.find_bends(ctx, sheet)
+        fx.find_sheet_openings(ctx, sheet)
         fx.find_sheet_profile(ctx, sheet)
     else:
         fx.find_depressions(ctx)
@@ -277,7 +319,7 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
     if write_glb:
         os.makedirs(out_dir, exist_ok=True)
         glb_path = os.path.join(out_dir, "model.glb")
-        export_glb(shape, glb_path)
+        export_glb(full_shape, glb_path)
 
     area = sum(r.area for r in recs)
     return PartGeometry(
@@ -297,6 +339,6 @@ def analyze_in_process(step_path: str, out_dir: str, write_glb: bool = True) -> 
         glb_path=glb_path,
         pmi=annotations,
         bodies=n_solids,
-        members=_members(shape) if n_solids > 1 else [],
+        members=members,
         warnings=warnings,
     )

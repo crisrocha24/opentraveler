@@ -103,3 +103,34 @@ def test_synthetic_weldments_have_zero_ready_lines(tmp_path, index):
     _not_ready(r)
     kinds = {w.id: w.kind for w in demo_shop().work_centers}
     assert "weld" in [kinds[o.work_center_id] for o in r.operations]
+
+
+def test_hardware_bodies_beside_a_dominant_body_block_but_do_not_route_a_weld():
+    """A machined plate with two small inserts modelled in place: still multi-body (blocked),
+    but the inserts are hardware, so the draft is the machining route, not laser + weld."""
+    part, geo = bracket()
+    big = Member(index=0, kind="plate", bbox=geo.bbox, volume_mm3=geo.volume_mm3, thickness_mm=20)
+    ins = [Member(index=i, kind="hardware", bbox=BBox(min=v(10 * i, 10, 10), max=v(10 * i + 6, 16, 20)),
+                  volume_mm3=200.0, thickness_mm=6) for i in (1, 2)]
+    geo = geo.model_copy(update={"bodies": 3, "members": [big, *ins]})
+    shop = demo_shop()
+    r = draft_routing(part, geo, shop)
+    _not_ready(r)
+    kinds = {w.id: w.kind for w in shop.work_centers}
+    ks = [kinds[o.work_center_id] for o in r.operations]
+    assert "weld" not in ks and "laser" not in ks and any(k.startswith("mill") for k in ks)
+    assert any("small enough to be hardware" in x for o in r.operations for x in o.confidence.reasons)
+
+
+def test_members_mark_hardware_only_beside_a_dominant_body():
+    from mfgr.geometry._analyze import _mark_hardware
+
+    def m(i, vol, size=10.0):
+        return Member(index=i, kind="bar", bbox=BBox(min=v(0, 0, 0), max=v(size, 1, 1)), volume_mm3=vol,
+                      thickness_mm=1)
+
+    base = m(0, 9000, 100.0)
+    assert [x.kind for x in _mark_hardware([base, m(1, 300), m(2, 300)])] == ["bar", "hardware", "hardware"]
+    assert [x.kind for x in _mark_hardware([m(0, 6000, 100.0), m(1, 4000, 100.0)])] == ["bar", "bar"]  # weldment
+    # a long thin gusset on a big base plate: small volume but not hardware
+    assert [x.kind for x in _mark_hardware([base, m(1, 300, 60.0)])] == ["bar", "bar"]

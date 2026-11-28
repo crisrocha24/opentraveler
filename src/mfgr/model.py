@@ -88,7 +88,7 @@ class Member(BaseModel):
     """One solid body of a multi-body model (a weldment member or an assembly part)."""
 
     index: int
-    kind: Literal["plate", "bar", "tube", "other"]
+    kind: Literal["plate", "bar", "tube", "other", "hardware"]  # hardware: a small body beside a dominant one
     bbox: BBox
     volume_mm3: float
     thickness_mm: float  # smallest envelope dimension (plate thickness, bar size)
@@ -255,6 +255,7 @@ class Characteristic(BaseModel):
     datum_refs: list[str] = Field(default_factory=list)  # DRF letters a geometric tolerance refers to
     basic: list[BasicLocation] = Field(default_factory=list)  # true-position basic dims from the DRF origin
     requirement: str | None = None  # the Requirement.feature it carries (print requirement)
+    pattern: dict[str, float | None] | None = None  # bolt circle basics: pcd, start_angle_deg, pitch_angle_deg
 
 
 class Datum(BaseModel):
