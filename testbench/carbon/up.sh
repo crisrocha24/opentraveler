@@ -24,6 +24,10 @@ export CARBON_IMAGE_ERP="${CARBON_IMAGE_ERP:-mfgr-carbon/erp:local}"
 export CARBON_IMAGE_BOOTSTRAP="${CARBON_IMAGE_BOOTSTRAP:-mfgr-carbon/bootstrap:local}"
 CARBON_GIT="${CARBON_GIT:-https://github.com/crbnos/carbon.git}"
 DC=(docker compose -p mfgr-carbon -f "$HERE/compose.yml")
+# Our own docker client config: anonymous public pulls, no Windows credential helper
+# (docker-credential-desktop.exe is unreachable from a detached/systemd run).
+export DOCKER_CONFIG="${DOCKER_CONFIG_MFGR:-$MFGR_CARBON_STATE/docker}"
+mkdir -p "$DOCKER_CONFIG"; [ -s "$DOCKER_CONFIG/config.json" ] || echo '{}' > "$DOCKER_CONFIG/config.json"
 
 log() { printf '[mfgr-carbon %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { log "ERROR: $*"; exit 1; }

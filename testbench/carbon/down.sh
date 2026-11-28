@@ -8,6 +8,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 export CARBON_REPO="${CARBON_REPO:-$HOME/carbon}"
 export MFGR_CARBON_STATE="${MFGR_CARBON_STATE:-$HOME/.mfgr-carbon}"
 export ERP_URL="" SUPABASE_URL=""
+export DOCKER_CONFIG="$MFGR_CARBON_STATE/docker"
 DC=(docker compose -p mfgr-carbon -f "$HERE/compose.yml" --profile full --profile tools)
 if [ "${1:-}" = "--wipe" ]; then
   "${DC[@]}" down --volumes --remove-orphans
