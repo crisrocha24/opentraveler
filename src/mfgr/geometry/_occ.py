@@ -44,7 +44,17 @@ from OCP.TopAbs import (
 )
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.TopTools import TopTools_IndexedMapOfShape
+
+try:  # OCP < 7.8
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+except ImportError:  # OCP 7.8+: NCollection templates live in OCP.collections
+    from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape
+
+# TopoDS downcasts: static `_s` methods before OCP 7.8, namespace functions after
+_FACE = getattr(TopoDS, "Face_s", None) or TopoDS.Face
+_EDGE = getattr(TopoDS, "Edge_s", None) or TopoDS.Edge
+_VERTEX = getattr(TopoDS, "Vertex_s", None) or TopoDS.Vertex
+_WIRE = getattr(TopoDS, "Wire_s", None) or TopoDS.Wire
 
 ANG_TOL = 1e-4  # rad, for parallel / perpendicular tests
 LIN_TOL = 1e-3  # mm
@@ -127,8 +137,7 @@ def bbox(shape) -> tuple[np.ndarray, np.ndarray]:
         BRepBndLib.AddOptimal_s(shape, box, False, False)
     except Exception:  # older OCP
         BRepBndLib.Add_s(shape, box)
-    x0, y0, z0, x1, y1, z1 = box.Get()
-    return np.array([x0, y0, z0]), np.array([x1, y1, z1])
+    return vec(box.CornerMin()), vec(box.CornerMax())
 
 
 def volume(shape) -> float:
@@ -162,7 +171,7 @@ def face_list(shape) -> list:
     """All faces in the canonical order. ``face_list(s)[i]`` is face id ``i``."""
     fmap = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
-    return [TopoDS.Face_s(fmap.FindKey(i)) for i in range(1, fmap.Extent() + 1)]
+    return [_FACE(fmap.FindKey(i)) for i in range(1, fmap.Extent() + 1)]
 
 
 def sub_shapes(shape, kind) -> list:
@@ -175,13 +184,13 @@ def sub_shapes(shape, kind) -> list:
 
 
 def vertices_of(shape) -> list[np.ndarray]:
-    return [vec(BRep_Tool.Pnt_s(TopoDS.Vertex_s(v))) for v in sub_shapes(shape, TopAbs_VERTEX)]
+    return [vec(BRep_Tool.Pnt_s(_VERTEX(v))) for v in sub_shapes(shape, TopAbs_VERTEX)]
 
 
 def edge_samples(edge, n: int = 9) -> list[np.ndarray]:
-    if BRep_Tool.Degenerated_s(TopoDS.Edge_s(edge)):
+    if BRep_Tool.Degenerated_s(_EDGE(edge)):
         return []
-    c = BRepAdaptor_Curve(TopoDS.Edge_s(edge))
+    c = BRepAdaptor_Curve(_EDGE(edge))
     a, b = c.FirstParameter(), c.LastParameter()
     return [vec(c.Value(a + (b - a) * k / (n - 1))) for k in range(n)]
 
@@ -356,7 +365,7 @@ def build_records(shape) -> tuple[list[FaceRec], dict[int, EdgeRec]]:
 
 
 def _edge_rec(k: int, e) -> EdgeRec:
-    edge = TopoDS.Edge_s(e)
+    edge = _EDGE(e)
     if BRep_Tool.Degenerated_s(edge):
         return EdgeRec(idx=k, length=0.0, kind="degenerate", mid=None)
     c = BRepAdaptor_Curve(edge)
