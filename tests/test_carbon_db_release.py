@@ -10,7 +10,9 @@ writes (or a gitignored ``testbench/carbon/.env``).
 
 from __future__ import annotations
 
+import json
 import os
+import time
 import uuid
 from pathlib import Path
 
@@ -187,7 +189,6 @@ def test_release_creates_active_records_and_empty_diff(backend):
     assert [c["gauge"] for c in rb["characteristics"]] == ["caliper", "pin gauge", "CMM"]
     assert rb["characteristics"][0]["sampling"]["samplingPlanType"] == "First"
     assert rb["characteristics"][1]["sampling"]["samplingPercentage"] == pytest.approx(20.0)
-    import json
     json.dumps(rb)  # the queue stores read-backs as JSON
     c = counts(backend, r.carbon_item_id)
     assert c["items"] == 1 and c["active_methods"] == 1 and c["active_plans"] == 1
@@ -270,14 +271,28 @@ def test_100_releases(backend):
         variant = (ROUTING_A, CHARS_A) if i % 4 in (0, 1) else (ROUTING_B, CHARS_B)
         plan.append((pn, *variant))
     items: dict[str, str] = {}
+    times: list[float] = []
+    t_all = time.perf_counter()
     for pn, ops, chars in plan:
+        t0 = time.perf_counter()
         r = _release(make_draft(pn, ops, chars), backend)
+        times.append(time.perf_counter() - t0)
         if r.ok and not r.readback_diff:
             passed += 1
             items[pn] = r.carbon_item_id
         else:
             failures.append((pn, r.error, r.readback_diff[:5]))
+    total_s = time.perf_counter() - t_all
+    times.sort()
     print(f"\nCARBON_DB_100: {passed}/100 releases passed")
+    # One machine-readable line; docs/status/carbon_db.json is written from it.
+    print("CARBON_DB_100_JSON " + json.dumps({
+        "passed": passed, "total": len(plan), "seconds_total": round(total_s, 2),
+        "ms_median": round(1000 * times[len(times) // 2], 1),
+        "ms_p95": round(1000 * times[int(len(times) * 0.95) - 1], 1),
+        "ms_max": round(1000 * times[-1], 1),
+        "mix": "25 parts x (new, identical re-release, routing change, identical re-release)",
+    }))
     assert passed == 100, failures[:5]
     # Each part: A, A (no-op), B, B (no-op) -> exactly 2 versions, one Active, no duplicate rows.
     for pn, item in items.items():
