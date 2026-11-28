@@ -375,7 +375,7 @@ class Builder:
 
     def _body_size(self, v: View) -> None:
         """Between the body faces when lugs stand out of them (the lug length follows)."""
-        from mfgr.inspection.plan import body_datums
+        from .bodyfaces import body_datums
         lo, hi = body_datums(self.geo)
         wlo = (self.geo.bbox.min.x, self.geo.bbox.min.y, self.geo.bbox.min.z)
         for k, d in enumerate((v.xdir, v.ydir)):
@@ -774,7 +774,7 @@ class Builder:
         # measures from there; lug tips are not datum faces)
         x0 = b[0] if float(view.xdir.sum()) > 0 else b[2]
         y0 = b[1] if float(view.ydir.sum()) > 0 else b[3]
-        from mfgr.inspection.plan import body_datums
+        from .bodyfaces import body_datums
         blo, _ = body_datums(self.geo)
         wlo = (self.geo.bbox.min.x, self.geo.bbox.min.y, self.geo.bbox.min.z)
         self.lug_axes: dict[str, set] = getattr(self, "lug_axes", {})
@@ -1330,7 +1330,7 @@ class Builder:
         """View axes along which a hole sits in a lug (located by the lug's full round)."""
         if ft.kind not in HOLE_KINDS:
             return ()
-        from mfgr.inspection.plan import _on_lug
+        from .bodyfaces import on_lug as _on_lug
         out = []
         for k, d in enumerate((view.xdir, view.ydir)):
             j = int(np.argmax(np.abs(d)))
