@@ -1,0 +1,86 @@
+"""Release one hero part into the Carbon test instance, through the real pipeline.
+
+STEP (examples/hero) -> mfgr.pipeline.run (geometry, routing, inspection, drawing)
+-> approved by this script as the reviewer -> mfgr.carbon.release with DbBackend.
+
+Run in WSL on jeranaias (the Carbon Postgres is on 127.0.0.1 there):
+    uv run python testbench/carbon/release_hero.py [robot_elbow_bracket]
+
+Prints the part number, the Carbon item id, the ERP path to open, and any open
+questions the routing raised (a draft with open questions is not released).
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERO = ROOT / "examples" / "hero"
+sys.path.insert(0, str(HERO))
+
+
+def dsn() -> str:
+    if os.environ.get("CARBON_DSN"):
+        return os.environ["CARBON_DSN"]
+    env = Path(os.environ.get("MFGR_CARBON_STATE", Path.home() / ".mfgr-carbon")) / ".env"
+    for line in env.read_text().splitlines():
+        if line.startswith("CARBON_DSN="):
+            return line.split("=", 1)[1].strip()
+    raise SystemExit("no CARBON_DSN (run testbench/carbon/up.sh first)")
+
+
+def main(name: str) -> int:
+    from mfgr import pipeline
+    from mfgr.carbon.db_backend import DbBackend
+    from mfgr.carbon.release import release
+    from mfgr.model import DraftStatus, PartInput
+
+    meta = json.loads((HERO / f"{name}.meta.json").read_text())
+    out = ROOT / "out" / "hero" / name
+    out.mkdir(parents=True, exist_ok=True)
+    step = out / f"{name}.step"
+    if not step.exists():
+        from _common import save, valid
+
+        shape = importlib.import_module(name).build()
+        if not valid(shape):
+            raise SystemExit(f"{name}: generated shape is not valid")
+        step = save(shape, name, out)
+
+    part = PartInput(part_number=meta["part_number"], revision=meta.get("revision", "A"),
+                     description=meta.get("description", ""), material=meta.get("material"),
+                     quantity=meta.get("quantity"), finish=meta.get("finish"), step_path=str(step))
+    shop = pipeline.load_shop()
+    draft = pipeline.run(part, out / "draft", shop=shop)
+    ops = sorted(draft.routing.operations, key=lambda o: o.seq)
+    print(f"part {part.part_number} rev {part.revision}: {len(ops)} operations, "
+          f"{len(draft.inspection.characteristics)} characteristics")
+    for o in ops:
+        print(f"  op {o.seq:>3} {o.work_center_id:<10} setup {o.setup_min:6.1f} min  "
+              f"run {o.run_min_per_part:6.2f} min/pc  {o.description}")
+    if draft.routing.questions:
+        print("OPEN QUESTIONS (not released):")
+        for q in draft.routing.questions:
+            print("  -", q)
+        return 2
+
+    approved = draft.model_copy(update={"status": DraftStatus.approved,
+                                        "approved_by": "testbench/release_hero.py"})
+    with DbBackend(dsn()) as be:
+        r = release(approved, be, shop=shop)
+    print(json.dumps({"ok": r.ok, "part_number": part.part_number, "item_id": r.carbon_item_id,
+                      "make_method_id": r.carbon_make_method_id,
+                      "inspection_plan_id": r.carbon_inspection_plan_id,
+                      "operations": len(r.carbon_operation_ids), "calls": r.calls,
+                      "error": r.error, "readback_diff": r.readback_diff[:10]}, indent=2))
+    if r.ok:
+        print(f"ERP path: /x/part/{r.carbon_item_id}")
+    return 0 if r.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1] if len(sys.argv) > 1 else "robot_elbow_bracket"))
