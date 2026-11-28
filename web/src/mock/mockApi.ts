@@ -1,17 +1,39 @@
 // In-memory backend for VITE_MOCK=1. Same Api interface and the same rules as
-// src/mfgr/api: an edit (or an empty PATCH) confirms the line, approval needs
-// every flag edited or explicitly accepted and no open questions, edits after
-// approval revoke it. Small delays keep loading states visible.
+// src/mfgr/api: an edit confirms the line; confirming a line unchanged needs a
+// reason; approval needs the approver role, every flag edited or accepted with a
+// reason (critical lines and the drawing each confirmed with their own reason),
+// no open questions and no open re-draft merges; edits after approval revoke it;
+// a re-draft keeps the engineer's edits and opens a merge where it moved one.
+// Small delays keep loading states visible.
+//
+// ?auth=proxy shows the signed-in view (approver), ?auth=reviewer a reviewer
+// without the approver role; otherwise local mode.
 
 import type { Api } from "../api";
-import { getUser, normalizeJob, summarize } from "../api";
-import type { AuditRow, Confidence, Draft, JobState } from "../types";
-import { acceptableRefs, questionField } from "../flags";
+import { ApiError, getUser, normalizeJob, summarize } from "../api";
+import type { AcceptItem, AuditRow, Confidence, Draft, JobState, Me, Merge } from "../types";
+import { acceptableRefs, needsConfirm, pendingMerges, questionField, reasonOk } from "../flags";
 import { HERO, SCRIPT, draftId, heroDraft, heroFiles, heroFolders, heroRedraft } from "./sample";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 const now = () => new Date().toISOString();
+const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const REVIEWED = "engineer confirmed";
+const MERGE_REASON = "re-draft changed a value you reviewed; keep yours or take the re-draft";
+const LOCAL_LABEL = "Local mode: no sign-in. Every action is recorded under the name you type.";
+const OP_FIELDS = ["work_center_id", "description", "setup_min", "run_min_per_part", "machine_min_per_part"];
+const CHAR_FIELDS = ["description", "nominal", "plus", "minus", "gauge", "sampling", "operation_seq", "critical"];
+
+const AUTH = (() => { try { return new URLSearchParams(location.search).get("auth") ?? "local"; } catch { return "local"; } })();
+function me(): Me {
+  if (AUTH === "proxy") return { user: "j.smith", roles: ["approver", "reviewer"], mode: "proxy", label: null };
+  if (AUTH === "reviewer") return { user: "r.lee", roles: ["reviewer"], mode: "proxy", label: null };
+  return { user: getUser(), roles: ["approver", "reviewer"], mode: "local", label: LOCAL_LABEL };
+}
+const who = () => me().user ?? "engineer";
+const stamp = () => { const m = me(); return { mode: m.mode, roles: m.roles }; };
 
 const drafts = new Map<string, Draft>();
 const folder = new Map<string, string>(); // draft id -> hero folder (files)
@@ -19,15 +41,19 @@ const updated = new Map<string, string>();
 const audit = new Map<string, AuditRow[]>();
 let auditSeq = 0;
 
-function log(id: string, actor: string, action: string, field: string | null, old: unknown, nw: unknown, at = now()) {
+function log(id: string, actor: string, action: string, field: string | null, old: unknown, nw: unknown,
+  at = now(), reason: string | null = null) {
   const rows = audit.get(id) ?? [];
-  rows.push({ seq: ++auditSeq, draft_id: id, at, actor, action, field, old, new: nw });
+  rows.push({ seq: ++auditSeq, draft_id: id, at, actor, action, field, old, new: nw, reason,
+    auth: actor === "system" ? null : stamp() });
   audit.set(id, rows);
   updated.set(id, at);
 }
 
-const confirm = (c: Confidence): Confidence => ({ ...c, ready: true, reasons: ["engineer confirmed"] });
+const confirm = (c: Confidence): Confidence => ({ ...c, ready: true, reasons: [REVIEWED] });
+const reviewed = (c: Confidence) => c.reasons.includes(REVIEWED) || c.reasons.includes(MERGE_REASON);
 const minus = (iso: string, min: number) => new Date(new Date(iso).getTime() - min * 60_000).toISOString();
+const SEED_REASONS = ["Checked against the print", "Matches shop standard", "Verified with the programmer"];
 
 /** Seed: every hero part, with the review state from SCRIPT. */
 for (const f of heroFolders) {
@@ -40,7 +66,6 @@ for (const f of heroFolders) {
   d.status = "drafted";
   if (s.stage !== "drafted") {
     d.status = "in_review";
-    // lines the engineer has already been through
     // In review: the engineer has been through most of the inspection plan; the
     // routing waits for the open questions. Approved and released: everything.
     const review = s.stage === "in_review";
@@ -54,19 +79,34 @@ for (const f of heroFolders) {
     for (const o of flaggedOps) {
       if (keepOps.has(o.seq)) continue;
       const at = minus(s.at, 200 - (k++ % 180));
-      log(d.id, "engineer", "confirm", `routing.operations[${o.seq}].confidence`, o.confidence, confirm(o.confidence), at);
+      log(d.id, "engineer", "confirm", `routing.operations[${o.seq}].confidence`, o.confidence, confirm(o.confidence), at, SEED_REASONS[k % 3]);
       o.confidence = confirm(o.confidence);
     }
     for (const c of flaggedChars) {
       if (keepChars.has(c.id)) continue;
       const at = minus(s.at, 200 - (k++ % 180));
-      log(d.id, "engineer", "confirm", `inspection.characteristics[${c.id}].confidence`, c.confidence, confirm(c.confidence), at);
+      log(d.id, "engineer", "confirm", `inspection.characteristics[${c.id}].confidence`, c.confidence, confirm(c.confidence), at, SEED_REASONS[k % 3]);
       c.confidence = confirm(c.confidence);
     }
     if (!d.drawing.confidence.ready && s.stage !== "in_review") d.drawing.confidence = confirm(d.drawing.confidence);
     if (s.stage === "in_review" && f !== HERO) {
       for (const q of d.routing.questions.slice(1)) log(d.id, "engineer", "answer", "question", q, "resolved", minus(s.at, 30));
       d.routing.questions = d.routing.questions.slice(0, 1);
+    }
+    if (f === HERO) {
+      // the engineer already corrected one run time; answering the lot size re-drafts it
+      const op = d.routing.operations.find((o) => o.run_min_per_part > 0 && o.machine_min_per_part > 0 && o.seq >= 20);
+      if (op) {
+        const at = minus(s.at, 45);
+        const path = `routing.operations[${op.seq}]`;
+        const v = Math.round(op.run_min_per_part * 0.8 * 1000) / 1000;
+        const why = "Timed on the last lot of rev A";
+        log(d.id, "engineer", "edit", `${path}.run_min_per_part`, op.run_min_per_part, v, at, why);
+        d.edits.push({ at, by: "engineer", field: `${path}.run_min_per_part`, old: op.run_min_per_part, new: v, reason: why });
+        log(d.id, "engineer", "confirm", `${path}.confidence`, op.confidence, confirm(op.confidence), at, why);
+        op.run_min_per_part = v;
+        op.confidence = confirm(op.confidence);
+      }
     }
   }
   if (s.stage === "approved" || s.stage === "released") {
@@ -93,14 +133,19 @@ interface MockJob { draftId: string; started: number }
 const jobs = new Map<string, MockJob>();
 const STEP_MS = 620;
 
-function err(status: number, msg: string): Error {
-  return new Error(`${status}: ${msg}`);
+function err(status: number, msg: string, detail: unknown = null): Error {
+  return new ApiError(status, `${status}: ${msg}`, detail);
 }
 
 function get(id: string): Draft {
   const d = drafts.get(id);
   if (!d) throw err(404, `not found: ${id}`);
   return d;
+}
+
+function need(role: "reviewer" | "approver", what: string) {
+  const m = me();
+  if (!m.roles.includes(role)) throw err(403, `${what} needs the ${role} role; ${m.user} has ${m.roles.join(", ") || "none"}`);
 }
 
 /** Same as Service._editable: approved drafts lose their approval on edit. */
@@ -115,24 +160,99 @@ function editable(d: Draft, actor: string) {
   d.status = "in_review";
 }
 
-function applyEdit(d: Draft, obj: Record<string, unknown>, path: string, changes: Record<string, unknown>, actor: string) {
+function applyEdit(d: Draft, obj: Record<string, unknown>, path: string, ref: string,
+  patch: Record<string, unknown>, actor: string) {
   const at = now();
-  for (const [k, v] of Object.entries(changes)) {
-    if (k === "accept" || k === "user") continue;
-    const old = obj[k];
-    if (JSON.stringify(old) === JSON.stringify(v)) continue;
+  const reason = typeof patch.reason === "string" && reasonOk(patch.reason) ? patch.reason.trim() : null;
+  const changes = Object.entries(patch).filter(([k]) => k !== "reason" && k !== "user" && k !== "accept");
+  const diffs = changes.filter(([k, v]) => !eq(obj[k], v));
+  const open = (d.edits as unknown as Merge[]).filter((e) => e.kind === "merge" && !e.resolved && e.ref === ref);
+  if (!diffs.length && !open.length && !reason) {
+    throw err(422, "confirming a line unchanged needs a reason (at least 3 characters): say what you checked");
+  }
+  for (const [k, v] of diffs) {
     if (["setup_min", "run_min_per_part", "machine_min_per_part", "plus", "minus"].includes(k) && (typeof v !== "number" || v < 0)) {
       throw err(422, `${k} must be a non-negative number`);
     }
+  }
+  for (const [k, v] of diffs) {
+    const old = obj[k];
     obj[k] = v;
-    log(d.id, actor, "edit", `${path}.${k}`, old, v, at);
-    d.edits.push({ at, by: actor, field: `${path}.${k}`, old, new: v });
+    log(d.id, actor, "edit", `${path}.${k}`, old, v, at, reason);
+    d.edits.push({ at, by: actor, field: `${path}.${k}`, old, new: v, reason });
+  }
+  // a merge is resolved by the fields sent (keep one value); a bare confirm keeps yours
+  const sent = new Set(changes.map(([k]) => k));
+  for (const m of open) {
+    if (sent.size && !sent.has(m.field)) continue;
+    const v = obj[m.field];
+    const choice = eq(v, m.engineer) ? "engineer" : eq(v, m.redrafted) ? "redraft" : "other";
+    m.resolved = { at, by: actor, value: v, choice };
+    log(d.id, actor, "merge_resolved", `${path}.${m.field}`, { before: m.before, engineer: m.engineer, redrafted: m.redrafted }, v, at,
+      reason ?? `kept the ${choice === "redraft" ? "re-drafted" : "reviewed"} value`);
   }
   const conf = obj.confidence as Confidence;
-  if (!conf.ready || conf.reasons[0] !== "engineer confirmed") {
-    log(d.id, actor, "confirm", `${path}.confidence`, conf, confirm(conf), at);
+  if (open.some((m) => !m.resolved)) {
+    obj.confidence = { ...conf, ready: false, reasons: [MERGE_REASON] };
+  } else if (!conf.ready || conf.reasons[0] !== REVIEWED) {
+    log(d.id, actor, "confirm", `${path}.confidence`, conf, confirm(conf), at, reason ?? (diffs.length ? "edited" : "kept the reviewed value"));
     obj.confidence = confirm(conf);
   }
+}
+
+const LINE_RE = /^(?:routing\.operations\[(\d+)\]|inspection\.characteristics\[([^\]]+)\])\.(\w+)$/;
+
+/** Same idea as service.carry_review: a re-draft keeps what the engineer reviewed. */
+function carry(d: Draft, red: { routing: Draft["routing"]; inspection: Draft["inspection"] }, actor: string, at: string) {
+  const edited = new Map<string, Set<string>>();
+  const before = new Map<string, unknown>();
+  const add = (ref: string, f: string) => { const s = edited.get(ref) ?? new Set<string>(); s.add(f); edited.set(ref, s); };
+  for (const e of d.edits as Record<string, unknown>[]) {
+    if (e.kind === "merge") {
+      const m = e as unknown as Merge;
+      if (!m.resolved) { add(m.ref, m.field); before.set(`${m.ref}|${m.field}`, m.redrafted); }
+      continue;
+    }
+    const x = LINE_RE.exec(String(e.field ?? ""));
+    if (!x) continue;
+    const ref = x[1] ? `op:${x[1]}` : `char:${x[2]}`;
+    add(ref, x[3]);
+    if (!before.has(`${ref}|${x[3]}`)) before.set(`${ref}|${x[3]}`, e.old);
+  }
+  const merges: Merge[] = [];
+  let kept = 0, dropped = 0;
+  const step = <T extends { confidence: Confidence }>(ref: string, ol: T | undefined, nl: T, fields: string[]) => {
+    if (!ol || !reviewed(ol.confidence)) return;
+    const o = ol as unknown as Record<string, unknown>, n = nl as unknown as Record<string, unknown>;
+    const mine = edited.get(ref) ?? new Set<string>();
+    const opened: Merge[] = [];
+    let moved = false;
+    for (const f of fields) {
+      if (mine.has(f)) {
+        const ev = o[f], rv = n[f], bv = before.has(`${ref}|${f}`) ? before.get(`${ref}|${f}`) : ev;
+        n[f] = ev;
+        if (!eq(rv, ev) && !eq(rv, bv)) {
+          opened.push({ kind: "merge", id: "", ref, path: `${ref.startsWith("op:") ? `routing.operations[${ref.slice(3)}]` : `inspection.characteristics[${ref.slice(5)}]`}.${f}`,
+            field: f, before: bv, engineer: ev, redrafted: rv, at, by: "system", resolved: null });
+        }
+      } else if (!eq(o[f], n[f])) moved = true;
+    }
+    if (opened.length) nl.confidence = { ...nl.confidence, ready: false, reasons: [MERGE_REASON] };
+    else if (moved) dropped++;
+    else { nl.confidence = ol.confidence; kept++; }
+    merges.push(...opened);
+  };
+  for (const nl of red.routing.operations) step(`op:${nl.seq}`, d.routing.operations.find((o) => o.seq === nl.seq), nl, OP_FIELDS);
+  for (const nl of red.inspection.characteristics) step(`char:${nl.id}`, d.inspection.characteristics.find((c) => c.id === nl.id), nl, CHAR_FIELDS);
+  // open merges from an earlier re-draft are replaced by this one's
+  d.edits = (d.edits as Record<string, unknown>[]).filter((e) => !(e.kind === "merge" && !(e as unknown as Merge).resolved));
+  let n = (d.edits as Record<string, unknown>[]).filter((e) => e.kind === "merge").length;
+  for (const m of merges) {
+    m.id = `m${++n}`;
+    d.edits.push(m as unknown as Record<string, unknown>);
+    log(d.id, actor, "merge_needed", m.path ?? m.field, m.engineer, m.redrafted, at, MERGE_REASON);
+  }
+  return { kept, dropped, merges: merges.length };
 }
 
 function summary(d: Draft) {
@@ -154,8 +274,14 @@ export const mockApi: Api = {
     return clone(get(id));
   },
 
+  async me() {
+    await wait(40);
+    return me();
+  },
+
   async uploadPart(f) {
     await wait(900);
+    need("reviewer", "upload");
     const src = "quad_motor_mount";
     const d = heroDraft(src);
     d.id = Math.random().toString(16).slice(2, 14);
@@ -171,60 +297,62 @@ export const mockApi: Api = {
     d.status = "drafted";
     d.edits = [];
     drafts.set(d.id, d);
-    log(d.id, getUser(), "drafted", null, null, f.file.name);
+    log(d.id, who(), "drafted", null, null, f.file.name);
     return { id: d.id };
   },
 
   async patchOperation(id, seq, patch) {
     await wait(120);
+    need("reviewer", "editing");
     const d = get(id);
     const op = d.routing.operations.find((o) => o.seq === seq);
     if (!op) throw err(404, `not found: operation ${seq}`);
-    editable(d, getUser());
-    applyEdit(d, op as unknown as Record<string, unknown>, `routing.operations[${seq}]`, patch, getUser());
+    editable(d, who());
+    applyEdit(d, op as unknown as Record<string, unknown>, `routing.operations[${seq}]`, `op:${seq}`, patch, who());
     return clone(d);
   },
 
   async patchCharacteristic(id, charId, patch) {
     await wait(120);
+    need("reviewer", "editing");
     const d = get(id);
     const c = d.inspection.characteristics.find((x) => x.id === charId);
     if (!c) throw err(404, `not found: characteristic ${charId}`);
-    editable(d, getUser());
-    applyEdit(d, c as unknown as Record<string, unknown>, `inspection.characteristics[${charId}]`, patch, getUser());
+    editable(d, who());
+    applyEdit(d, c as unknown as Record<string, unknown>, `inspection.characteristics[${charId}]`, `char:${charId}`, patch, who());
     return clone(d);
   },
 
   async answer(id, answers) {
     await wait(300);
+    need("reviewer", "answering");
     const d = get(id);
     if ("quantity" in answers) {
       const q = answers.quantity;
       if (typeof q !== "number" || !Number.isInteger(q) || q < 1) throw err(422, "quantity must be a positive integer");
     }
-    editable(d, getUser());
+    const user = who();
+    editable(d, user);
     const at = now();
     for (const [k, v] of Object.entries(answers)) {
       const part = d.part as unknown as Record<string, unknown>;
       if (part[k] === v) continue;
-      log(d.id, getUser(), "answer", `part.${k}`, part[k], v, at);
-      d.edits.push({ at, by: getUser(), field: `part.${k}`, old: part[k], new: v });
+      log(d.id, user, "answer", `part.${k}`, part[k], v, at);
+      d.edits.push({ at, by: user, field: `part.${k}`, old: part[k], new: v });
       part[k] = v;
       d.routing.questions = d.routing.questions.filter((q) => questionField(q) !== k);
     }
     const qty = answers.quantity;
+    let result: Record<string, unknown> = { questions: d.routing.questions };
     if (typeof qty === "number") {
       const red = await heroRedraft(folder.get(d.id) ?? "", qty);
       if (red) {
-        // the pipeline's own re-draft at this lot size; lines the engineer
-        // already confirmed stay confirmed
-        const okOps = new Set(d.routing.operations.filter((o) => o.confidence.reasons[0] === "engineer confirmed").map((o) => o.seq));
-        const okChars = new Set(d.inspection.characteristics.filter((c) => c.confidence.reasons[0] === "engineer confirmed").map((c) => c.id));
-        for (const o of red.routing.operations) if (okOps.has(o.seq) && !o.confidence.ready) o.confidence = confirm(o.confidence);
-        for (const c of red.inspection.characteristics) if (okChars.has(c.id) && !c.confidence.ready) c.confidence = confirm(c.confidence);
+        // the pipeline's own re-draft at this lot size, with the engineer's review carried over
+        const c = carry(d, red, user, at);
         red.routing.questions = red.routing.questions.filter((q) => d.routing.questions.includes(q));
         d.routing = red.routing;
         d.inspection = red.inspection;
+        result = { ...result, kept_lines: c.kept, confirmation_dropped: c.dropped, merges: c.merges };
       } else {
         const note = "Sample data: no re-draft at this lot size; times unchanged.";
         for (const x of [...d.routing.operations, ...d.inspection.characteristics]) {
@@ -233,37 +361,65 @@ export const mockApi: Api = {
         }
       }
     }
-    log(d.id, getUser(), "redraft", "routing,inspection,drawing", null, { questions: d.routing.questions }, at);
+    log(d.id, user, "redraft", "routing,inspection,drawing", null, result, at);
     return clone(d);
   },
 
-  async approve(id, accept) {
+  async approve(id, accept, reason) {
     await wait(250);
+    need("approver", "approval");
     const d = get(id);
-    const user = getUser();
+    const user = who();
     if (d.status !== "drafted" && d.status !== "in_review") throw err(409, `cannot approve a draft that is ${d.status}`);
-    const refs = acceptableRefs(d);
-    const unknown = accept.filter((a) => !refs.includes(a));
+    const items = new Map<string, AcceptItem>();
+    for (const a of accept as (AcceptItem | string)[]) {
+      const it = typeof a === "string" ? { ref: a } : a;
+      items.set(it.ref, it);
+    }
+    const merged = new Set(pendingMerges(d).map((m) => m.ref));
+    const refs = [...acceptableRefs(d), ...merged];
+    const unknown = [...items.keys()].filter((r) => !refs.includes(r));
     if (unknown.length) throw err(422, `accepted refs are not flagged lines: ${unknown.join(", ")}`);
     if (d.routing.questions.length) throw err(409, "draft has open questions; answer them first");
-    const open = refs.filter((r) => !accept.includes(r));
+    const open = refs.filter((r) => !items.has(r) || merged.has(r));
     if (open.length) throw err(409, `draft has flagged lines; edit them or accept them explicitly (${open.join(", ")})`);
+    const shared = reasonOk(reason) ? reason!.trim() : null;
+    const missing: string[] = [], unconfirmed: string[] = [];
+    const accepted: { ref: string; reason: string; confirmed: boolean }[] = [];
+    for (const ref of refs) {
+      const it = items.get(ref)!;
+      const own = reasonOk(it.reason) ? it.reason!.trim() : null;
+      if (needsConfirm(d, ref)) {
+        if (!it.confirm || !own) unconfirmed.push(ref);
+        else accepted.push({ ref, reason: own, confirmed: true });
+      } else if (own ?? shared) accepted.push({ ref, reason: (own ?? shared)!, confirmed: !!it.confirm });
+      else missing.push(ref);
+    }
+    if (missing.length || unconfirmed.length) {
+      const parts = [
+        missing.length ? `${missing.length} accepted line(s) need a reason` : "",
+        unconfirmed.length ? `${unconfirmed.length} critical or print line(s) need their own confirmation and reason` : "",
+      ].filter(Boolean).join("; ");
+      throw err(422, parts, { message: parts, missing_reason: missing, needs_confirmation: unconfirmed });
+    }
     const at = now();
-    for (const ref of accept) log(d.id, user, "accept", ref, null, "accepted as drafted", at);
+    for (const a of accepted) log(d.id, user, "accept", a.ref, null, a.confirmed ? "confirmed as drafted" : "accepted as drafted", at, a.reason);
     d.status = "approved";
     d.approved_by = user;
     d.approved_at = at;
-    log(d.id, user, "approve", "status", "in_review", "approved", at);
-    log(d.id, user, "sign", "content_sha256", null, "3f9c2b7e41d0a85c6e2f1b94d7a03c58e6b1f2a9d4c7e0b3a5f8d2c1e4b7a690", at);
+    d.approval = { approved_by: user, approved_at: at, content_sha256: "3f9c2b7e41d0a85c6e2f1b94d7a03c58e6b1f2a9d4c7e0b3a5f8d2c1e4b7a690", accepted };
+    log(d.id, user, "approve", "status", "in_review", "approved", at, shared);
+    log(d.id, user, "sign", "content_sha256", null, d.approval.content_sha256, at);
     return clone(d);
   },
 
   async release(id) {
     await wait(150);
+    need("approver", "release");
     const d = get(id);
     if (d.status !== "approved") throw err(409, `only an approved draft can be released (draft is ${d.status})`);
     d.status = "releasing";
-    log(d.id, getUser(), "release_requested", "status", "approved", "releasing");
+    log(d.id, who(), "release_requested", "status", "approved", "releasing");
     const jobId = Math.random().toString(16).slice(2, 14);
     jobs.set(jobId, { draftId: id, started: Date.now() });
     return { job_id: jobId };
