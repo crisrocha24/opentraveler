@@ -203,7 +203,18 @@ def score_pmi(data: Path, work: Path) -> dict:
                 good = [c for c in hits if abs(c["plus"] - d["upper"]) <= 1e-4 and abs(c["minus"] + d["lower"]) <= 1e-4]
                 if good:
                     tol_ok += 1
-                esc += sum(1 for c in hits if c["confidence"]["ready"] and c not in good)
+        # escaped: a ready characteristic whose tolerance is none of the PMI tolerances
+        # given for its value (two PMI dimensions can share a nominal with different
+        # tolerances; a ready row matching either one is not an escape)
+        for c in chars:
+            if not c["confidence"]["ready"]:
+                continue
+            tl = 0.1 if c.get("unit", "mm") == "deg" else 0.01
+            same = [d for d in pmi["dimensions"] if d["upper"] is not None and d["unit"] == c.get("unit", "mm")
+                    and abs(c["nominal"] - d["nominal"]) <= tl]
+            if same and not any(abs(c["plus"] - d["upper"]) <= 1e-4 and abs(c["minus"] + d["lower"]) <= 1e-4
+                                for d in same):
+                esc += 1
         n = len(pmi["dimensions"])
         tot_dims += n
         tot_cov += cov
