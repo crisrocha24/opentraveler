@@ -108,6 +108,8 @@ Every route is also served under `/api`.
   `"confirm": true` and their own reason.
 - Approval is signed with the approver, a timestamp and a SHA-256 of the approved
   content. A change after approval revokes it; release checks the hash.
+- The approver owns the approved content. `ready` means every automated check
+  passed, not that the line is right.
 - A released draft is frozen. Editing it creates a new revision (`<id>-r2`, ...)
   and the old one points to it in `lineage.superseded_by`.
 - Answering a question re-drafts routing, inspection and drawing from the

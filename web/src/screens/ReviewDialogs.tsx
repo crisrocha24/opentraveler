@@ -112,6 +112,7 @@ export function ApproveDialog(props: {
       <p style={{ marginTop: 0 }} className="muted">
         {draft.part.part_number} rev {draft.part.revision}: {draft.routing.operations.length} operations, {draft.inspection.characteristics.length} characteristics.
         The approval is signed with a hash of the draft; any later edit revokes it.
+        By approving, you take responsibility for this routing, inspection plan and drawing as released.
       </p>
       {!approver && <div className="err-box">Approval needs the approver role. {props.me?.user} has: {props.me?.roles.join(", ") || "no roles"}.</div>}
       {err && <div className="err-box">{err}</div>}

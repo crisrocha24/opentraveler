@@ -114,6 +114,18 @@ Status values:
 5. Separation of duties (G047) and title-block signing / markings (G029): the aerospace and defense blockers.
 6. Exports and CSV upload in the web (G034).
 
+## Fixed after the round-2 review (this branch)
+
+- **G048, closed.**
+  - Every API export writes an audit row: user, identity mode and roles, kind, units, file SHA-256, approval hash and superseded-by.
+  - The traveler footer carries printed at and printed by.
+  - AS9102 Form 1 gets an "Exported" row.
+  - A superseded draft exports with a SUPERSEDED watermark or stamp naming the newer revision, which takes priority over NOT APPROVED.
+  - Tests: `test_exports`, `test_api_exports`.
+- **G036, closed.**
+  - The approve dialog says: "By approving, you take responsibility for this routing, inspection plan and drawing as released."
+  - QUICKSTART's review rules state that the approver owns the approved content, and that `ready` means the automated checks passed.
+
 ## Changed on this branch in round 2 (docs only)
 
 - `docs/on-prem-itar.md`:
