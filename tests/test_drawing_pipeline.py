@@ -22,7 +22,7 @@ HERO_PARTS = ["robot_elbow_bracket", "gearbox_housing", "quad_motor_mount", "spi
               "heatsink_block", "pump_hub", "welded_bracket"]
 
 
-def run_chain(part: PartInput, step: str, out: str):
+def run_chain(part: PartInput, step: str, out: str, meta: dict | None = None):
     from mfgr.drawing import draft_drawing
     from mfgr.geometry import analyze
     from mfgr.inspection import draft_plan
@@ -31,8 +31,9 @@ def run_chain(part: PartInput, step: str, out: str):
 
     geo = analyze(step, out)
     routing = draft_routing(part, geo, demo_shop())
-    plan = draft_plan(part, geo, routing)
-    dwg = draft_drawing(part, step, geo, plan, out)
+    meta = meta or {}
+    plan = draft_plan(part, geo, routing, engineer_tolerances=meta.get("tolerances"))
+    dwg = draft_drawing(part, step, geo, plan, out, notes=meta.get("notes"))
     summary = {
         "part": part.part_number, "ready": dwg.confidence.ready, "checks": dwg.checks,
         "reasons": dwg.confidence.reasons, "scale": dwg.confidence.estimates.get("scale"),
@@ -51,7 +52,8 @@ def assert_complete(dwg, plan):
     shown = {d.characteristic_id: d.balloon for d in dwg.dimensions if d.characteristic_id}
     for c in plan.characteristics:
         assert shown.get(c.id), c.id  # every characteristic is on the sheet with its balloon
-    assert sorted(shown.values()) == list(range(1, len(plan.characteristics) + 1))
+    nums = sorted(set(shown.values()))
+    assert nums == list(range(1, len(nums) + 1))
     if not dwg.confidence.ready:
         assert dwg.confidence.reasons  # never not-ready without saying why
 
@@ -85,5 +87,12 @@ def test_hero_parts(tmp_path, name):
     part = PartInput(part_number=meta["part_number"], revision=meta.get("revision", "A"),
                      description=meta.get("description", ""), material=meta.get("material"),
                      quantity=meta.get("quantity"), finish=meta.get("finish"), step_path=step)
-    geo, plan, dwg = run_chain(part, step, str(out))
+    geo, plan, dwg = run_chain(part, step, str(out), meta)
     assert_complete(dwg, plan)
+    # every stated tolerance is on the sheet, with its limits or fit
+    for t in meta.get("tolerances", []):
+        c = next((c for c in plan.characteristics if c.description.lower().startswith(t["feature"].lower())
+                  or (abs(c.nominal - t["nominal"]) < 0.01 and abs(c.plus - abs(t["plus"])) < 1e-9
+                      and abs(c.minus - abs(t["minus"])) < 1e-9)), None)
+        assert c is not None, t
+        assert any(d.characteristic_id == c.id for d in dwg.dimensions), (t, c.id)

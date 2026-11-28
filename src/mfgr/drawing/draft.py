@@ -303,7 +303,8 @@ def _render(part: PartInput, sheet_size: str, views: dict[str, View], b: Builder
 def number_balloons(anns: list[Ann], plan: InspectionPlan, names: list[str]) -> dict[str, int]:
     """Balloon numbers follow the drawing (view by view, reading order) so that the
     characteristics of one callout get consecutive numbers and collapse into a
-    single range balloon. Each characteristic still has its own number."""
+    single range balloon. One displayed value gets one number, shared by every
+    characteristic it stands for."""
     order = {n: i for i, n in enumerate(names)}
     plan_idx = {c.id: i for i, c in enumerate(plan.characteristics)}
 
@@ -319,10 +320,17 @@ def number_balloons(anns: list[Ann], plan: InspectionPlan, names: list[str]) -> 
     out: dict[str, int] = {}
     n = 0
     for a in sorted(anns, key=key):
-        for cid in sorted(a.char_ids, key=lambda c: plan_idx.get(c, 0)):
-            if cid not in out:
-                n += 1
-                out[cid] = n
+        # one balloon per displayed value: every characteristic that value stands for
+        # (two holes' X positions on one ordinate, the 4 diameters of "4X") shares it
+        units = [sorted((c.id for c in v.chars), key=lambda c: plan_idx.get(c, 0)) for v in a.values()]
+        units = [u for u in units if u] + [[c.id] for c in a.extra_chars]
+        for u in units:
+            new = [c for c in u if c not in out]
+            if not new:
+                continue
+            n += 1
+            for c in new:
+                out[c] = n
     for c in plan.characteristics:  # anything not placed keeps a number too
         if c.id not in out:
             n += 1
@@ -386,7 +394,10 @@ def _check_fits(sheet: Sheet, frame) -> list[str]:
 
 
 def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: InspectionPlan, out_dir: str,
-                  sheet_size: str = "A3") -> Drawing:
+                  sheet_size: str = "A3", notes: list[str] | None = None) -> Drawing:
+    """`notes`: the part's own notes (datums, finish requirements), printed after the
+    general notes."""
+    part_notes = list(notes or [])
     os.makedirs(out_dir, exist_ok=True)
     reasons: list[str] = []
     shape = _load_shape(step_path)
@@ -433,6 +444,8 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         ("DIMENSIONS ARE IN MILLIMETERS. INTERPRET PER ASME Y14.5-2018.", None),
         ("\n".join(general_block_lines()), None),
     ]
+    for pn in part_notes:
+        notes.append((pn.upper().rstrip(".") + ".", None))
     if not part.material:
         notes.append(("MATERIAL NOT SPECIFIED - ENGINEER TO CONFIRM.", None))
         reasons.append("material is not specified")

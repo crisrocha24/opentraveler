@@ -370,6 +370,14 @@ class Layout:
             return (cx - w / 2, box[3] + gap, cx + w / 2, box[3] + gap + d)
         return (cx - w / 2, box[1] - gap - d, cx + w / 2, box[1] - gap)
 
+    def _by_no(self, ids) -> dict[int, list[str]]:
+        """balloon number -> the characteristics it stands for (one balloon per
+        displayed dimension, which may carry several characteristics)."""
+        out: dict[int, list[str]] = {}
+        for c in ids:
+            out.setdefault(self.balloon_no[c], []).append(c)
+        return out
+
     def _bw(self, n) -> float:
         if isinstance(n, int):
             return n * (2 * BALLOON_R + 1.0) - 1.0
@@ -394,14 +402,14 @@ class Layout:
         """Balloons stacked in a column beyond the end of a rotated ordinate value."""
         cx = (box[0] + box[2]) / 2
         y = (box[3] + 1.0) if sign > 0 else (box[1] - 1.0)
-        by_no = {self.balloon_no[c]: c for c in a.char_ids}
+        by_no = self._by_no(a.char_ids)
         for g in balloon_groups(list(by_no)):
             w = balloon_width(g)
             cy = y + sign * BALLOON_R
             r = (cx - w / 2, cy - BALLOON_R, cx + w / 2, cy + BALLOON_R)
             if not self.free(r, pad=0.3, check_segs=True):
                 self.problems.append(f"balloon {balloon_label(g)} overlaps other content")
-            self.draw_balloons(a, [by_no[n] for n in range(g[0], g[1] + 1)], r)
+            self.draw_balloons(a, [c for n in range(g[0], g[1] + 1) for c in by_no.get(n, [])], r)
             y += sign * (2 * BALLOON_R + 1.0)
 
     def balloons_for(self, a: Ann, box: Rect, prefer) -> None:
@@ -423,14 +431,14 @@ class Layout:
 
     def draw_balloons(self, a: Ann, ids: list[str], r: Rect) -> None:
         pl = self.placed.setdefault(a.id, Placed(a))
-        by_no = {self.balloon_no[c]: c for c in ids}
+        by_no = self._by_no(ids)
         x = r[0]
         cy = (r[1] + r[3]) / 2
         own = f"{a.id}:b"
         for g in balloon_groups(list(by_no)):
             w = balloon_width(g)
             cx = x + w / 2
-            cids = [by_no[n] for n in range(g[0], g[1] + 1)]
+            cids = [c for n in range(g[0], g[1] + 1) for c in by_no.get(n, [])]
             tag = {"balloon": balloon_label(g), "characteristic-id": " ".join(cids)}
             if g[0] == g[1]:
                 self.sheet.add(Circle(cx, cy, BALLOON_R, layer=TEXT, style="medium", owner=own, tag=tag))
@@ -616,7 +624,7 @@ def notes_height(n_lines: int, size: float = 3.0) -> float:
 def balloon_groups(nums: list[int]) -> list[tuple[int, int]]:
     """Consecutive numbers collapse into ranges: [3,4,5,9] -> [(3,5),(9,9)]."""
     out: list[tuple[int, int]] = []
-    for n in sorted(nums):
+    for n in sorted(set(nums)):
         if out and n == out[-1][1] + 1:
             out[-1] = (out[-1][0], n)
         else:

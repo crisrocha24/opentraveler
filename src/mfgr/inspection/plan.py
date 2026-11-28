@@ -122,7 +122,10 @@ def _feature_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
         if L:
             d.append(_Draft(f, "outside_size", f"{f.id} length {L:g}", L))
     elif k == K.chamfer:
-        d.append(_Draft(f, "chamfer", f"{f.id} chamfer", _p(f, "size"), primary=True, default_kind="edge"))
+        # geometry gives the chamfer leg as "width"; older callers use "size"
+        size = _p(f, "width", "size")
+        d.append(_Draft(f, "chamfer", f"{f.id} chamfer {size:g}" if size else f"{f.id} chamfer", size, primary=True,
+                        default_kind="edge"))
     elif k == K.fillet:
         d.append(_Draft(f, "radius", f"{f.id} radius", _p(f, "radius"), primary=True, default_kind="edge"))
     elif k == K.bend:
@@ -170,9 +173,14 @@ def _making_ops(routing: Routing) -> tuple[dict[str, int], int | None]:
     return first, last_new
 
 
-def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> InspectionPlan:
+def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing,
+               engineer_tolerances: list[dict] | None = None) -> InspectionPlan:
     """Draft the inspection plan. Also writes each characteristic id onto the routing
-    operations that make or re-check it (`Operation.inspection_characteristic_ids`)."""
+    operations that make or re-check it (`Operation.inspection_characteristic_ids`).
+
+    `engineer_tolerances`: the part's stated tolerances (meta.json "tolerances", or a
+    customer drawing's), applied over the defaults with source "engineer"; see
+    `drawing_tolerances`."""
     made_by, last_op = _making_ops(routing)
     drafts = _overall(geo)
     for f in geo.features:
@@ -236,6 +244,12 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
                                   estimates={"band": round(band, 4)}),
         ))
 
+    if engineer_tolerances:
+        from .drawing_tolerances import apply
+        chars = apply(chars, engineer_tolerances, geo, part.quantity, CRITICAL_HALF_BAND_MM)
+        for c in chars:
+            if c.operation_seq is None and c.feature_id is None:
+                c.operation_seq = last_op
     _link_routing(routing, chars)
     return InspectionPlan(part_number=part.part_number, revision=part.revision, characteristics=chars)
 

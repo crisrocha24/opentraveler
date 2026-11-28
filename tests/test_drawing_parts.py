@@ -194,11 +194,25 @@ def assert_ready(dwg, plan):
     by_c = {d.characteristic_id: d for d in dwg.dimensions if d.characteristic_id}
     for c in plan.characteristics:
         assert c.id in by_c, c.id
-    # each characteristic has its own balloon number, 1..N
-    assert sorted(d.balloon for d in by_c.values()) == list(range(1, len(plan.characteristics) + 1))
+    # every characteristic has a balloon; numbers run 1..N with no gaps, one per dimension
+    nums = sorted({d.balloon for d in by_c.values()})
+    assert nums == list(range(1, len(nums) + 1))
+    assert_one_balloon_per_dimension(dwg)
     svg = Path(dwg.svg_path).read_text(encoding="utf-8")
     for c in plan.characteristics:
         assert re.search(r'data-characteristic-id="[^"]*\b' + c.id + r'\b', svg), c.id
+
+
+def assert_one_balloon_per_dimension(dwg):
+    """A dimension text carries one balloon, however many characteristics it covers."""
+    by_text: dict[tuple[str, str], set[int]] = {}
+    for d in dwg.dimensions:
+        if d.characteristic_id and d.balloon:
+            by_text.setdefault((d.view, d.text), set()).add(d.balloon)
+    for k, nums in by_text.items():
+        # a callout line may hold several values (each its own balloon); a plain value one
+        if not any(ch in k[1] for ch in " X"):
+            assert len(nums) == 1, (k, nums)
 
 
 def texts(dwg):

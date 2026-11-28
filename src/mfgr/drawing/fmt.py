@@ -44,7 +44,7 @@ def num(v: float) -> str:
 
 def tol_suffix(nominal: float, plus: float, minus: float, unit: str, kind: str = "linear") -> str:
     """'' when the general tolerance applies exactly, else the explicit tolerance."""
-    g = general_tol(nominal, unit, kind)
+    g = None if kind == "explicit" else general_tol(nominal, unit, kind)
     if g is not None and abs(plus - g) < 1e-9 and abs(minus - g) < 1e-9:
         return ""
     deg = "°" if unit == "deg" else ""

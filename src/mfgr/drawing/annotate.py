@@ -12,6 +12,7 @@ Rules (ASME Y14.5 style):
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -43,8 +44,31 @@ class Val:
         t = self.prefix + value_text(self.nominal, self.unit)
         if self.chars and not self.no_tol and not self.ref:
             c = self.chars[0]
-            t += tol_suffix(self.nominal, c.plus, c.minus, self.unit, self.kind)
+            fit = fit_of(c)
+            if fit:
+                # ISO fit with its limits, e.g. "Ø25 H7 (+0.021/0)"
+                lim = tol_suffix(self.nominal, c.plus, c.minus, self.unit, "explicit").strip()
+                t += f" {fit} ({lim})"
+            else:
+                t += tol_suffix(self.nominal, c.plus, c.minus, self.unit, self.kind)
         return t
+
+
+FIT_RE = re.compile(r"\b([A-Za-z]{1,2}\d{1,2})$")
+
+
+def fit_of(c) -> str | None:
+    """The ISO fit designation the plan carries at the end of the description ('... H7')."""
+    m = FIT_RE.search(c.description.strip())
+    if not m:
+        return None
+    code = m.group(1)
+    # not a feature id / thread size / plain word
+    if code[0] in "FCM" and code[1:].isdigit() and len(code) > 2:
+        return None
+    if code.upper().startswith("M") and code[1:].isdigit():
+        return None
+    return code
 
 
 Part = "str | Val"

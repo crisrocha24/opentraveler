@@ -193,3 +193,37 @@ def test_rotational_center_hole_has_no_radial_position():
     part, geo, r, plan = plan_for(shaft)
     assert not any("position" in c.description for c in chars_of(plan, "F004"))
     assert any("position X" in c.description for c in chars_of(plan, "F005"))  # cross hole along the axis
+
+
+def test_chamfer_nominal_from_geometry_width():
+    """Geometry reports the chamfer leg as "width"; the plan must not fall back to 0."""
+    from mfgr.model import Feature, FeatureKind
+    part, geo = bracket()
+    geo = geo.model_copy(update={"features": [
+        f if f.kind != FeatureKind.chamfer else Feature(id=f.id, kind=f.kind, params={"width": 1.5, "angle": 45.0})
+        for f in geo.features]})
+    plan = draft_plan(part, geo, draft_routing(part, geo, demo_shop()))
+    ch = [c for c in plan.characteristics if "chamfer" in c.description]
+    assert ch and all(c.nominal == 1.5 for c in ch)
+    assert not any("nominal not available" in x for c in ch for x in c.confidence.reasons)
+
+
+def test_engineer_tolerances_override_defaults():
+    part, geo = bracket()
+    r = draft_routing(part, geo, demo_shop())
+    entries = [
+        {"feature": "Hole dia", "nominal": 6.6, "plus": 0.012, "minus": 0.0, "critical": True, "note": "H7"},
+        {"feature": "Bore centre distance", "nominal": 50.0, "plus": 0.02, "minus": 0.02, "critical": True},
+        {"feature": "Face flatness", "nominal": 0.0, "plus": 0.01, "minus": 0.0, "note": "flatness 0.01"},
+    ]
+    base = draft_plan(part, geo, r)
+    plan = draft_plan(part, geo, draft_routing(part, geo, demo_shop()), engineer_tolerances=entries)
+    hole = next(c for c in plan.characteristics if c.description.startswith("F002 hole dia"))
+    assert (hole.plus, hole.minus) == (0.012, 0.0) and hole.description.endswith("H7")
+    assert hole.critical and hole.sampling.kind == "all"
+    assert not any("default general tolerance" in x for x in hole.confidence.reasons)
+    # drafted characteristics keep their ids; unmatched entries are appended
+    assert [c.id for c in plan.characteristics[:len(base.characteristics)]] == [c.id for c in base.characteristics]
+    added = plan.characteristics[len(base.characteristics):]
+    assert [c.description for c in added] == ["Bore centre distance", "Face flatness (flatness 0.01)"]
+    assert added[0].nominal == 50.0 and added[0].plus == 0.02 and added[0].operation_seq is not None
