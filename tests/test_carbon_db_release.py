@@ -71,7 +71,7 @@ def backend():
         b = DbBackend(dsn, env.get("CARBON_COMPANY_ID") or None, env.get("CARBON_USER_ID") or None,
                       mapping=CarbonMapping(create_missing=True),
                       storage_url=env.get("CARBON_STORAGE_URL") or ("http://127.0.0.1:54321/storage/v1" if key else None),
-                      service_key=key)
+                      service_key=key, test_instance=True)
     except CarbonReleaseError as e:  # no company onboarded yet
         pytest.skip(f"Carbon instance has no usable company/user: {e}")
     wc = b.ensure_shop(SHOP)
@@ -360,6 +360,7 @@ def test_100_releases(backend):
     print(f"\nCARBON_DB_100: {passed}/100 releases passed")
     # One machine-readable line; docs/status/carbon_db.json is written from it.
     print("CARBON_DB_100_JSON " + json.dumps({
+        "label": "DB test backend",
         "passed": passed, "total": len(plan), "seconds_total": round(total_s, 2),
         "ms_median": round(1000 * times[len(times) // 2], 1),
         "ms_p95": round(1000 * times[int(len(times) * 0.95) - 1], 1),

@@ -41,6 +41,7 @@ role, which bypasses RLS).
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -144,7 +145,19 @@ class DbBackend(CarbonBackend):
         mapping: CarbonMapping | None = None,
         storage_url: str | None = None,
         service_key: str | None = None,
+        test_instance: bool | None = None,
     ) -> None:
+        # The storage service-role key bypasses row-level security. It is accepted only for an
+        # instance the config explicitly marks as a test instance (test_instance=True or
+        # MFGR_CARBON_TEST_INSTANCE=1); a customer's Carbon gets documents over the API.
+        if test_instance is None:
+            test_instance = os.environ.get("MFGR_CARBON_TEST_INSTANCE", "").strip().lower() in ("1", "true", "yes")
+        if service_key and not test_instance:
+            raise CarbonReleaseError(
+                "refusing the storage service-role key: it bypasses row-level security and is only for a "
+                "Carbon test instance (set test_instance=True or MFGR_CARBON_TEST_INSTANCE=1 for one); "
+                "otherwise attach documents over the API (HttpBackend)")
+        self.test_instance = bool(test_instance)
         self.conn = connect(dsn, connect_timeout)
         self._depth = 0
         self.company_id = company_id or self._only_company()
