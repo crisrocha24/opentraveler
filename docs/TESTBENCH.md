@@ -63,10 +63,19 @@ drawing JSON, GLB) in `<out>/parts/<part>/`, the run summary in `<out>/e2e_summa
 
 `<out>/testbench_status.json` holds the headline figures (parts, passed, failed,
 incomplete, escaped_errors, flagged, release counts, accuracy, timing). The latest
-1,000-part run's copy is committed as `docs/status/testbench.json` for the site.
+reference run's copy is committed as `docs/status/testbench.json` for the site.
 
-On jeranaias the reference runs are in `C:\Users\Jesse\mfgr-runs-win\bench-tb\gallery-200`
-and `...\gallery-1000`; open `gallery\index.html` in either.
+On jeranaias the reference run is in `C:\Users\Jesse\mfgr-runs-win\bench-tb\gallery-200`;
+open `gallery\index.html`. The 1,000-part run waits for the accuracy fixes.
+
+### First 200-part run (27 Nov 2026)
+
+330 s with 6 workers (9 s median per part). Release: 200 of 200 ok through the
+Carbon mock, each killed mid-release and resumed, no duplicates, webhooks handled
+once. Feature recall 0.976, precision 1.0, characteristic coverage 0.948, routing
+sequence match 0.30, median absolute time error 40 %. 51 escaped errors, all on
+weldments (geometry sees one bar, routing marks saw and mill ready). No part
+passes yet: drawing is not merged and routing sequences disagree on 140 of 200.
 
 To rebuild only the gallery (for example after a code change to the report):
 
