@@ -98,9 +98,26 @@ await session("light", async (page) => {
   await page.waitForTimeout(900);
   await key("1");
   await shot("18-after-lot-answer", 800);
+  // the re-draft moved a value the engineer had edited: a merge to resolve
+  if (await page.$(".flagcount.merge")) {
+    await page.click(".flagcount.merge");
+    await shot("18b-merge", 700);
+    await page.click(".mergebox button:has-text('Keep yours') >> nth=0");
+    await page.waitForTimeout(500);
+  }
+  // confirm one line as drafted: asks for a reason
+  await key("j");
+  await key("a");
+  await page.click(".dialog .rchip >> nth=0");
+  await shot("18c-confirm-line");
+  await page.click(".dialog footer button.primary");
+  await page.waitForTimeout(600);
   await page.click("text=Accept flagged…");
+  const shared = await page.$(".dialog .acc > .reason input.reason-in");
+  if (shared) await shared.fill("Matches shop standard; first article will confirm");
   await shot("19-accept-flagged-dialog");
-  await page.check(".dialog input[type=checkbox]");
+  for (const row of await page.$$(".dialog .acc-row")) await (await row.$("input.reason-in")).fill("Checked against the print");
+  await shot("19b-accept-flagged-ready");
   await page.click(".dialog footer button.primary");
   await shot("20-approved", 900);
   await page.click("text=Release…");
@@ -133,6 +150,12 @@ await session("dark", async (page) => {
   await page.goto(`${base}/#/drafts/d-ot1004`);
   await page.waitForSelector(".viewer-canvas canvas");
   await shot("05-released-part", 3200);
+  // signed in through the proxy as a reviewer without the approver role
+  await page.goto(`${base}/?auth=reviewer#/drafts/${draft}`);
+  await page.waitForSelector(".viewer-canvas canvas");
+  await page.waitForTimeout(2000);
+  await page.hover(".topbar .btn.primary");
+  await shot("06-reviewer-role", 500);
 });
 
 console.log("TIMINGS", JSON.stringify(timings));
