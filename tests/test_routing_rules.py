@@ -1,0 +1,218 @@
+"""Routing rules: which operations, in what order, on which work centers."""
+
+from __future__ import annotations
+
+from test_routing_parts import bracket, compound_block, oversize_block, shaft, sheet_bracket
+
+from mfgr.routing import draft_routing
+from mfgr.routing.rules import fits, parse_finish
+from mfgr.routing.shop import demo_shop, labor_rate, machine_rate_per_hr, resolve_material
+
+
+def wcs(routing):
+    return [o.work_center_id for o in routing.operations]
+
+
+def kinds(routing, shop):
+    by_id = {w.id: w.kind for w in shop.work_centers}
+    return [by_id[o.work_center_id] for o in routing.operations]
+
+
+def test_demo_shop_contents():
+    shop = demo_shop()
+    k = {w.kind for w in shop.work_centers}
+    assert {"saw", "mill_3ax", "mill_5ax", "lathe", "laser", "brake", "weld", "deburr", "finish", "inspect",
+            "cmm", "pack", "outside"} <= k
+    assert sum(1 for w in shop.work_centers if w.kind == "mill_3ax") == 2
+    ids = [w.id for w in shop.work_centers]
+    assert len(ids) == len(set(ids))
+    codes = {m.code for m in shop.materials}
+    assert codes == {"AL6061-T6", "AL7075-T6", "SS304", "CS1018", "AS4140", "A36", "POM"}
+    for m in shop.materials:
+        assert 1.0 < m.density_g_cm3 < 9.0 and 0.1 < m.machinability <= 1.5
+    # sourced rates: BLS median x burden, machine cost-of-ownership formula
+    assert 35 < labor_rate("machinist") < 42
+    vmc = next(w for w in shop.work_centers if w.id == "VMC-01")
+    assert vmc.labor_rate_per_hr == labor_rate("machinist")
+    assert 10 < vmc.machine_rate_per_hr < 35
+    assert machine_rate_per_hr(450_000) > machine_rate_per_hr(150_000)
+    for w in shop.work_centers:
+        if w.kind != "outside":
+            assert w.labor_rate_per_hr > 0 and w.default_setup_min > 0
+
+
+def test_material_resolution():
+    shop = demo_shop()
+    assert resolve_material("6061-T6", shop).code == "AL6061-T6"
+    assert resolve_material("Delrin", shop).code == "POM"
+    assert resolve_material("aisi 4140", shop).code == "AS4140"
+    assert resolve_material("Unobtainium", shop) is None
+    assert resolve_material(None, shop) is None
+
+
+def test_bracket_routing_sequence():
+    shop = demo_shop()
+    part, geo = bracket()
+    r = draft_routing(part, geo, shop)
+    assert [o.seq for o in r.operations] == [10 * (i + 1) for i in range(len(r.operations))]
+    ks = kinds(r, shop)
+    assert ks[0] == "saw"
+    mills = [o for o in r.operations if o.work_center_id.startswith("VMC")]
+    # one setup per distinct access axis: +Z, +X, -Z
+    assert len(mills) == 3
+    assert "features from +Z" in mills[0].description
+    assert set(mills[0].feature_ids) >= {"F001", "F002", "F003", "F004", "F005"}
+    assert "F006" in mills[1].feature_ids or "F006" in mills[2].feature_ids
+    assert "F007" in mills[1].feature_ids or "F007" in mills[2].feature_ids
+    # chamfer without axis lands in setup 1, not dropped
+    assert "F008" in mills[0].feature_ids
+    # the cheapest VMC that fits
+    assert all(o.work_center_id == "VMC-01" for o in mills)
+    # in-process inspection right after the setup with the +/-0.02 pocket
+    i1 = r.operations.index(mills[0])
+    assert ks[i1 + 1] == "inspect" and "F005" in r.operations[i1 + 1].feature_ids
+    # deburr after machining, then wash; CMM for the +/-0.02 pocket; final inspection; pack last
+    assert ks.index("deburr") > max(r.operations.index(m) for m in mills)
+    assert ks.index("finish") > ks.index("deburr")
+    assert "cmm" in ks and ks.index("cmm") > ks.index("finish")
+    assert ks[-2] == "inspect" and ks[-1] == "pack"
+    assert r.operations[ks.index("cmm")].feature_ids == ["F005"]
+    # every feature is made by some operation
+    made = {fid for o in r.operations for fid in o.feature_ids}
+    assert {f.id for f in geo.features} <= made
+
+
+def test_only_existing_fitting_work_centers():
+    shop = demo_shop()
+    by_id = {w.id: w for w in shop.work_centers}
+    for make in (bracket, shaft, sheet_bracket, compound_block):
+        part, geo = make()
+        r = draft_routing(part, geo, shop)
+        for o in r.operations:
+            wc = by_id[o.work_center_id]
+            assert o.process_id == wc.process_id
+            dims = geo.stock_size_mm if wc.kind in ("saw", "laser", "brake") else geo.bbox.size
+            assert fits(wc, dims), (o.work_center_id, dims)
+
+
+def test_no_cmm_without_tight_tolerance():
+    shop = demo_shop()
+    part, geo = bracket()
+    loose = [f.model_copy(update={"tolerance": None}) for f in geo.features]
+    r = draft_routing(part, geo.model_copy(update={"features": loose}), shop)
+    ks = kinds(r, shop)
+    assert "cmm" not in ks
+    assert ks.count("inspect") == 1  # final only, no in-process
+
+
+def test_turned_part_uses_lathe():
+    shop = demo_shop()
+    part, geo = shaft()
+    r = draft_routing(part, geo, shop)
+    ks = kinds(r, shop)
+    assert ks[0] == "saw" and ks[1] == "lathe"
+    lathe = r.operations[1]
+    assert {"F001", "F002", "F003", "F004"} <= set(lathe.feature_ids)  # OD, face, center hole
+    # the cross hole needs a mill setup
+    mill = [o for o in r.operations if o.work_center_id.startswith("VMC")]
+    assert len(mill) == 1 and mill[0].feature_ids == ["F005"]
+    assert "cmm" in ks  # +/-0.01 OD
+
+
+def test_sheet_part_laser_and_brake():
+    shop = demo_shop()
+    part, geo = sheet_bracket()
+    r = draft_routing(part, geo, shop)
+    ks = kinds(r, shop)
+    assert ks[0] == "laser" and "saw" not in ks and "mill_3ax" not in ks
+    assert ks[1] == "brake"
+    assert r.operations[1].feature_ids == ["F007", "F008"]
+    assert set(r.operations[0].feature_ids) == {"F001", "F002", "F003", "F004", "F005", "F006"}
+    assert "deburr" in ks
+
+
+def test_compound_axis_goes_to_five_axis():
+    shop = demo_shop()
+    part, geo = compound_block()
+    r = draft_routing(part, geo, shop)
+    five = [o for o in r.operations if o.work_center_id == "5AX-01"]
+    assert len(five) == 1 and five[0].feature_ids == ["F009"]
+
+
+def test_oversize_part_is_flagged():
+    shop = demo_shop()
+    part, geo = oversize_block()
+    r = draft_routing(part, geo, shop)
+    assert any("does not fit" in q for q in r.questions)
+    assert not any(o.confidence.ready for o in r.operations)
+    assert all(any("routing incomplete" in x for x in o.confidence.reasons) for o in r.operations)
+
+
+def test_finish_parsing_and_outside_processing():
+    assert parse_finish("Anodize Type II black")["anodize"]
+    assert parse_finish("heat treat to 28-32 HRC, black oxide")["unknown"] == ["black oxide"]
+    shop = demo_shop()
+    part, geo = bracket(finish="Anodize Type II clear")
+    r = draft_routing(part, geo, shop)
+    osp = [o for o in r.operations if o.work_center_id == "OSP-ANOD"]
+    assert len(osp) == 1 and not osp[0].confidence.ready
+    assert any("purchasing" in x for x in osp[0].confidence.reasons)
+    # anodize on steel is a question
+    part, geo = shaft()
+    part = part.model_copy(update={"finish": "anodize"})
+    r = draft_routing(part, geo, shop)
+    assert any("does not suit" in q for q in r.questions)
+    # unknown finish is routed nowhere -> question + every line blocked
+    part, geo = bracket(finish="powder coat RAL 9005")
+    r = draft_routing(part, geo, shop)
+    assert any("powder coat" in q for q in r.questions)
+    assert not any(o.confidence.ready for o in r.operations)
+
+
+def test_missing_material_and_quantity_are_questions():
+    shop = demo_shop()
+    part, geo = bracket(material=None)
+    r = draft_routing(part, geo, shop)
+    assert any(q.startswith("Material not given") for q in r.questions)
+    mill = next(o for o in r.operations if o.work_center_id == "VMC-01")
+    assert not mill.confidence.ready
+    assert any("material unknown" in x for x in mill.confidence.reasons)
+    deburr = next(o for o in r.operations if o.work_center_id == "DEBURR-01")
+    assert not any("material unknown" in x for x in deburr.confidence.reasons)
+
+    part, geo = bracket(material="Unobtainium")
+    r = draft_routing(part, geo, shop)
+    assert any("Unobtainium" in q for q in r.questions)
+
+    part, geo = bracket(quantity=None)
+    r = draft_routing(part, geo, shop)
+    assert any("quantity" in q.lower() for q in r.questions)
+    assert all(any("quantity" in x for x in o.confidence.reasons) for o in r.operations)
+    assert not any(o.confidence.ready for o in r.operations)
+
+
+def test_missing_finish_is_asked_but_not_blocking():
+    shop = demo_shop()
+    part, geo = bracket(finish=None)
+    r = draft_routing(part, geo, shop)
+    assert any(q.startswith("Finish not specified") for q in r.questions)
+
+
+def test_feature_without_axis_blocks_its_setup():
+    shop = demo_shop()
+    part, geo = bracket()
+    feats = [f.model_copy(update={"axis": None}) if f.id == "F004" else f for f in geo.features]
+    r = draft_routing(part, geo.model_copy(update={"features": feats}), shop)
+    s1 = next(o for o in r.operations if "setup 1" in o.description)
+    assert "F004" in s1.feature_ids
+    assert any("F004" in x and "no access axis" in x for x in s1.confidence.reasons)
+
+
+def test_no_history_means_nothing_ready():
+    shop = demo_shop()
+    part, geo = bracket()
+    r = draft_routing(part, geo, shop, history=None)
+    assert r.operations
+    for o in r.operations:
+        assert not o.confidence.ready
+        assert o.confidence.reasons
