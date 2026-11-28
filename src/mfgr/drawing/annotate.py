@@ -509,10 +509,15 @@ class Builder:
         feats = [f for f in self.geo.features if f.axis is not None and
                  (f.kind in HOLE_KINDS or f.kind in (FeatureKind.pocket, FeatureKind.slot, FeatureKind.step))]
         by_view: dict[str, list[Feature]] = {}
+        incl: dict[tuple, list[Feature]] = {}
+
+        def _sig(f: Feature) -> tuple:
+            return (f.kind, tuple(sorted((k, round(x, 3)) for k, x in f.params.items())))
+
         for ft in feats:
             v = view_for_axis(self.views, _vec(ft.axis), ft)
             if v is None:
-                self.reasons.append(f"{ft.id} ({ft.kind.value}): axis is not along a principal view; not dimensioned")
+                incl.setdefault(_sig(ft), []).append(ft)
                 continue
             if ft.location is None:
                 self.reasons.append(f"{ft.id} ({ft.kind.value}): no location; not dimensioned")
@@ -528,6 +533,28 @@ class Builder:
             by_view.setdefault(v.name, []).append(ft)
         for vname, fs in by_view.items():
             self._holes_in_view(self.views[vname], fs)
+        # features on an inclined face (no principal view sees them true size): a
+        # ballooned note, and the sheet says an auxiliary view is wanted
+        for g in incl.values():
+            g0 = g[0]
+            fid = tuple(f.id for f in g)
+            pp = g0.params
+            pre = f"{len(g)}X " if len(g) > 1 else ""
+            word = {FeatureKind.pocket: "POCKET", FeatureKind.slot: "SLOT"}.get(g0.kind, g0.kind.value.upper())
+            line: list = [pre + word + " "]
+            if g0.kind in HOLE_KINDS:
+                line += [Val(P(pp, "diameter") or 0, feature_ids=fid, prefix=DIA)]
+            else:
+                if P(pp, "width") is not None:
+                    line += [Val(P(pp, "width"), feature_ids=fid), " WIDE"]
+                if P(pp, "length") is not None:
+                    line += [" X ", Val(P(pp, "length"), feature_ids=fid), " LONG"]
+            if P(pp, "depth") is not None:
+                line += [f" {DEPTH}", Val(P(pp, "depth"), feature_ids=fid)]
+            line += [" ON INCLINED FACE"]
+            self.add(Ann(self.nid("N"), "note", None, [line]))
+            self.reasons.append(f"{', '.join(fid)} ({g0.kind.value}): on an inclined face; given as a note, "
+                                "an auxiliary view is wanted")
 
     def _hole_extent(self, ft: Feature) -> float:
         i = principal([ft.axis.x, ft.axis.y, ft.axis.z])
@@ -690,7 +717,13 @@ class Builder:
     def _pattern_lines(self, view: View, pat, g: list[Feature], pos_pts) -> list[list]:
         ids = tuple(ft.id for ft in g)
         if pat.kind == "linear":
-            return [["ON ", Val(pat.pitch, feature_ids=ids), " PITCH"]]
+            out = [["ON ", Val(pat.pitch, feature_ids=ids), " PITCH"]]
+            g0 = g[0]
+            w, dep = P(g0.params, "width"), P(g0.params, "depth")
+            if g0.kind == FeatureKind.slot and w and dep and dep >= 2 * w and pat.pitch > w:
+                # deep slots on a pitch leave fins: the fin is what the part is for
+                out.append([f"{len(g) + 1}X FIN ", Val(round(pat.pitch - w, 4), generic=True), " THK EQ SP"])
+            return out
         cx, cy = view.project(pat.center)
         r = pat.diameter / 2
         self.pcd_circles.append((view.name, cx, cy, r))

@@ -86,7 +86,9 @@ def find_patterns(features: list[Feature], min_linear: int = 3) -> list[Pattern]
         u, v = _frame(ax)
         pts = np.array([[_vec(f.location) @ u, _vec(f.location) @ v] for f in fs])
         level = float(np.mean([_vec(f.location) @ ax for f in fs]))
-        for p in _circular(fs, pts, ax, u, v, level):
+        bores = [np.array([loc @ u, loc @ v]) for loc, cax in centres if abs(abs(float(cax @ ax)) - 1.0) < 1e-3]
+        bores = [c for c in bores if np.min(np.hypot(*(pts - c).T)) > 1.0]  # not a member itself
+        for p in _circular(fs, pts, ax, u, v, level, bores):
             # a pair is "2X ... ON Ø PCD" only about a real centre (a bore, a turned axis,
             # the centre of another circle); otherwise two holes are just two holes
             if p.count >= 3 or any(_same_centre(p, c) for c in centres + [q for q in out if q.count >= 3]):
@@ -124,22 +126,30 @@ def _same_centre(p: "Pattern", c) -> bool:
     return float(np.linalg.norm(d)) < TOL
 
 
-def _circular(fs, pts, ax, u, v, level) -> list[Pattern]:
+def _circular(fs, pts, ax, u, v, level, bores=()) -> list[Pattern]:
     if fs[0].kind in (K.slot, K.pocket):
         return []
-    c = pts.mean(axis=0)
-    r = np.hypot(*(pts - c).T)
-    if np.max(r) < 1.0:
-        return []
     res: list[Pattern] = []
-    # members at one radius about the common centre form one circle (16/19 motor patterns
+    taken: set[int] = set()
+    mean = pts.mean(axis=0)
+    # centres to try: the members' common centre, then every bore along the same axis
+    # (two bolt circles of one hole size around two bores)
+    for ci, c in enumerate([mean] + list(bores)):
+        res += _circles_about(fs, pts, ax, u, v, level, c, real=ci > 0, taken=taken)
+    return res
+
+
+def _circles_about(fs, pts, ax, u, v, level, c, real: bool, taken: set) -> list[Pattern]:
+    r = np.hypot(*(pts - c).T)
+    res: list[Pattern] = []
+    # members at one radius about the centre form one circle (16/19 motor patterns
     # split into two 2X circles; a single ring is one circle)
     for rad in sorted({round(float(x), 2) for x in r}):
-        idx = [k for k in range(len(fs)) if abs(r[k] - rad) < TOL]
+        idx = [k for k in range(len(fs)) if abs(r[k] - rad) < TOL and k not in taken]
         if len(idx) < 2 or rad < 1.0:
             continue
         sub = pts[idx]
-        if np.hypot(*(sub.mean(axis=0) - c)) > TOL:
+        if np.hypot(*(sub.mean(axis=0) - c)) > TOL and not (real and len(idx) >= 3):
             continue  # this subset alone is not centred: not a circle pattern
         ang = np.degrees(np.arctan2(sub[:, 1] - c[1], sub[:, 0] - c[0])) % 360.0
         order = np.argsort(ang)
@@ -151,6 +161,7 @@ def _circular(fs, pts, ax, u, v, level) -> list[Pattern]:
         if len(idx) == 2 and abs(steps[0] - 180.0) > ANG_TOL:
             continue
         members = [fs[idx[k]] for k in order]
+        taken |= set(idx)
         center = c[0] * u + c[1] * v + level * ax
         res.append(Pattern("circular", members, ax, center=center, diameter=round(2 * rad, 3), equal=equal,
                            start_deg=round(float(ang[0]), 3)))
