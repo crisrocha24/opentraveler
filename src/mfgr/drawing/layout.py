@@ -333,8 +333,9 @@ class Layout:
             cy = (r[1] + r[3]) / 2
             no = self.balloon_no[cid]
             own = f"{a.id}:b"
-            self.sheet.add(Circle(cx, cy, BALLOON_R, layer=TEXT, style="medium", owner=own))
-            t = Text(cx, cy, str(no), BALLOON_TS, layer=TEXT, anchor="middle", owner=own, kind="balloon")
+            tag = {"balloon": no, "characteristic-id": cid}
+            self.sheet.add(Circle(cx, cy, BALLOON_R, layer=TEXT, style="medium", owner=own, tag=tag))
+            t = Text(cx, cy, str(no), BALLOON_TS, layer=TEXT, anchor="middle", owner=own, kind="balloon", tag=tag)
             self.sheet.add(t)
             self.rects.append(((cx - BALLOON_R, cy - BALLOON_R, cx + BALLOON_R, cy + BALLOON_R), own))
             pl.balloons.append((no, cx, cy))

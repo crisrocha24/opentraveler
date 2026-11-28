@@ -51,11 +51,30 @@ def write_svg(sheet: Sheet, path: str) -> None:
             tag = "polygon" if p.closed else "polyline"
             fill = f' fill="{INK}"' if p.fill else ""
             out.append(f'<{tag} points="{pts}" {stroke_attrs(p.style)}{fill}/>')
-        elif isinstance(p, Circle):
+        elif isinstance(p, Circle) and not p.tag:
             out.append(f'<circle cx="{p.cx:.3f}" cy="{Y(p.cy):.3f}" r="{p.r:.3f}" {stroke_attrs(p.style)}/>')
     out.append("</g>")
+    # balloons: one group per balloon so the review UI can select its characteristic
+    btexts = {(t.tag["balloon"], t.tag["characteristic-id"], round(t.x, 3), round(t.y, 3)): t
+              for t in sheet.texts() if t.tag}
+    for p in sheet.prims:
+        if isinstance(p, Circle) and p.tag:
+            no, cid = p.tag["balloon"], p.tag["characteristic-id"]
+            t = btexts.get((no, cid, round(p.cx, 3), round(p.cy, 3)))
+            out.append(f'<g class="balloon" data-balloon="{no}" data-characteristic-id="{html.escape(str(cid))}">'
+                       f'<circle cx="{p.cx:.3f}" cy="{Y(p.cy):.3f}" r="{p.r:.3f}" fill="#ffffff" stroke="{INK}" '
+                       f'{stroke_attrs(p.style)}/>')
+            if t is not None:
+                for piece in _text_pieces(t):
+                    if piece[0] == "run":
+                        _, s, (x, y) = piece
+                        out.append(f'<text x="{x:.3f}" y="{Y(y):.3f}" font-size="{t.size:.2f}" fill="{INK}" '
+                                   f'font-family="Helvetica, Arial, Liberation Sans, sans-serif">{html.escape(s)}</text>')
+            out.append("</g>")
     out.append(f'<g fill="{INK}" stroke="none" font-family="Helvetica, Arial, Liberation Sans, sans-serif">')
     for t in sheet.texts():
+        if t.tag:
+            continue
         weight = ' font-weight="bold"' if t.bold else ""
         for piece in _text_pieces(t):
             if piece[0] == "run":

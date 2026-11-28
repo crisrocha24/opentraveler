@@ -255,11 +255,9 @@ def draft_drawing(part: PartInput, step_path: str, geo: PartGeometry, plan: Insp
         else:
             for a in b.anns:
                 if a.kind == "linear" and a.rank == 2 and a.view == chain[0].view and a.side == chain[0].side:
-                    if a.char_ids:
-                        reasons.append(f"overall length carries {a.char_ids} but every chain link is also "
-                                       "toleranced; the chain over-dimensions the part")
-                    else:
-                        a.ref = True
+                    # every link is inspected: the overall becomes a reference dimension
+                    # (still ballooned, as first-article practice allows)
+                    a.ref = True
 
     # notes: general, feature notes, then characteristics that are notes by nature
     notes: list[tuple[str, Ann | None]] = [

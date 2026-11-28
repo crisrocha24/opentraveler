@@ -35,10 +35,12 @@ class Val:
     generic: bool = False  # an overall size: may bind to characteristics without a feature
     prefix: str = ""
     chars: list = field(default_factory=list)  # bound Characteristic objects
+    no_tol: bool = False  # thread sizes etc.: the class, not a +/- tolerance, applies
+    ref: bool = False
 
     def render(self) -> str:
         t = self.prefix + value_text(self.nominal, self.unit)
-        if self.chars:
+        if self.chars and not self.no_tol and not self.ref:
             c = self.chars[0]
             t += tol_suffix(self.nominal, c.plus, c.minus, self.unit)
         return t
@@ -81,6 +83,9 @@ class Ann:
             s = "".join(p.render() if isinstance(p, Val) else p for p in ln)
             out.append(s)
         if self.ref and out:
+            for v in self.values():
+                v.ref = True
+            out = ["".join(p.render() if isinstance(p, Val) else p for p in ln) for ln in self.lines]
             out[0] = f"({out[0]})"
         return out
 
@@ -368,15 +373,16 @@ class Builder:
         pre = f"{count}X " if count > 1 else ""
         d = P(p, "diameter", "dia", "drill_diameter")
         depth = P(p, "depth")
-        thru = ft.kind == FeatureKind.through_hole or depth is None or depth >= self._hole_extent(ft) - 1e-3
+        thru = (ft.kind == FeatureKind.through_hole or (P(p, "through") or 0) > 0.5 or depth is None
+                or depth >= self._hole_extent(ft) - 1e-3)
         lines: list[list] = []
         if ft.kind == FeatureKind.threaded_hole:
-            major = P(p, "thread_diameter", "major_diameter", "nominal_diameter") or d
+            major = P(p, "thread_nominal", "thread_diameter", "major_diameter", "nominal_diameter") or d
             pitch = P(p, "pitch", "thread_pitch")
             tdepth = P(p, "thread_depth") or (None if thru else depth)
-            ln = [pre, "M", Val(major or 0, feature_ids=fid)]
+            ln = [pre, "M", Val(major or 0, feature_ids=fid, no_tol=True)]
             if pitch:
-                ln += ["x", Val(pitch, feature_ids=fid)]
+                ln += ["x", Val(pitch, feature_ids=fid, no_tol=True)]
             if tdepth and not thru:
                 ln += [f" {DEPTH}", Val(tdepth, feature_ids=fid)]
             else:
@@ -402,7 +408,9 @@ class Builder:
 
     def _holes_in_view(self, view: View, fs: list[Feature]) -> None:
         b = view.bbox
-        x0, y0 = b[0], b[1]
+        # datum corner = the world-minimum corner (the inspection plan measures from there)
+        x0 = b[0] if float(view.xdir.sum()) > 0 else b[2]
+        y0 = b[1] if float(view.ydir.sum()) > 0 else b[3]
         # group identical holes
         groups: list[list[Feature]] = []
         for ft in fs:
@@ -514,7 +522,7 @@ class Builder:
         idx = 0 if axis == "x" else 1
         uniq: dict[float, list] = {}
         for q in pts:
-            key = round(q[idx] - datum, 3)
+            key = round(abs(q[idx] - datum), 3)
             if abs(key) < 1e-3:
                 continue
             uniq.setdefault(key, []).append(q)
@@ -554,18 +562,27 @@ class Builder:
                          p1=dpt, rank=0))
 
     def other_features(self) -> None:
+        """Edge breaks as grouped notes ("4X FILLET R2"), one balloon per characteristic."""
+        groups: dict[tuple, list[Feature]] = {}
         for ft in self.geo.features:
             p = ft.params
             if ft.kind == FeatureKind.chamfer:
-                s = P(p, "size", "distance", "length", "width")
+                s = P(p, "size", "width", "distance")
                 if s is not None:
-                    ang = P(p, "angle") or 45.0
-                    self.add(Ann(self.nid("N"), "note", None,
-                                 [["CHAMFER ", Val(s, feature_ids=(ft.id,)), " X ", Val(ang, unit="deg", feature_ids=(ft.id,))]]))
+                    groups.setdefault(("C", round(s, 3), round(P(p, "angle") or 45.0, 2)), []).append(ft)
             elif ft.kind == FeatureKind.fillet:
                 r = P(p, "radius")
                 if r is not None:
-                    self.add(Ann(self.nid("N"), "note", None, [["FILLET R", Val(r, feature_ids=(ft.id,))]]))
+                    groups.setdefault(("R", round(r, 3)), []).append(ft)
+        for key, fs in sorted(groups.items(), key=lambda kv: kv[0]):
+            fids = tuple(f.id for f in fs)
+            pre = f"{len(fs)}X " if len(fs) > 1 else ""
+            if key[0] == "C":
+                line = [pre + "CHAMFER ", Val(key[1], feature_ids=fids), " X ",
+                        Val(key[2], unit="deg", feature_ids=fids, no_tol=True)]
+            else:
+                line = [pre + "FILLET R", Val(key[1], feature_ids=fids)]
+            self.add(Ann(self.nid("N"), "note", None, [line]))
 
 
 def _closest_on_seg(a, c, p):
@@ -580,7 +597,7 @@ def _closest_on_seg(a, c, p):
 
 # ---------- binding characteristics ----------
 
-GDT_WORDS = ("flat", "parallel", "perpendic", "position", "true pos", "roughness", " ra", "ra ", "finish",
+GDT_WORDS = ("flat", "parallel", "perpendic", "true pos", "roughness", " ra", "ra ", "finish",
              "concentric", "runout", "cylindric", "profile", "straight", "circular", "angular", "symmetr",
              "thread", "surface", "visual", "burr", "hardness", "coating")
 
@@ -620,4 +637,6 @@ def bind(anns: list[Ann], chars: list) -> tuple[list, list[str]]:
 
 def is_note_characteristic(c) -> bool:
     d = f" {c.description.lower()} "
+    if "position" in d and abs(c.nominal) < 1e-9:
+        return True  # true position tolerance, not a size
     return any(w in d for w in GDT_WORDS)

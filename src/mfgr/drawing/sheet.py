@@ -66,6 +66,7 @@ class Circle:
     layer: str = VISIBLE
     style: str = "visible"
     owner: str | None = None
+    tag: dict | None = None  # balloon metadata (SVG data- attributes)
 
 
 @dataclass
@@ -83,6 +84,7 @@ class Text:
     bold: bool = False
     owner: str | None = None
     kind: str = "dim"  # dim | balloon | title | label | note
+    tag: dict | None = None
 
     @property
     def width(self) -> float:

@@ -124,6 +124,13 @@ def _discretize(edge) -> tuple[list[tuple[float, float]], tuple[float, float, fl
     return pts, circle, False
 
 
+def _to_edge(s):
+    from OCP.TopoDS import TopoDS
+
+    f = getattr(TopoDS, "Edge_s", None) or TopoDS.Edge  # OCP 7.7 vs 7.8
+    return f(s)
+
+
 def _edges(shape):
     from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
@@ -133,7 +140,7 @@ def _edges(shape):
         return
     ex = TopExp_Explorer(shape, TopAbs_EDGE)
     while ex.More():
-        yield TopoDS.Edge_s(ex.Current())
+        yield _to_edge(ex.Current())
         ex.Next()
 
 
