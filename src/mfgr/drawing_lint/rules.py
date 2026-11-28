@@ -60,6 +60,7 @@ class Config:
 class Ctx:
     sheet: SheetModel
     plan: list[dict] | None = None  # [{"id","nominal","plus","minus","critical","description","unit"}]
+    plan_datums: list[dict] | None = None  # InspectionPlan.datums: [{"letter","kind","feature_id","source",...}]
     meta: dict | None = None  # part requirements (examples/hero/*.meta.json shape)
     drawing: dict | None = None  # mfgr.model.Drawing as dict
     geometry: dict | None = None  # mfgr.model.PartGeometry as dict
@@ -1428,6 +1429,233 @@ def rule_ins(ctx: Ctx) -> list[Violation]:
     return out
 
 
+# ================================================================ plan-driven GD&T and attribution
+
+_GDT_DESC = re.compile(r"true position|position|flatness|perpendicular|parallel|runout|profile|concentric|"
+                       r"symmetry|straightness|angularity|cylindricity|roundness|circularity", re.I)
+_AXIS_TAG = re.compile(r"\b(?:size|leg|length|width|height|pitch|distance)\s+([XYZ])\b", re.I)
+_FEATURE_WORDS = re.compile(r"\b(SLOT|HOLE|THRU|POCKET|RECESS|GROOVE|KEYWAY|KEYSEAT|COUNTERBORE|CBORE)\b|[Ø⌀↧]|"
+                            r"\bM\d", re.I)
+
+
+def _rows(ctx: Ctx) -> dict[str, dict]:
+    return {c["id"]: c for c in (ctx.plan or []) if c.get("id")}
+
+
+def _fids(c: dict) -> set[str]:
+    ids = set(c.get("feature_ids") or [])
+    if c.get("feature_id"):
+        ids.add(c["feature_id"])
+    return ids
+
+
+def _is_gdt_row(c: dict) -> bool:
+    return float(c.get("nominal") or 0.0) == 0.0 and bool(_GDT_DESC.search(c.get("description") or ""))
+
+
+def _dim_texts(ctx: Ctx) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = defaultdict(list)
+    for d in (ctx.drawing or {}).get("dimensions") or []:
+        if d.get("characteristic_id") and d.get("text") is not None:
+            out[d["characteristic_id"]].append(str(d["text"]))
+    return out
+
+
+def rule_ins07_attribution(ctx: Ctx) -> list[Violation]:
+    """INS-07: a ballooned characteristic must be the requirement the annotation states. A
+    requirement ballooned onto some other dimension is gauged against the wrong feature, so
+    every mismatch is critical."""
+    rows = _rows(ctx)
+    texts = _dim_texts(ctx)
+    if not rows or not texts:
+        return []
+    out: list[Violation] = []
+    sheet_text = " ".join(t.s.upper() for t in ctx.sheet.texts)
+    where = {cid: (b.cx, b.cy) for b in ctx.sheet.balloons for cid in b.char_ids}
+    flagged: set[str] = set()
+
+    def bad(cid: str, why: str) -> None:
+        if cid in flagged:
+            return
+        flagged.add(cid)
+        c = rows[cid]
+        out.append(Violation("INS-07", Severity.critical, f"{cid} '{c.get('description', '')}' is ballooned on "
+                                                           f"'{texts[cid][0]}': {why}", where.get(cid)))
+
+    dias = {float(r.get("nominal") or 0) for r in rows.values() if re.search(r"\bdia", r.get("description") or "", re.I)}
+    dias |= {float(x) for x in re.findall(r"[Ø⌀]\s*(\d+(?:\.\d+)?)", sheet_text)}
+    for cid, ts in texts.items():
+        c = rows.get(cid)
+        if not c:
+            continue
+        desc = c.get("description") or ""
+        t = " ".join(ts)
+        u = t.upper()
+        nom = float(c.get("nominal") or 0.0)
+        if re.search(r"\bweld\b|\bthroat\b", re.sub(r"\(.*?\)", " ", desc), re.I):  # not '(after welding)'
+            if not re.search(r"WELD|\ba\s?\d|⌳|◣", t, re.I):
+                bad(cid, "a weld size belongs in a weld symbol, not a linear dimension")
+            continue
+        if re.search(r"between body faces|\bthickness\b|\bbody size\b", desc, re.I) and _FEATURE_WORDS.search(u) \
+                and not re.search(r"\bTHK\b|THICK", u):
+            bad(cid, "a thickness between faces is attached to another feature's callout")
+            continue
+        if re.search(r"\bpitch\b", desc, re.I) and "PITCH" not in u and not _GDT_DESC.search(desc) and nom > 0 \
+                and re.search(rf"\b{re.escape(_fmt(nom))}\s+PITCH\b", sheet_text):
+            bad(cid, f"the pattern callout states the {_fmt(nom)} pitch; the toleranced pitch is ballooned on a "
+                     "separate dimension that measures something else")
+            continue
+        if nom > 0 and not _is_gdt_row(c) and not re.search(r"\bthread\b", desc, re.I):
+            vals = [n.value for n in numbers(t)] + [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)", t)]
+            if not any(abs(v - nom) < 5e-3 for v in vals) and not (
+                    re.search(r"keyway|keyseat|key seat", desc, re.I)
+                    and any(abs(v + nom - D) < 5e-3 for v in vals for D in dias)):  # depth from the far side
+                bad(cid, f"the annotation does not state {_fmt(nom)}")
+                continue
+    # characteristics sharing one balloon must describe one feature in one direction
+    for b in ctx.sheet.balloons:
+        cs = [rows[i] for i in b.char_ids if i in rows]
+        tags = {m.group(1).upper() for c in cs for m in [_AXIS_TAG.search(c.get("description") or "")] if m}
+        if len(tags) > 1:
+            for c in cs:  # the overall size is the dimension drawn; the passengers are misattributed
+                m = _AXIS_TAG.search(c.get("description") or "")
+                if m and c["id"] in texts and not re.match(r"\s*overall\b", c.get("description") or "", re.I):
+                    bad(c["id"], f"one annotation carries requirements in different directions ({', '.join(sorted(tags))})")
+    return out
+
+
+def rule_tol09_datum_attached(ctx: Ctx) -> list[Violation]:
+    """TOL-09: a datum feature symbol's triangle sits on the datum feature - its outline, an
+    extension line from it, or the leader/frame of the feature's size callout."""
+    sm = ctx.sheet
+    segs = [s for s in sm.segs if s.cls in ("visible", "hidden", "thin", "medium")]
+    circs = [c for c in sm.circles if c.cls in ("visible", "hidden")]
+    out = []
+    for a in sm.arrows:
+        p = a.pts
+        if len(p) != 3:
+            continue
+        sides = sorted(math.dist(p[k], p[(k + 1) % 3]) for k in range(3))
+        if sides[0] < 0.7 * sides[2] or sides[2] > 8:
+            continue  # a slender arrowhead, not a datum triangle
+        x0, y0 = min(q[0] for q in p), min(q[1] for q in p)
+        x1, y1 = max(q[0] for q in p), max(q[1] for q in p)
+        if sm.title and rect_contains(sm.title, (x0 + x1) / 2, (y0 + y1) / 2):
+            continue
+        # the base: the side whose two corners share x or y (sheets are orthogonal); else the longest
+        best = None
+        for k in range(3):
+            a0, a1 = p[k], p[(k + 1) % 3]
+            if abs(a0[0] - a1[0]) < 0.05 or abs(a0[1] - a1[1]) < 0.05:
+                best = (a0, a1)
+        if best is None:
+            k = max(range(3), key=lambda k: math.dist(p[k], p[(k + 1) % 3]))
+            best = (p[k], p[(k + 1) % 3])
+        mx, my = (best[0][0] + best[1][0]) / 2, (best[0][1] + best[1][1]) / 2
+        on = any(point_seg_dist(mx, my, s) <= 0.4 for s in segs) or any(point_circle_dist(mx, my, c) <= 0.4
+                                                                        for c in circs)
+        if not on:
+            out.append(Violation("TOL-09", Severity.major, "datum feature symbol touches no feature: its triangle "
+                                                           "must sit on the datum feature's outline or an extension "
+                                                           "line from it", (mx, my)))
+    return out
+
+
+def _basic_values(desc: str) -> list[float]:
+    """Values a plan row declares BASIC: 'on PCD 95 BASIC, 6X 60 deg BASIC' -> [95, 60];
+    'on 2X 92 X x 2X 56 Y pitch BASIC' -> [92, 56]. Counts (2X) are not values."""
+    d = re.sub(r"\(.*?\)", " ", desc)
+    out = []
+    for clause in re.findall(r"([^,;|]*?)\bBASIC\b", d, re.I):
+        clause = re.split(r"\bon\b", clause, flags=re.I)[-1]
+        for m in re.finditer(r"(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])(?!\s*deg)", clause):
+            out.append(float(m.group(1)))
+    return out
+
+
+def _boxed_numbers(ctx: Ctx) -> list[float]:
+    vals = []
+    for t in ctx.sheet.texts:
+        if t.region != "sheet" or not _boxed(t, ctx.sheet.segs):
+            continue
+        m = re.fullmatch(r"\s*[Ø⌀]?\s*(\d+(?:\.\d+)?)\s*°?\s*", t.s)
+        if m:
+            vals.append(float(m.group(1)))
+    return vals
+
+
+def rule_tol10_basic_boxed(ctx: Ctx) -> list[Violation]:
+    """TOL-10: a location the plan declares BASIC is a boxed basic dimension on the sheet
+    (or the difference of two boxed ordinates)."""
+    rows = _rows(ctx)
+    if not rows:
+        return []
+    boxed = _boxed_numbers(ctx)
+    diffs = {round(abs(a - b), 3) for a in boxed for b in boxed}
+    out = []
+    for cid, c in rows.items():
+        for v in dict.fromkeys(_basic_values(c.get("description") or "")):
+            if any(abs(v - b) < 5e-3 for b in boxed) or round(v, 3) in diffs:
+                continue
+            out.append(Violation("TOL-10", Severity.major, f"{cid}: {_fmt(v)} is BASIC in the plan but no boxed "
+                                                           f"basic dimension gives it on the sheet"))
+    return out
+
+
+def rule_tol11_basic_and_tolerance(ctx: Ctx) -> list[Violation]:
+    """TOL-11: a location is either basic (under a position tolerance) or toleranced - never
+    both. Two plan rows giving one location both ways put two controls on the sheet."""
+    rows = _rows(ctx)
+    out = []
+    for cid, c in rows.items():
+        vals = _basic_values(c.get("description") or "")
+        if not vals:
+            continue
+        for oid, o in rows.items():
+            if oid == cid or _is_gdt_row(o):
+                continue
+            if not (float(o.get("plus") or 0) or float(o.get("minus") or 0)):
+                continue
+            if not (_fids(o) & _fids(c)):
+                continue
+            if not re.search(r"PCD|bolt circle|pitch|centre distance|center distance|distance|position|"
+                             r"height above", o.get("description") or "", re.I):
+                continue
+            if any(abs(float(o.get("nominal") or 0) - v) < 5e-3 for v in vals):
+                out.append(Violation("TOL-11", Severity.major,
+                                     f"{oid} tolerances {_fmt(float(o['nominal']))} (+{_fmt(float(o.get('plus') or 0))}"
+                                     f"/-{_fmt(float(o.get('minus') or 0))}) while {cid} makes it BASIC under a "
+                                     "position tolerance: resolve to one control"))
+    return out
+
+
+def rule_tol12_draft_datums(ctx: Ctx) -> list[Violation]:
+    """TOL-12: a feature control frame cites only datums an engineer has confirmed. A frame on
+    a draft datum reference frame is a guess printed as a requirement."""
+    draft = {d.get("letter"): d for d in (ctx.plan_datums or [])
+             if d.get("letter") and (d.get("source") == "draft" or d.get("ready") is False)}
+    if not draft:
+        return []
+    cited: dict[str, set[str]] = defaultdict(set)
+    for d in (ctx.drawing or {}).get("dimensions") or []:
+        t = str(d.get("text") or "")
+        if "│" not in t:
+            continue
+        for cell in t.split("│"):
+            for L in re.findall(r"\b([A-Z])\b", cell.strip()) if re.fullmatch(r"\s*[A-Z](?:\s*-\s*[A-Z])?\s*", cell) \
+                    else []:
+                cited[L].add(d.get("characteristic_id") or "?")
+    hit = [L for L in sorted(cited) if L in draft]
+    if not hit:
+        return []
+    n = len({c for L in hit for c in cited[L]})
+    parts = "; ".join(f"{L} = {draft[L].get('note') or draft[L].get('source', 'not ready')}" for L in hit)
+    return [Violation("TOL-12", Severity.major,
+                      f"{n} feature control frame(s) cite datum(s) {', '.join(hit)}, which the plan marks draft "
+                      f"(not engineer-confirmed): {parts}. Confirm the datum reference frame before printing "
+                      "frames on it")]
+
+
 ALL_RULES = [
     rule_tol01, rule_tol03_general, rule_tol04_datums, rule_tol06_finish,
     rule_cmp03_hidden, rule_cmp04_decimals, rule_cmp07_operation, rule_tol08_gdt_notes, rule_con08_callouts,
@@ -1438,4 +1666,9 @@ ALL_RULES = [
     rule_lay05_arrows, rule_lay06_balloons, rule_lay07_fill, rule_lay08_scale, rule_lay10_inside,
     rule_tbn01_titleblock, rule_tbn02_identity, rule_tbn03_notes, rule_tbn04_numbering,
     rule_ins,
+    rule_ins07_attribution,
+    rule_tol09_datum_attached,
+    rule_tol10_basic_boxed,
+    rule_tol11_basic_and_tolerance,
+    rule_tol12_draft_datums,
 ]

@@ -25,7 +25,7 @@ from .rules import ALL_RULES, Config, Ctx, Severity, Violation
 from .svgsheet import SheetModel, read_svg
 
 __all__ = ["lint", "lint_sheet", "verdict", "Violation", "Severity", "Config", "read_svg", "SheetModel",
-           "load_plan", "load_json"]
+           "load_plan", "load_plan_datums", "load_json"]
 
 MAX_MINOR = 2
 
@@ -64,9 +64,21 @@ def load_plan(x: Any) -> list[dict] | None:
     return None
 
 
+def load_plan_datums(x: Any) -> list[dict] | None:
+    """The plan's datum reference frame (InspectionPlan.datums), when the plan carries one."""
+    if x is None or isinstance(x, list):
+        return None
+    d = load_json(x)
+    if not d or not isinstance(d.get("datums"), list):
+        return None
+    return [load_json(r) or {} for r in d["datums"]]
+
+
 def lint_sheet(sheet: SheetModel, *, plan=None, meta=None, drawing=None, geometry=None,
                config: Config | None = None) -> list[Violation]:
-    ctx = Ctx(sheet, load_plan(plan), load_json(meta), load_json(drawing), load_json(geometry), config or Config())
+    ctx = Ctx(sheet, load_plan(plan), None, load_json(meta), load_json(drawing), load_json(geometry),
+              config or Config())
+    ctx.plan_datums = load_plan_datums(plan)
     out: list[Violation] = []
     for rule in ALL_RULES:
         try:

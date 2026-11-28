@@ -686,3 +686,128 @@ def test_enlarged_detail_needs_no_axis(tmp_path):
     sh2 = Sheet().plate(40, 90, 200, 110).line(35, 100, 205, 100, "center")
     sh2.rect(300, 60, 310, 110).rect(310, 80, 340, 95)
     assert [v for v in run(sh2, tmp_path, geometry=geo) if v.rule == "CON-03" and "axis" in v.message]
+
+
+# ---------------------------------------------------------------- round 11: plan-driven GD&T and attribution
+
+def _row(cid, desc, nom, plus=0.0, minus=0.0, fids=None, source="engineer"):
+    return {"id": cid, "description": desc, "nominal": nom, "plus": plus, "minus": minus,
+            "feature_ids": fids or [], "feature_id": (fids or [None])[0], "critical": False, "source": source}
+
+
+def _basic(sh: Sheet, x: float, y: float, s: str) -> Sheet:
+    from mfgr.drawing_lint.svgsheet import _text_width
+
+    w = _text_width(s, 3.5, False)
+    return sh.rect(x - 2.0, y - 3.7, x + w + 2.0, y + 1.55, "thin").text(x, y, s)
+
+
+def _attr(tmp_path, rows, dims, balloons, extra_text=()):
+    sh = Sheet().plate()
+    for k, (label, ids) in enumerate(balloons):
+        sh.balloon(label, ids, 320 + 14 * k, 120)
+    for k, s in enumerate(extra_text):
+        sh.text(310, 140 + 6 * k, s)
+    drawing = {"dimensions": [{"characteristic_id": c, "text": t, "view": "top"} for c, t in dims]}
+    found = run(sh, tmp_path, plan={"characteristics": rows}, drawing=drawing)
+    return {(v.rule, v.severity.value, v.message.split(" ")[0]) for v in found if v.rule == "INS-07"}
+
+
+def test_weld_throat_printed_as_a_dimension_is_critical(tmp_path):
+    rows = [_row("C025", "Fillet weld throat a6 upright, a5 gussets 6", 6.0, 1.0, 0.0)]
+    assert ("INS-07", "critical", "C025") in _attr(tmp_path, rows, [("C025", "6 +1/0")], [("8", ["C025"])])
+    assert not _attr(tmp_path, rows, [("C025", "WELD a6 / a5 PER NOTE 4")], [("8", ["C025"])])
+    # welded round 11 false positive: a bore finished '(after welding)' is not a weld size
+    bore = [_row("C006", "F001 hole dia 20.00 [Pin bore dia (after welding) H8]", 20.0, 0.033, 0.0, ["F001"])]
+    assert not _attr(tmp_path, bore, [("C006", "Ø20 H8 (+0.033/0) THRU")], [("6", ["C006"])])
+
+
+def test_keyway_depth_from_the_far_side_states_the_requirement(tmp_path):
+    # spindle round 11: t1 = 4 on a Ø25 shaft dimensioned as 21 to the far side (ASME practice)
+    rows = [_row("C001", "F001 shaft dia 25.00", 25.0, 0.0, 0.013, ["F001"]),
+            _row("C005", "F002 keyway depth [Keyway depth (t1)]", 4.0, 0.0, 0.2, ["F002"])]
+    dims = [("C001", "Ø25 h6"), ("C005", "21 0/-0.2")]
+    assert not _attr(tmp_path, rows, dims, [("1", ["C001"]), ("5", ["C005"])])
+    assert ("INS-07", "critical", "C005") in _attr(tmp_path, rows, [("C001", "Ø25 h6"), ("C005", "19 0/-0.2")],
+                                                   [("1", ["C001"]), ("5", ["C005"])])
+
+
+def test_plate_thickness_on_a_slot_callout_is_critical(tmp_path):
+    rows = [_row("C004", "Body size X 10.00 (between body faces)", 10.0, 0.15, 0.15),
+            _row("C010", "F004..F005 2X slot width", 11.0, 0.15, 0.15, ["F004", "F005"])]
+    dims = [("C004", "2X 11 X 11 SLOT ↧10 R5.5"), ("C010", "2X 11 X 11 SLOT ↧10 R5.5")]
+    got = _attr(tmp_path, rows, dims, [("10-11", ["C004", "C010"])])
+    assert ("INS-07", "critical", "C004") in got and not any(c == "C010" for _, _, c in got)
+
+
+def test_fin_pitch_ballooned_off_its_pattern_is_critical(tmp_path):
+    rows = [_row("C024", "Fin pitch 6", 6.0, 0.05, 0.05)]
+    callout = "13X 80 X 4 SLOT ON 6 PITCH"
+    assert ("INS-07", "critical", "C024") in _attr(tmp_path, rows, [("C024", "6 ±0.05")], [("5", ["C024"])],
+                                                   [callout])
+    assert not _attr(tmp_path, rows, [("C024", "13X 80 X 4 SLOT ON 6 ±0.05 PITCH")], [("5", ["C024"])],
+                     ["13X 80 X 4 SLOT ON 6 ±0.05 PITCH"])
+
+
+def test_gusset_leg_riding_on_the_part_width_is_critical(tmp_path):
+    rows = [_row("C002", "Overall size Y 80.00", 80.0, 0.25, 0.25),
+            _row("C018", "F008 gusset leg X 80", 80.0, 0.25, 0.25, ["F008"])]
+    got = _attr(tmp_path, rows, [("C002", "80"), ("C018", "80")], [("3-4", ["C002", "C018"])])
+    assert ("INS-07", "critical", "C018") in got and not any(c == "C002" for _, _, c in got)
+
+
+def test_ballooned_value_must_be_in_the_annotation(tmp_path):
+    rows = [_row("C003", "F001 hole dia 25.00 [Shaft bore dia H7]", 25.0, 0.021, 0.0, ["F001"])]
+    assert ("INS-07", "critical", "C003") in _attr(tmp_path, rows, [("C003", "Ø30 H7 THRU")], [("3", ["C003"])])
+    assert not _attr(tmp_path, rows, [("C003", "Ø25 H7 (+0.021/0) THRU")], [("3", ["C003"])])
+
+
+def test_floating_datum_symbol_is_major(tmp_path):
+    # pump hub round 11: the datum B triangle sits above the hub's corner, touching nothing
+    float_ = Sheet().plate(60, 60, 200, 160)
+    float_.arrow((114.6, 52.0), (1, 0), length=2.6, width=3.2).line(114.6, 52, 120, 52, "thin")
+    float_.rect(120, 49, 127.6, 55, "thin").text(122, 53.5, "B")
+    assert "TOL-09" in rules(run(float_, tmp_path), "major")
+    on = Sheet().plate(60, 60, 200, 160)  # triangle base on the top outline
+    on.arrow((130, 57.4), (0, -1), length=2.6, width=3.2).line(130, 57.4, 130, 50, "thin")
+    on.rect(126.2, 44, 133.8, 50, "thin").text(128.3, 48.5, "B")
+    assert "TOL-09" not in rules(run(on, tmp_path))
+
+
+def test_basic_location_must_be_boxed(tmp_path):
+    rows = [_row("C009", "F004..F009 6X through hole true position dia 0.5 | A | B on PCD 95 BASIC, "
+                         "6X 60 deg BASIC (pattern centre BASIC from the DRF)", 0.0, 0.5, 0.0,
+                 [f"F00{i}" for i in range(4, 10)], "default")]
+    plain = Sheet().plate().text(310, 60, "6X Ø11 THRU").text(310, 66, "EQ SP ON Ø95 ±0.1 PCD")
+    assert "TOL-10" in rules(run(plain, tmp_path, plan={"characteristics": rows}), "major")
+    boxed = _basic(Sheet().plate().text(310, 60, "6X Ø11 THRU EQ SP ON"), 312, 70, "Ø95")
+    assert "TOL-10" not in rules(run(boxed, tmp_path, plan={"characteristics": rows}))
+    # a pitch given by two boxed ordinates (heatsink 68 / 12 for the 56 pitch)
+    pitch = [_row("C006", "F001..F004 4X through hole true position dia 0.5 | A | B | C on 2X 56 Y pitch BASIC",
+                  0.0, 0.5, 0.0, ["F001"], "default")]
+    ords = _basic(_basic(Sheet().plate(), 310, 60, "68"), 310, 120, "12")
+    assert "TOL-10" not in rules(run(ords, tmp_path, plan={"characteristics": pitch}))
+
+
+def test_location_both_basic_and_toleranced_is_major(tmp_path):
+    fids = [f"F00{i}" for i in range(4, 10)]
+    rows = [_row("C009", "F004..F009 6X through hole true position dia 0.5 | A | B on PCD 95 BASIC", 0.0, 0.5,
+                 0.0, fids, "default"),
+            _row("C024", "F004..F009 6X through hole PCD 95.00 [Bolt circle PCD]", 95.0, 0.1, 0.1, fids)]
+    assert "TOL-11" in rules(run(Sheet().plate(), tmp_path, plan={"characteristics": rows}), "major")
+    assert "TOL-11" not in rules(run(Sheet().plate(), tmp_path, plan={"characteristics": rows[:1]}))
+
+
+def test_frame_on_a_draft_datum_is_major(tmp_path):
+    rows = [_row("C007", "F002 slot true position 0.8 | A | B", 0.0, 0.8, 0.0, ["F002"], "default")]
+    dims = [{"characteristic_id": "C007", "text": "KEYSEAT 8 JS9 │ ⌖ │ 0.8 │ A │ B │", "view": "front"}]
+    draft = [{"letter": "A", "kind": "axis", "source": "draft", "note": "turning axis (largest turned diameter)"},
+             {"letter": "B", "kind": "plane", "source": "draft", "note": "end face"}]
+    found = run(Sheet().plate(), tmp_path, plan={"characteristics": rows, "datums": draft},
+                drawing={"dimensions": dims})
+    hits = [v for v in found if v.rule == "TOL-12"]
+    assert len(hits) == 1 and "A, B" in hits[0].message  # one finding per sheet, every draft letter named
+    confirmed = [dict(d, source="engineer") for d in draft]
+    found = run(Sheet().plate(), tmp_path, plan={"characteristics": rows, "datums": confirmed},
+                drawing={"dimensions": dims})
+    assert "TOL-12" not in rules(found)
