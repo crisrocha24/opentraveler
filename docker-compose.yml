@@ -2,8 +2,10 @@ services:
   api:
     build: .
     image: mfg-release:local
+    # localhost only: the API has no auth of its own. To serve the shop LAN, put it behind
+    # a TLS reverse proxy with authentication (docs/on-prem-itar.md), not "0.0.0.0".
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       CARBON_BACKEND: ${CARBON_BACKEND:-mock}
       CARBON_API_URL: ${CARBON_API_URL:-}
