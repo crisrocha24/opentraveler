@@ -103,6 +103,37 @@ def _xyz(v) -> tuple[float, float, float]:
 
 # ---------------------------------------------------------------- sizes
 
+def _shoulder_length(f: Feature, geo: PartGeometry, L: float | None) -> float | None:
+    """A turned diameter's length as drawn and measured: shoulder to shoulder, through
+    the chamfers on its ends (the geometry gives the cylindrical run only)."""
+    if not L or f.location is None or f.axis is None:
+        return L
+    a = (f.axis.x, f.axis.y, f.axis.z)
+    n = math.sqrt(sum(x * x for x in a)) or 1.0
+    a = tuple(x / n for x in a)
+    c = (f.location.x, f.location.y, f.location.z)
+    tc = sum(p * q for p, q in zip(c, a))
+    dia = _p(f, "diameter")
+    add = 0.0
+    for g in geo.features:
+        if g.kind != K.chamfer or g.location is None or g.axis is None or not _p(g, "radial"):
+            continue
+        gd, gr = _p(g, "diameter") or -1.0, _p(g, "radial") or 0.0
+        if dia is None or min(abs(gd - dia), abs(gd - 2 * gr - dia)) > 0.01:
+            continue  # the chamfer's large or small end sits on this diameter
+        if abs(gd - dia) > 0.01 and any(x.kind == K.turned_diameter and abs((_p(x, "diameter") or 0) - gd) < 0.01
+                                        for x in geo.features):
+            continue  # a transition cone between two diameters belongs to the larger
+        gl = (g.location.x, g.location.y, g.location.z)
+        rad = [p - q for p, q in zip(gl, c)]
+        tg = sum(p * q for p, q in zip(gl, a))
+        off = math.sqrt(max(0.0, sum(x * x for x in rad) - (tg - tc) ** 2))
+        w = _p(g, "width") or 0.0
+        if off < 0.01 and abs(abs(tg - tc) - (L / 2 + w / 2)) < 0.01:
+            add += w
+    return round(L + add, 4)
+
+
 def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
     """The feature's own sizes (no locations)."""
     k = f.kind
@@ -127,6 +158,23 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
                 d.append(_Draft(f, "depth", "counterbore depth", cdep))
             if k == K.blind_hole:
                 d.append(_Draft(f, "depth", "hole depth", _p(f, "depth")))
+    elif k == K.slot and _p(f, "groove"):
+        # face groove: checked by its diameters, width and depth (no length: it is a ring)
+        d.append(_Draft(f, "inside_size", "groove width", _p(f, "width"), primary=True))
+        d.append(_Draft(f, "depth", "groove depth", _p(f, "depth")))
+        d.append(_Draft(f, "hole_diameter", "groove outer dia", _p(f, "outer_diameter")))
+        d.append(_Draft(f, "outside_diameter", "groove inner dia", _p(f, "inner_diameter")))
+    elif k == K.slot and _p(f, "keyway"):
+        d.append(_Draft(f, "inside_size", "keyway width", _p(f, "width"), primary=True))
+        if _p(f, "internal") and _p(f, "bore_diameter") and _p(f, "depth"):
+            # a hub keyway is gauged across the bore to its floor (DIN 6885-1 t2: +0.2/0)
+            over = round(_p(f, "bore_diameter") + _p(f, "depth"), 4)
+            d.append(_Draft(f, "depth", f"keyway depth over bore {over:g}", over,
+                            tol=Tolerance(plus=0.2, minus=0.0, source="default")))
+        else:
+            d.append(_Draft(f, "depth", "keyway depth", _p(f, "depth")))
+        if not _p(f, "internal"):
+            d.append(_Draft(f, "inside_size", "keyway length", _p(f, "length")))
     elif k in (K.pocket, K.slot):
         w, L, D = _p(f, "width"), _p(f, "length"), _p(f, "depth")
         d.append(_Draft(f, "inside_size", f"{_label(f)} width", w, primary=True))
@@ -139,12 +187,22 @@ def _size_drafts(f: Feature, geo: PartGeometry) -> list[_Draft]:
             for x in d:
                 x.reasons.append("through opening of a shape the geometry does not recognise: sizes are its "
                                  "envelope; take the shape and sizes from the print")
+    elif k == K.step and _p(f, "flat"):
+        # wrench flats: across-flats size and length
+        d.append(_Draft(f, "outside_size", f"across flats {_p(f, 'across_flats'):g}", _p(f, "across_flats"),
+                        primary=True))
+        d.append(_Draft(f, "outside_size", f"flat length {_p(f, 'length'):g}", _p(f, "length")))
+    elif k == K.step and _p(f, "boss"):
+        # a lug standing out of a wall: its thickness and width are what is made and checked
+        d.append(_Draft(f, "height", f"lug thickness {_p(f, 'thickness'):g}", _p(f, "thickness"), primary=True))
+        d.append(_Draft(f, "outside_size", f"lug width {_p(f, 'width'):g}", _p(f, "width")))
     elif k == K.step:
         h, w = _p(f, "height", "depth"), _p(f, "width")
         d.append(_Draft(f, "height", "step height", h, primary=True))
         d.append(_Draft(f, "height", "step width", w))
     elif k == K.turned_diameter:
         dia, L = _p(f, "diameter"), _p(f, "length")
+        L = _shoulder_length(f, geo, L)
         d.append(_Draft(f, "outside_diameter", f"dia {dia:.2f}" if dia else "dia", dia, primary=True))
         if L:
             d.append(_Draft(f, "outside_size", f"length {L:g}", L))
@@ -666,13 +724,59 @@ def _thread_nominal(label: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: list[_Draft]) -> list[_Draft]:
+_POS_WORDS = re.compile(r"\b(thread|front|rear|first|second|left|right|upper|lower|top|bottom|back)\b")
+_THREAD_DES = re.compile(r"\bM(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)(?:-(\w+))?")
+
+
+def _thread_text(r: Requirement, internal: bool) -> str:
+    """'thread M8x1.25-6H' (+ ' depth 4.5' for a stated full-thread depth): the
+    designation and class the drawing calls out; the gauge is the tolerance."""
+    m = _THREAD_DES.search(r.feature + " " + (r.note or ""))
+    if m is None:
+        return "thread"
+    t = f"thread M{float(m.group(1)):g}x{float(m.group(2)):g}-{m.group(3) or ('6H' if internal else '6g')}"
+    dm = re.search(r"(?:full thread|thread depth)\s*([\d.]+)", r.note or "", re.I)
+    return t + (f" depth {float(dm.group(1)):g}" if dm else "")
+
+
+def _main_axis_pos(geo: PartGeometry | None, f: Feature | None) -> tuple[float, float, float] | None:
+    """(position, lo, hi) of a feature along the part's longest axis."""
+    if geo is None or f is None or f.location is None:
+        return None
+    s = geo.bbox.size
+    i = max(range(3), key=lambda k: s[k])
+    return (_xyz(f.location)[i], _xyz(geo.bbox.min)[i], _xyz(geo.bbox.max)[i])
+
+
+def _pick_by_position(label: str, ds: list[_Draft], geo: PartGeometry | None) -> _Draft:
+    """Equal candidates told apart by the requirement's position words: a thread is at
+    an end of the part, front / first / left / lower / bottom the lowest along the main
+    axis, rear / back / second / right / upper / top the highest."""
+    n = label.lower()
+    pos = [(d, _main_axis_pos(geo, d.feature)) for d in ds]
+    pos = [(d, q) for d, q in pos if q is not None]
+    if not pos:
+        return ds[0]
+    if "thread" in n:
+        return min(pos, key=lambda x: min(x[1][0] - x[1][1], x[1][2] - x[1][0]))[0]
+    if re.search(r"\b(front|first|left|lower|bottom)\b", n):
+        return min(pos, key=lambda x: x[1][0])[0]
+    if re.search(r"\b(rear|back|second|right|upper|top)\b", n):
+        return max(pos, key=lambda x: x[1][0])[0]
+    return ds[0]
+
+
+def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: list[_Draft],
+                        geo: PartGeometry | None = None) -> list[_Draft]:
     """Each print requirement claims the one characteristic it constrains (same value,
     same kind of dimension) and sets its limits and critical flag; a candidate it claims
     joins the plan; a requirement that matches no model dimension becomes its own
-    characteristic, flagged."""
+    characteristic, flagged. Threads go first (a thread is a diameter too), then the
+    requirements with position words, so a plain one does not take their match."""
     extra: list[_Draft] = []
     taken: set[int] = set()
+    reqs = sorted(reqs, key=lambda r: -1 if "thread" in _families(r.feature)
+                  else 0 if _POS_WORDS.search(r.feature.lower()) else 1)
     for r in reqs:
         words = set(re.split(r"[^a-z]+", r.feature.lower()))
         tol = Tolerance(plus=abs(r.plus), minus=abs(r.minus), source=r.source)
@@ -697,13 +801,25 @@ def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: li
                 hit.char_type, hit.nominal, hit.unit = "thread", m, "mm"
                 hit.tol = Tolerance(plus=0.0, minus=0.0, source=r.source)
                 hit.default_kind, hit.requirement, hit.critical = "none", r.feature, r.critical
-                hit.description = hit.description.split(" hole dia")[0] + f" thread [{tag}]"
+                hit.description = hit.description.split(" hole dia")[0] + " " + _thread_text(r, True)
+                continue
+            # an external thread: the turned diameter at the thread size nearest an end
+            turned = [d for d in drafts if d.feature is not None and id(d) not in taken and not d.requirement
+                      and d.primary and d.feature.kind == K.turned_diameter
+                      and abs((d.feature.params.get("diameter") or 0) - m) < 0.01]
+            if turned:
+                hit = _pick_by_position(r.feature, turned, geo)
+                taken.add(id(hit))
+                hit.char_type, hit.nominal, hit.unit = "thread", m, "mm"
+                hit.tol = Tolerance(plus=0.0, minus=0.0, source=r.source)
+                hit.default_kind, hit.requirement, hit.critical = "none", r.feature, r.critical
+                hit.description = f"{hit.feature.id} " + _thread_text(r, False)
                 continue
             extra.append(_Draft(None, "thread", f"{tag}", m, tol=Tolerance(plus=0.0, minus=0.0, source=r.source),
                                 default_kind="none", requirement=r.feature, critical=r.critical,
                                 reasons=["thread callout not located on a model hole; locate it on the drawing"]))
             continue
-        best, best_score = None, -1
+        best, best_score, ties = None, -1, []
         for pool, bonus in ((drafts, 1), (cands, 0)):
             for d in pool:
                 if id(d) in taken or d.nominal is None or d.unit != r.unit or d.requirement:
@@ -717,7 +833,11 @@ def _apply_requirements(reqs: list[Requirement], drafts: list[_Draft], cands: li
                     continue  # never claim a dimension of another kind on a value coincidence
                 score = 2 + bonus
                 if score > best_score:
-                    best, best_score = d, score
+                    best, best_score, ties = d, score, [d]
+                elif score == best_score:
+                    ties.append(d)
+        if best is not None and len(ties) > 1:
+            best = _pick_by_position(r.feature, ties, geo)
         if best is not None:
             taken.add(id(best))
             best.tol, best.requirement, best.critical = tol, r.feature, r.critical
@@ -959,6 +1079,20 @@ _ORIENT_RE = re.compile(r"(perpendicular|parallel|square)\w*\s+to\s+(?:the\s+)?(
 _GENERIC = {"bore", "axis", "face", "hole", "dia", "diameter", "the", "datum", "surface", "seat"}
 
 
+def requirements_from_meta(entries: list[dict] | None) -> list[Requirement]:
+    """meta.json "tolerances" entries -> Requirements (source "engineer")."""
+    out = []
+    for t in entries or []:
+        try:
+            out.append(Requirement(feature=str(t["feature"]), nominal=float(t.get("nominal") or 0.0),
+                                   plus=abs(float(t.get("plus") or 0.0)), minus=abs(float(t.get("minus") or 0.0)),
+                                   unit="deg" if t.get("unit") == "deg" else "mm", critical=bool(t.get("critical")),
+                                   note=t.get("note"), source="engineer"))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def _note_orientations(part: PartInput, drafts: list[_Draft], drf: _DRF) -> list[_Draft]:
     """A print note such as "Motor seat perpendicular to tube axis within 0.1" is an
     orientation tolerance: its own characteristic, referenced to a datum on the feature
@@ -997,9 +1131,18 @@ def _note_orientations(part: PartInput, drafts: list[_Draft], drf: _DRF) -> list
     return out
 
 
-def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> InspectionPlan:
+def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing,
+               engineer_tolerances: list[dict] | None = None) -> InspectionPlan:
     """Draft the inspection plan. Also writes each characteristic id onto the routing
-    operations that make or re-check it (`Operation.inspection_characteristic_ids`)."""
+    operations that make or re-check it (`Operation.inspection_characteristic_ids`).
+
+    `engineer_tolerances`: the part's stated tolerances (meta.json "tolerances" entries)
+    for callers that do not put them on the PartInput; they join `part.requirements`, the
+    single requirement source the plan (and the drawing, from the plan) reads."""
+    if engineer_tolerances:
+        part = part.model_copy(update={"requirements": list(part.requirements) + [
+            r for r in requirements_from_meta(engineer_tolerances)
+            if not any(q.feature == r.feature for q in part.requirements)]})
     made_by, last_op = _making_ops(routing)
     drf = _select_drf(geo, part)
     pmi = _pmi_drafts(geo)
@@ -1010,7 +1153,7 @@ def draft_plan(part: PartInput, geo: PartGeometry, routing: Routing) -> Inspecti
         derived += _unit_drafts(fs, geo, csk, drf)
     derived += _general_note_drafts(general)
     drafts = pmi + _overall(geo) + [d for d in derived if not _covered_by_pmi(d, pmi)]
-    drafts += _apply_requirements(part.requirements, drafts, _candidates(geo, units))
+    drafts += _apply_requirements(part.requirements, drafts, _candidates(geo, units), geo)
     drafts += _note_orientations(part, drafts, drf)
 
     chars: list[Characteristic] = []

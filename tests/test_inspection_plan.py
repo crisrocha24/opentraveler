@@ -450,3 +450,33 @@ def test_outside_edge_chamfer_round_a_hole_is_not_a_countersink():
     plan = _plan(part, _with(geo, edge, csk, hole))
     assert any(c.feature_id == "F57" and "countersink" in c.description for c in plan.characteristics)
     assert not any(c.feature_id == "F56" and "countersink" in c.description for c in plan.characteristics)
+
+
+def test_chamfer_nominal_from_geometry_width():
+    """Geometry reports the chamfer leg as "width"; the plan must not fall back to 0."""
+    part, geo = bracket()
+    geo = geo.model_copy(update={"features": [
+        f if f.kind != FeatureKind.chamfer else Feature(id=f.id, kind=f.kind, params={"width": 1.5, "angle": 45.0})
+        for f in geo.features]})
+    plan = draft_plan(part, geo, draft_routing(part, geo, demo_shop()))
+    ch = [c for c in plan.characteristics if "chamfer" in c.description]
+    assert ch and all(c.nominal == 1.5 for c in ch)
+    assert not any("nominal not available" in x for c in ch for x in c.confidence.reasons)
+
+
+def test_engineer_tolerances_join_the_part_requirements():
+    """Callers passing meta "tolerances" entries get the same plan as a PartInput that
+    carries them as requirements: one requirement source."""
+    from mfgr.inspection.plan import requirements_from_meta
+
+    part, geo = bracket()
+    entries = [{"feature": "Hole dia", "nominal": 6.6, "plus": 0.012, "minus": 0.0, "critical": True, "note": "H7"},
+               {"feature": "Face flatness", "nominal": 0.0, "plus": 0.01, "minus": 0.0, "note": "flatness 0.01"}]
+    via_kw = draft_plan(part, geo, draft_routing(part, geo, demo_shop()), engineer_tolerances=entries)
+    p2 = part.model_copy(update={"requirements": requirements_from_meta(entries)})
+    via_part = draft_plan(p2, geo, draft_routing(p2, geo, demo_shop()))
+    assert [(c.description, c.nominal, c.plus, c.minus) for c in via_kw.characteristics] == \
+        [(c.description, c.nominal, c.plus, c.minus) for c in via_part.characteristics]
+    hole = next(c for c in via_kw.characteristics if c.requirement == "Hole dia")
+    assert (hole.plus, hole.minus) == (0.012, 0.0) and hole.critical and hole.sampling.kind == "all"
+    assert any(c.requirement == "Face flatness" and c.plus == 0.01 for c in via_kw.characteristics)
