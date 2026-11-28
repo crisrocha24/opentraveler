@@ -379,6 +379,9 @@ class ReleaseQueue:
 # ---------------------------------------------------------------- read-back diff
 
 
+CARBON_TIME_DP = 2  # methodOperation setupTime/laborTime/machineTime are NUMERIC(.., 2)
+
+
 def _close(a: Any, b: Any, tol: float = 1e-6) -> bool:
     if a is None or b is None:
         return a is None and b is None
@@ -414,8 +417,13 @@ def diff_readback(draft: Draft, readback: dict, wc_map: dict[str, str]) -> list[
                 out.append(f"op {seq}: {field} {have!r} != {want!r}")
         for field, want in (("setup_min", op.setup_min), ("run_min_per_part", op.run_min_per_part),
                             ("machine_min_per_part", op.machine_min_per_part)):
-            if not _close(want, g.get(field)):
-                out.append(f"op {seq}: {field} {g.get(field)!r} != {want!r}")
+            # Carbon stores operation times at 2 dp: compare at that precision on both sides,
+            # so a 3-decimal estimate is not a difference (nor a needless new method version)
+            have = g.get(field)
+            want_r = None if want is None else round(float(want), CARBON_TIME_DP)
+            have_r = None if have is None else round(float(have), CARBON_TIME_DP)
+            if not _close(want_r, have_r):
+                out.append(f"op {seq}: {field} {have!r} != {want_r!r}")
 
     got_chars = {c["id"]: c for c in readback.get("characteristics", [])}
     if len(got_chars) != len(readback.get("characteristics", [])):

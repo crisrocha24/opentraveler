@@ -29,13 +29,10 @@ from typing import Any
 
 from mfgr.carbon.base import CarbonBackend
 from mfgr.carbon.mapping import STOCK_FLAG, CarbonMapping, approval_record, mapping_fingerprint, stock_spec, stock_tag
-from mfgr.carbon.queue import diff_readback
+from mfgr.carbon.queue import CARBON_TIME_DP, diff_readback
 from mfgr.model import Draft, DraftStatus, ReleaseResult, ShopConfig
 
 RELEASABLE = {DraftStatus.approved, DraftStatus.releasing, DraftStatus.released}
-
-
-CARBON_TIME_DP = 2  # methodOperation setupTime/laborTime/machineTime are NUMERIC(.., 2)
 
 
 def at_carbon_precision(draft: Draft) -> Draft:
