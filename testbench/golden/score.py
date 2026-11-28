@@ -185,7 +185,7 @@ def score_pmi(data: Path, work: Path) -> dict:
     rows, tot_dims, tot_cov, tot_tol, tot_tol_ok, tot_esc, tot_gdt = [], 0, 0, 0, 0, 0, 0
     details = []
     for f in files:
-        name = f.stem.split("_asme")[0]
+        name = f.stem.replace("_asme1", "").replace("_ap242", "").replace("-e1", "").replace("-e2", "")
         pmi = pmi_dimensions(f)
         geo, rout, plan, err = draft(f, name.upper(), work / name)
         chars = _chars(plan)
@@ -271,7 +271,7 @@ def program_blocks(path: Path) -> list[dict]:
                 cur = None
         elif key == "Program_Runtime_Seconds" and cur is not None:
             try:
-                cur["runtime_s"] = max(cur["runtime_s"], float(val))
+                cur["runtime_s"] = float(val)  # counts up from 0; the first sample can be the last program's
             except ValueError:
                 pass
     return blocks
@@ -322,6 +322,25 @@ def _med(xs):
     return round(statistics.median(xs), 1) if xs else None
 
 
+def summarize_part(instances: list[Path], progs: list[dict]) -> dict:
+    """Program names in the logs are often stale, so a block's operation is its position.
+    Setups = the most common block count (short blocks under 0.5 min, such as spot-drill
+    touch-ups, are dropped); per-setup medians use only instances with that count."""
+    runs = []
+    for f in instances:
+        mins = [b["runtime_s"] / 60 for b in program_blocks(f)]
+        runs.append([m for m in mins if m >= 0.5])
+    counts = [len(r) for r in runs if r]
+    setups = statistics.mode(counts) if counts else 0
+    clean = [r for r in runs if len(r) == setups]
+    totals = [sum(r) for r in runs if r]
+    return {"instances": len(instances), "setups": setups, "clean_instances": len(clean),
+            "per_setup_median_min": [_med([r[i] for r in clean]) for i in range(setups)],
+            "total_median_min": _med(totals),
+            "total_min_range": [round(min(totals), 1), round(max(totals), 1)] if totals else [None, None],
+            "nc": progs}
+
+
 def score_mtc(data: Path, work: Path) -> dict:
     root = data / "mtc" / "nist-mtc-assembly_tdp"
     pd = root / "PartData"
@@ -330,20 +349,14 @@ def score_mtc(data: Path, work: Path) -> dict:
     for part, prefix, nc_prefix in (("Box", "Box-", "NIST_MTC_CRADA_BOX"), ("Cover", "Cover-", "NIST_MTC_CRADA_COVER"),
                                     ("Plate", "Plate-", "NIST_MTC_CRADA_PLATE-1.")):
         inst = sorted(pd.glob(f"{prefix}*of20.txt"))
-        per_op: dict[int, list[float]] = {}
-        for f in inst:
-            for i, b in enumerate(program_blocks(f), 1):
-                op = int(re.search(r"OP(\d)", b.get("program") or "").group(1)) if re.search(
-                    r"OP(\d)", b.get("program") or "") else i
-                per_op.setdefault(op, []).append(b["runtime_s"] or b.get("wall_s") or 0)
-        progs = nc_programs(nc, nc_prefix)
-        parts[part] = {"instances": len(inst), "ops": {op: {"n": len(v), "median_min": _med([x / 60 for x in v])}
-                                                       for op, v in sorted(per_op.items())},
-                       "nc": progs}
-        for op, v in sorted(per_op.items()):
-            prog = next((p for p in progs if p["op"] == str(op)), progs[0] if len(progs) == 1 else None)
-            rows.append([part, op, (prog or {}).get("setup") or "", len(v), _med([x / 60 for x in v]),
+        parts[part] = summarize_part(inst, nc_programs(nc, nc_prefix))
+        P = parts[part]
+        for i, m in enumerate(P["per_setup_median_min"], 1):
+            prog = P["nc"][i - 1] if len(P["nc"]) == P["setups"] else None
+            rows.append([part, i, (prog or {}).get("setup") or "", P["clean_instances"], m,
                          (prog or {}).get("tool_changes", ""), len((prog or {}).get("tools", []))])
+        rows.append([part, "total", f"{P['setups']} setups (most common)", P["instances"], P["total_median_min"],
+                     "", f"range {P['total_min_range'][0]}-{P['total_min_range'][1]} min"])
     # our draft for parts with a neutral model
     ours = []
     step = next(iter(sorted((root / "CAD").rglob("*.STEP"))), None) or next(iter(sorted((root / "CAD").rglob("*.stp"))), None)
@@ -352,7 +365,7 @@ def score_mtc(data: Path, work: Path) -> dict:
         if not list((root / "CAD").rglob(f"*{part}*.ST*P")):
             cad_note.append(part)
     kpis = [{"label": "box operations (NC programs)", "value": len(parts["Box"]["nc"])},
-            {"label": "box actual total, median min", "value": sum(o["median_min"] or 0 for o in parts["Box"]["ops"].values())}]
+            {"label": "box actual cutting time, median min", "value": parts["Box"]["total_median_min"]}]
     plate_cmp = None
     if step is not None:
         geo, rout, plan, err = draft(step, "NIST-MTC-PLATE", work / "mtc_plate")
@@ -362,8 +375,8 @@ def score_mtc(data: Path, work: Path) -> dict:
 
         rr = routing_rows(rout, load_shop().model_dump(mode="json")) if rout else []
         mills = [r for r in rr if r["kind"] in ("mill_3ax", "mill_5ax")]
-        actual = parts["Plate"]["ops"]
-        act_total = sum(o["median_min"] or 0 for o in actual.values())
+        act_total = parts["Plate"]["total_median_min"] or 0
+        act_setups = parts["Plate"]["setups"]
         our_machine = sum(r["machine_min"] for r in mills)
         qif = next(iter(sorted((root / "FAIR").glob("*Plate*.qif"))), None)
         qchars = qif_characteristics(qif) if qif else []
@@ -372,13 +385,14 @@ def score_mtc(data: Path, work: Path) -> dict:
         covered = [q for q in lin if any(abs(c["nominal"] - q["nominal"]) <= (0.1 if q["type"] == "Angle" else 0.01)
                                          for c in chars)]
         plate_cmp = {"error": err, "our_ops": [f"{r['seq']} {r['kind']} {r['description']}" for r in rr],
-                     "our_mill_setups": len(mills), "nc_programs_per_part": 1,
+                     "our_mill_setups": len(mills), "actual_setups": act_setups,
                      "our_mill_machine_min": round(our_machine, 1), "actual_median_min": round(act_total, 1),
                      "time_rel_error": round((our_machine - act_total) / act_total, 3) if act_total else None,
                      "qif_characteristics": len(lin), "qif_covered": len(covered),
                      "qif_missed": [f"{q['name']} {q['nominal']:g}" for q in lin if q not in covered][:30],
                      "drafted_chars": len(chars)}
-        kpis += [{"label": "plate: our mill setups vs NC programs", "value": f"{len(mills)} vs 1"},
+        kpis += [{"label": "plate: our mill setups vs actual", "value": f"{len(mills)} vs {act_setups}",
+                  "cls": "good" if len(mills) == act_setups else "badk"},
                  {"label": "plate: our machine min vs actual median", "value": f"{our_machine:.1f} vs {act_total:.1f}"},
                  {"label": "plate: QIF characteristics covered", "value": f"{len(covered)}/{len(lin)}"}]
         ours.append(["Plate", ", ".join(plate_cmp["our_ops"]) or (err or "no routing"), plate_cmp["our_mill_setups"],
