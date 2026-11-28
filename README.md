@@ -12,11 +12,9 @@ OpenTraveler reads a STEP file and drafts a routing with setup and run times, an
   <img alt="OT-1001, a robot arm elbow link bracket in 6061-T6, one of the eight example parts" src="examples/hero/img/robot_elbow_bracket.png" width="720">
 </picture>
 
-<!--
-  DEMO GIF SLOT: docs/media/demo.gif
-  Recorded from a real run (STEP upload -> draft -> review -> release to the Carbon test
-  instance). Until that recording exists this slot stays empty on purpose. No mock-up.
--->
+<img alt="Review UI: open OT-1001, step through its machining setups, select a flagged line, approve and release to a mock Carbon backend" src="docs/media/demo.gif" width="720">
+
+<sub>The review UI in mock mode with sample data, recorded from the mock build (`web/`). Open a part, step through its setups, select a flagged line, approve, release.</sub>
 
 > Work in progress, built in public. What works today and what does not is listed under [Status](#status).
 
@@ -34,6 +32,31 @@ The release mix is 25 parts, each released new, re-released unchanged, re-releas
 <img alt="OT-1001 bill of process in Carbon's own interface after release, on a self-hosted Carbon test instance" src="docs/media/carbon-ot1001-bill-of-process.jpg" width="720">
 
 <sub>OT-1001 in Carbon's own interface, self-hosted Carbon test instance, 2026-11-27. The routing is that run's draft; routing times are still being calibrated.</sub>
+
+## The review UI
+
+Screenshots of the review UI in mock mode with sample data (mock Carbon backend). Light versions are in [`docs/media/`](docs/media/).
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/ui-parts-light.png">
+  <img alt="Parts list: each draft as a card with its model, status, flagged lines, cycle time, operation and check counts" src="docs/media/ui-parts-dark.png" width="900">
+</picture>
+
+<sub>Parts list. Every draft waits for review before release.</sub>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/ui-review-light.png">
+  <img alt="Draft review for OT-1001: 3D model coloured by setup with the approach direction, lot timeline and routing with estimate ranges and flagged lines" src="docs/media/ui-review-dark.png" width="900">
+</picture>
+
+<sub>Draft review: the model, coloured by setup, next to the lot timeline and the routing. A flagged line opens with its reason and its estimates.</sub>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/ui-release-light.png">
+  <img alt="Release dialog: six steps from part to read-back, ending with the Carbon ids for the part, make method, operations and inspection plan" src="docs/media/ui-release-dark.png" width="520">
+</picture>
+
+<sub>Release: six steps, then the ids Carbon returned and the read-back result.</sub>
 
 ## Quickstart
 
@@ -105,7 +128,7 @@ C014   Bore dia 47.000 +0.025/-0.000  bore gauge     every part   FLAGGED
 | 2D drawing (SVG, PDF, DXF) | In progress; sheets are published after they pass the drawing checker |
 | Release to Carbon with read-back diff | Works against a self-hosted Carbon test instance (100/100); official API backend tested against a mock |
 | API and MCP server | Works (part of the 43/43 above) |
-| Review web UI | In progress |
+| Review web UI | Works in mock mode with sample data (screenshots above) |
 | Docker compose | Works (`docker compose up --build`) |
 | Testbench with published results | In progress; first results being scored |
 | Sheet metal flat patterns, weldments | Planned |
