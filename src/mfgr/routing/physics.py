@@ -11,6 +11,9 @@ The formulas are the standard textbook relations, written out in our own code:
   tap time          t  = 2 * (depth + 2p) / (n * p)          (in and reverse out)
   Kienzle           kc = kc1.1 * h^-mc;  power-limited MRR Q = P * eta / kc
   bulk / pocket     t  = V / MRR (MRR derated for full-width slotting and pockets)
+  small end mills   vf = n * fz(D) * z, fz and depth of cut scale with D below 12 mm;
+                    pocket t = passes * (area / stepover + perimeter) / vf, a through
+                    window or slot is contoured (passes * perimeter / vf) and the slug drops
   finishing         t  = area / area-rate
   turning           t  = L / (n * f) per pass
   laser             t  = cut length / v(t),  v = k / t^1.3,  + pierces + rapids
@@ -50,6 +53,15 @@ FACE_MILL_DIA = 50.0
 FACE_MILL_TEETH = 5
 FACE_FZ = 0.10
 FACE_STEPOVER = 0.7 * FACE_MILL_DIA
+# end-mill feed per tooth at the reference diameter, by material group (carbide, flood)
+FZ_REF = {"aluminum": 0.08, "plastic": 0.10, "steel": 0.05, "stainless": 0.04}
+EM_REF_DIA = 12.0  # fz and axial depth stop growing above this diameter
+EM_FLUTES = 3
+EM_MIN_DIA = 1.0  # smallest end mill the shop runs
+EM_MAX_DIA = 16.0
+PASS_RETRACT_MIN = 0.01  # retract + plunge between depth passes
+SKIN_PER_PASS = 2.0
+SOFT_JAW_MIN = 20.0  # cut soft jaws (or set a pin fixture) for op 2 on a profiled part  # mm of stock per face-mill pass on the back
 
 
 @dataclass
@@ -91,6 +103,34 @@ def power_limited_mrr_cm3_min(cd: CuttingData, spindle_kw: float, h_mm: float = 
 def effective_mrr_cm3_min(mat: Material, cd: CuttingData, wcd: WorkCenterData) -> float:
     practical = mat.mrr_cm3_per_min_baseline * wcd.mrr_factor
     return max(min(practical, power_limited_mrr_cm3_min(cd, wcd.spindle_kw)), 0.5)
+
+
+def em_feed_mm_min(cd: CuttingData, dia: float) -> float:
+    """End-mill feed: vf = n * fz * z, with fz proportional to D below the reference size."""
+    n = rpm(cd.vc_mill, dia, MAX_RPM_MILL)
+    fz = FZ_REF.get(cd.group, 0.05) * min(dia / EM_REF_DIA, 1.0)
+    return n * fz * EM_FLUTES
+
+
+def em_passes(dia: float, depth: float, slotting: bool = False) -> int:
+    """Depth passes: axial depth 1 x D for D >= 6 mm, 0.5 x D for small tools, halved again
+    when slotting full width."""
+    ap = dia * (1.0 if dia >= 6.0 else 0.5) * (0.5 if slotting else 1.0)
+    ap = min(ap, EM_REF_DIA)
+    return max(math.ceil(depth / max(ap, 0.05) - 1e-9), 1)
+
+
+def pocket_tool_dia(f: Feature) -> float:
+    """The end mill a programmer would pick: under the corner radius (0.8 x 2r), under the
+    width, between the shop's smallest and largest pocketing tools."""
+    r = _p(f, "radius")
+    w = _p(f, "width")
+    cands = [EM_REF_DIA]
+    if r:
+        cands.append(1.6 * r)
+    if w:
+        cands.append(0.8 * w if f.kind == K.slot or (f.params.get("through") or 0) > 0 else w)
+    return min(max(min(cands), EM_MIN_DIA), EM_MAX_DIA)
 
 
 def drill_min(cd: CuttingData, dia: float, depth: float) -> float:
@@ -171,7 +211,7 @@ def feature_volume(geo: PartGeometry, f: Feature) -> float:
         L = _p(f, "length", default=0.0) or 0.0
         W = _p(f, "width", default=0.0) or 0.0
         D = _p(f, "depth", "height", default=0.0) or 0.0
-        return L * W * D
+        return (_p(f, "area", default=L * W) or 0.0) * D
     return 0.0
 
 
@@ -241,12 +281,29 @@ def _machining(op: PlannedOp, part: PartInput, geo: PartGeometry, mat: Material,
             if None in (L, W, D):
                 notes.append(f"{f.id}: {f.kind.value} length/width/depth incomplete; time understated")
             L, W, D = L or 0.0, W or 0.0, D or 0.0
-            vol = L * W * D
+            through = (f.params.get("through") or 0) > 0
+            area = _p(f, "area", default=L * W) or 0.0
+            per = _p(f, "perimeter", default=2 * (L + W)) or 0.0
+            vol = area * D
             fvol += vol
-            factor = 0.5 if f.kind == K.slot else 0.6  # full-width slotting / pocketing MRR derate
-            add(f.kind.value + "_rough", vol / (mrr * factor))
-            add(f.kind.value + "_finish", (L * W + 2 * (L + W) * D) / cd.finish_rate_mm2_min)
-            tools |= {"rough_em", "finish_em"}
+            dt = pocket_tool_dia(f)
+            if W and W < EM_MIN_DIA:
+                notes.append(f"{f.id}: {f.kind.value} {W:.2f} mm wide is narrower than the smallest end mill "
+                             f"({EM_MIN_DIA:.0f} mm); check the model (sliver or text?)")
+            vf = em_feed_mm_min(cd, dt)
+            full_width = f.kind == K.slot and not through and dt >= W - 1e-6
+            passes = em_passes(dt, D, slotting=full_width)
+            if through and area > 3.0 * dt * dt:
+                path = passes * per  # contour the window, the slug drops out
+            elif full_width:
+                path = passes * max(L - W, 0.0)
+            else:
+                path = passes * (area / (0.4 * dt) + per)  # clear at 40 % stepover, then the wall
+            t_cut = path / vf + passes * PASS_RETRACT_MIN
+            factor = 0.5 if f.kind == K.slot else 0.6  # power limit for big tools
+            add(f.kind.value + "_rough", max(t_cut, vol / (mrr * factor)))
+            add(f.kind.value + "_finish", per * D / (cd.finish_rate_mm2_min * min(dt / EM_REF_DIA, 1.0)))
+            tools.add(f"em_{dt:.1f}")
         elif f.kind == K.step:
             L, W, D = (_p(f, "length"), _p(f, "width"), _p(f, "depth", "height"))
             if None in (L, W, D):
@@ -277,7 +334,9 @@ def _machining(op: PlannedOp, part: PartInput, geo: PartGeometry, mat: Material,
             s = part_dims(geo)
             per = per or 2 * (s[0] + s[1])
             dep = dep or min(s)
-            add("profile_finish", per * dep / cd.finish_rate_mm2_min)
+            vf = em_feed_mm_min(cd, EM_REF_DIA)
+            passes = em_passes(EM_REF_DIA, dep)
+            add("profile", (passes + 1) * per / vf + passes * PASS_RETRACT_MIN)  # rough passes + finish
             tools.add("finish_em")
         elif f.kind == K.turned_diameter:
             d = _p(f, "diameter")
@@ -315,6 +374,12 @@ def _machining(op: PlannedOp, part: PartInput, geo: PartGeometry, mat: Material,
         elif lathe and bulk > 0:
             tools.add("turn_rough")
 
+    # op 2: face the back skin to thickness
+    skin = float(op.ctx.get("back_skin_mm") or 0.0)
+    if skin > 0 and not lathe:
+        s = sorted(part_dims(geo))
+        add("back_face", s[1] * s[2] / face_mill_rate_mm2_min(cd) * max(math.ceil(skin / SKIN_PER_PASS), 1))
+        tools.add("face_mill")
     if op.tag == "mill5":
         add("index", 0.15 * max(int(op.ctx.get("orientations", 1)), 1))
     n_tools = max(len(tools), 1)
@@ -325,6 +390,8 @@ def _machining(op: PlannedOp, part: PartInput, geo: PartGeometry, mat: Material,
     setup = (op.wc.default_setup_min + wcd.fixture_min + n_tools * wcd.tool_load_min + wcd.prove_out_min)
     if op.tag == "mill5":
         setup += 5.0 * max(int(op.ctx.get("orientations", 1)) - 1, 0)
+    if op.ctx.get("soft_jaws"):
+        setup += SOFT_JAW_MIN
     tight = [hb for f in feats if (hb := half_band(f)) is not None]
     return OpTimes(setup, labor, machine, bd, {
         "n_features": float(len(feats)), "n_holes": float(n_holes), "n_threads": float(n_threads),

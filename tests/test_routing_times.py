@@ -11,6 +11,9 @@ from mfgr.routing.physics import drill_min, kienzle_kc, laser_speed_mm_min, powe
 from mfgr.routing.shop import CUTTING_DATA, demo_shop
 
 
+MILLS = ("VMC", "5AX")
+
+
 def op(r, wc_prefix, i=0):
     return [o for o in r.operations if o.work_center_id.startswith(wc_prefix)][i]
 
@@ -47,12 +50,13 @@ def test_bracket_times_are_sane():
         assert o.setup_min >= 0 and o.run_min_per_part >= 0 and o.machine_min_per_part >= 0
     saw = op(r, "SAW")
     assert 5 <= saw.setup_min <= 20 and 0.5 <= saw.machine_min_per_part <= 5
-    m1 = op(r, "VMC")
-    assert 30 <= m1.setup_min <= 120  # vise job: 0.5-1 h plus tools
+    m1 = op(r, MILLS)  # op 1 on the 5-axis (top + side hole in one clamping)
+    assert 30 <= m1.setup_min <= 120  # fixture job: 0.5-1 h plus tools
     assert 2 <= m1.machine_min_per_part <= 30
     assert m1.run_min_per_part <= m1.machine_min_per_part
-    side = op(r, "VMC", 1)
-    assert side.machine_min_per_part < m1.machine_min_per_part
+    flip = op(r, MILLS, 1)  # op 2: face the back to thickness, one blind hole
+    assert flip.machine_min_per_part < m1.machine_min_per_part
+    assert "physics_back_face" in flip.confidence.estimates
     deb = op(r, "DEBURR")
     assert 0.5 <= deb.run_min_per_part <= 5
     cmm = op(r, "CMM")
@@ -63,8 +67,8 @@ def test_harder_material_takes_longer():
     shop = demo_shop()
     p1, g = bracket(material="6061-T6")
     p2, _ = bracket(material="304")
-    a = op(draft_routing(p1, g, shop), "VMC").machine_min_per_part
-    b = op(draft_routing(p2, g, shop), "VMC").machine_min_per_part
+    a = op(draft_routing(p1, g, shop), MILLS).machine_min_per_part
+    b = op(draft_routing(p2, g, shop), MILLS).machine_min_per_part
     assert b > 2 * a
 
 
@@ -88,6 +92,33 @@ def test_estimates_carry_breakdown():
     shop = demo_shop()
     part, geo = bracket()
     r = draft_routing(part, geo, shop)
-    m1 = op(r, "VMC")
+    m1 = op(r, MILLS)
     keys = set(m1.confidence.estimates)
     assert {"physics_drill", "physics_tap", "physics_pocket_rough", "physics_tool_change"} <= keys
+
+
+def test_small_end_mills_are_slower():
+    from mfgr.model import Feature, FeatureKind
+    from mfgr.routing.physics import em_feed_mm_min, em_passes, pocket_tool_dia
+
+    al = CUTTING_DATA["AL6061-T6"]
+    # 1/8" end mill in 6061: capped at 12000 rpm, fz scales with D -> about 30 ipm, like a real program
+    assert 500 < em_feed_mm_min(al, 3.175) < 1000
+    assert em_feed_mm_min(al, 12.0) > 3 * em_feed_mm_min(al, 3.175)
+    assert em_passes(3.0, 5.0) == 4 and em_passes(12.0, 5.0) == 1
+    tight = Feature(id="F1", kind=FeatureKind.pocket, params={"length": 30, "width": 20, "radius": 2.0})
+    roomy = Feature(id="F2", kind=FeatureKind.pocket, params={"length": 30, "width": 20, "radius": 8.0})
+    assert math.isclose(pocket_tool_dia(tight), 3.2) and pocket_tool_dia(roomy) == 12.0
+
+
+def test_pocket_corner_radius_drives_time():
+    shop = demo_shop()
+    part, geo = bracket()
+
+    def pocket_min(radius):
+        feats = [f.model_copy(update={"params": {**f.params, "radius": radius}}) if f.id == "F005" else f
+                 for f in geo.features]
+        r = draft_routing(part, geo.model_copy(update={"features": feats}), shop)
+        return op(r, MILLS).confidence.estimates["physics_pocket_rough"]
+
+    assert pocket_min(1.5) > 2 * pocket_min(8.0)
